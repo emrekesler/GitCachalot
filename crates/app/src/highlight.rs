@@ -16,10 +16,12 @@ use syntect::parsing::{SyntaxReference, SyntaxSet};
 pub type Spans = Vec<(Range<usize>, Color32)>;
 
 static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(SyntaxSet::load_defaults_newlines);
-static THEME: LazyLock<Theme> = LazyLock::new(|| {
-    let mut set = ThemeSet::load_defaults();
-    set.themes.remove("base16-ocean.dark").unwrap_or_default()
-});
+static THEMES: LazyLock<ThemeSet> = LazyLock::new(ThemeSet::load_defaults);
+
+/// Etkin temaya uyan sözdizimi teması (koyu ya da açık zemin).
+fn theme() -> &'static Theme {
+    &THEMES.themes[if crate::theme::c().dark { "base16-ocean.dark" } else { "InspiredGitHub" }]
+}
 
 /// Satır numarasına göre renk aralıkları: silinen satırlar eski, diğerleri yeni numarayla.
 #[derive(Default)]
@@ -62,7 +64,7 @@ fn spans(h: &mut HighlightLines, text: &str) -> Spans {
 /// Tam dosya (blame) satırları; dil tanınmazsa boş.
 pub fn highlight_lines<'a>(path: &str, lines: impl Iterator<Item = &'a str>) -> Vec<Spans> {
     let Some(syntax) = syntax_for(path) else { return Vec::new() };
-    let mut h = HighlightLines::new(syntax, &THEME);
+    let mut h = HighlightLines::new(syntax, theme());
     lines.map(|l| spans(&mut h, l)).collect()
 }
 
@@ -71,8 +73,8 @@ pub fn highlight(fd: &FileDiff, path: &str) -> Highlight {
     let Some(syntax) = syntax_for(path) else { return out };
     for hunk in &fd.hunks {
         // Her hunk bağımsız başlar (aradaki satırları görmüyoruz).
-        let mut old = HighlightLines::new(syntax, &THEME);
-        let mut new = HighlightLines::new(syntax, &THEME);
+        let mut old = HighlightLines::new(syntax, theme());
+        let mut new = HighlightLines::new(syntax, theme());
         for l in &hunk.lines {
             if l.kind != LineKind::Add
                 && let Some(no) = l.old_no
@@ -98,7 +100,7 @@ mod tests {
 
     #[test]
     fn spans_cover_text_without_newline() {
-        let mut h = HighlightLines::new(syntax_for("a.rs").unwrap(), &THEME);
+        let mut h = HighlightLines::new(syntax_for("a.rs").unwrap(), theme());
         let text = "fn main() { let x = \"ş\"; }";
         let s = spans(&mut h, text);
         assert!(s.len() > 1);

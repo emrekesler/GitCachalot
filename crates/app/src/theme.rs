@@ -1,9 +1,10 @@
-//! Koyu tema, renkler, font ve tarih biçimi.
+//! Temalar (yerleşik Koyu/Açık ve kullanıcı dosyaları), font ve tarih biçimi.
 //!
 //! Ölçüler: gövde 14 px, küçük 12 px,
 //! commit mesajı 16 px, graph satırı 28 px; Open Sans gömülü (OFL), ikonlar Phosphor.
 
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::{Arc, RwLock};
 
 use eframe::egui::{self, Color32, FontData, FontFamily, FontId, TextStyle};
 pub use egui_phosphor::regular as icons;
@@ -11,49 +12,202 @@ pub use egui_phosphor::regular as icons;
 /// Arama kutusuna odaklanma kısayolu, ipucu metinlerinde gösterilir.
 pub const FIND_SHORTCUT: &str = if cfg!(target_os = "macos") { "Cmd + Option + F" } else { "Ctrl + Alt + F" };
 
-pub const BG: Color32 = Color32::from_rgb(28, 30, 35);
-pub const PANEL: Color32 = Color32::from_rgb(39, 42, 49);
-pub const PANEL_HI: Color32 = Color32::from_rgb(51, 54, 63);
-pub const TOOLBAR: Color32 = Color32::from_rgb(40, 44, 53);
-pub const TOOLBAR_HI: Color32 = Color32::from_rgb(49, 54, 65);
-pub const TOOLBAR_HOVER: Color32 = Color32::from_rgb(64, 71, 86);
-pub const HEADER: Color32 = Color32::from_rgb(34, 37, 43);
-pub const INPUT: Color32 = Color32::from_rgb(29, 31, 37);
-pub const BORDER: Color32 = Color32::from_rgb(56, 59, 65); // beyaz %8
-pub const ROW_SELECTED: Color32 = Color32::from_rgb(31, 78, 150);
-pub const ROW_HOVER: Color32 = Color32::from_rgb(36, 46, 66); // mavi %10
-pub const CHECKED_OUT: Color32 = Color32::from_rgb(55, 85, 62); // yeşil %30
-pub const TEXT: Color32 = Color32::from_rgb(201, 202, 204); // beyaz %75
-pub const TEXT_DIM: Color32 = Color32::from_rgb(160, 162, 166); // beyaz %60
-pub const TEXT_DISABLED: Color32 = Color32::from_rgb(120, 122, 127);
-pub const ACCENT: Color32 = Color32::from_rgb(77, 136, 255); // blue
-pub const GREEN: Color32 = Color32::from_rgb(92, 184, 92);
-pub const RED: Color32 = Color32::from_rgb(217, 65, 61);
-pub const ORANGE: Color32 = Color32::from_rgb(222, 155, 67);
-pub const YELLOW: Color32 = Color32::from_rgb(242, 202, 51);
-/// Logodaki dişli çarkın turuncusu (#f15a19).
+/// Logodaki dişli çarkın turuncusu (#f15a19); temadan bağımsız.
 pub const BRAND: Color32 = Color32::from_rgb(241, 90, 25);
 /// Uygulama sürümü: kök Cargo.toml'daki `[workspace.package] version`.
 pub const VERSION: &str = concat!("v", env!("CARGO_PKG_VERSION"));
-pub const ADD_BG: Color32 = Color32::from_rgb(33, 74, 44);
-pub const DEL_BG: Color32 = Color32::from_rgb(92, 34, 38);
 
-/// Lane renkleri; kolon indeksine göre döner (GitKraken'in graph paleti).
-const LANES: [Color32; 10] = [
-    Color32::from_rgb(0x15, 0xa0, 0xbf),
-    Color32::from_rgb(0x06, 0x69, 0xf7),
-    Color32::from_rgb(0x8e, 0x00, 0xc2),
-    Color32::from_rgb(0xc5, 0x17, 0xb6),
-    Color32::from_rgb(0xd9, 0x01, 0x71),
-    Color32::from_rgb(0xcd, 0x01, 0x01),
-    Color32::from_rgb(0xf2, 0x5d, 0x2e),
-    Color32::from_rgb(0xf2, 0xca, 0x33),
-    Color32::from_rgb(0x7b, 0xd9, 0x38),
-    Color32::from_rgb(0x2e, 0xce, 0x9d),
-];
+const fn rgb(hex: u32) -> Color32 {
+    Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
+}
+
+/// Bir temanın tüm renkleri. Alan adları tema dosyasındaki `[colors]` anahtarlarıyla aynı.
+macro_rules! palette {
+    ($($field:ident),* $(,)?) => {
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        pub struct Palette {
+            /// egui'nin koyu mu açık mı görünümüyle başlanacağı ve diff sözdizimi teması.
+            pub dark: bool,
+            $(pub $field: Color32,)*
+            /// Graph lane renkleri; kolon indeksine göre döner.
+            pub lanes: [Color32; 10],
+        }
+
+        impl Palette {
+            /// Tema dosyasındaki `[colors]` tablosunu bu paletin üstüne yazar.
+            fn overlay(&mut self, colors: &toml::Table) -> Result<(), String> {
+                for (key, value) in colors {
+                    match key.as_str() {
+                        $(stringify!($field) => self.$field = color(key, value)?,)*
+                        "lanes" => {
+                            let list = value.as_array().filter(|l| !l.is_empty()).ok_or("lanes: expected a list of colors")?;
+                            // Eksik verilirse liste baştan tekrar eder.
+                            for (i, slot) in self.lanes.iter_mut().enumerate() {
+                                *slot = color(key, &list[i % list.len()])?;
+                            }
+                        }
+                        _ => return Err(format!("unknown color: {key}")),
+                    }
+                }
+                Ok(())
+            }
+        }
+    };
+}
+
+palette! {
+    bg, panel, panel_hi, toolbar, toolbar_hi, toolbar_hover, header, input, border,
+    row_selected, row_hover, checked_out, warning_bg,
+    text, text_dim, text_disabled, text_strong, selected_text,
+    accent, green, red, orange, yellow, add_bg, del_bg,
+    incoming, outgoing,
+}
+
+pub const DARK: Palette = Palette {
+    dark: true,
+    bg: rgb(0x1c1e23),
+    panel: rgb(0x272a31),
+    panel_hi: rgb(0x33363f),
+    toolbar: rgb(0x282c35),
+    toolbar_hi: rgb(0x313641),
+    toolbar_hover: rgb(0x404756),
+    header: rgb(0x22252b),
+    input: rgb(0x1d1f25),
+    border: rgb(0x383b41),
+    row_selected: rgb(0x1f4e96),
+    row_hover: rgb(0x242e42),
+    checked_out: rgb(0x37553e),
+    warning_bg: rgb(0x5c4814),
+    text: rgb(0xc9cacc),
+    text_dim: rgb(0xa0a2a6),
+    text_disabled: rgb(0x787a7f),
+    text_strong: rgb(0xffffff),
+    selected_text: rgb(0xffffff),
+    accent: rgb(0x4d88ff),
+    green: rgb(0x5cb85c),
+    red: rgb(0xd9413d),
+    orange: rgb(0xde9b43),
+    yellow: rgb(0xf2ca33),
+    add_bg: rgb(0x214a2c),
+    del_bg: rgb(0x5c2226),
+    incoming: rgb(0xde9b43),
+    outgoing: rgb(0x5cb85c),
+    lanes: [
+        rgb(0x15a0bf), rgb(0x0669f7), rgb(0x8e00c2), rgb(0xc517b6), rgb(0xd90171),
+        rgb(0xcd0101), rgb(0xf25d2e), rgb(0xf2ca33), rgb(0x7bd938), rgb(0x2ece9d),
+    ],
+};
+
+pub const LIGHT: Palette = Palette {
+    dark: false,
+    bg: rgb(0xf6f7f9),
+    panel: rgb(0xffffff),
+    panel_hi: rgb(0xeceef2),
+    toolbar: rgb(0xe6e9ee),
+    toolbar_hi: rgb(0xf2f4f7),
+    toolbar_hover: rgb(0xdde1e8),
+    header: rgb(0xf0f2f5),
+    input: rgb(0xffffff),
+    border: rgb(0xd6dae0),
+    row_selected: rgb(0xcfe0fb),
+    row_hover: rgb(0xedf2fa),
+    checked_out: rgb(0xd4edda),
+    warning_bg: rgb(0xfff3cd),
+    text: rgb(0x24292f),
+    text_dim: rgb(0x5f6873),
+    text_disabled: rgb(0x9aa1ab),
+    text_strong: rgb(0x0f1216),
+    selected_text: rgb(0x0f1216),
+    accent: rgb(0x0969da),
+    green: rgb(0x1a7f37),
+    red: rgb(0xcf222e),
+    orange: rgb(0xbc6a0a),
+    yellow: rgb(0x9a6700),
+    add_bg: rgb(0xdafbe1),
+    del_bg: rgb(0xffebe9),
+    incoming: rgb(0xbc6a0a),
+    outgoing: rgb(0x1a7f37),
+    lanes: [
+        rgb(0x0e8fa8), rgb(0x0661e0), rgb(0x7a00b0), rgb(0xb0149f), rgb(0xc2005f),
+        rgb(0xb80000), rgb(0xd9481a), rgb(0xb8920a), rgb(0x4f9e1f), rgb(0x169b74),
+    ],
+};
+
+fn color(key: &str, value: &toml::Value) -> Result<Color32, String> {
+    let s = value.as_str().ok_or_else(|| format!("{key}: expected a \"#rrggbb\" string"))?;
+    let hex = s.strip_prefix('#').filter(|h| h.len() == 6).and_then(|h| u32::from_str_radix(h, 16).ok());
+    hex.map(rgb).ok_or_else(|| format!("{key}: \"{s}\" is not a #rrggbb color"))
+}
+
+// shortcut: her tema değişiminde yeni palet sızdırılır (~300 bayt); kullanıcı elle değiştirdiği için önemsiz.
+static CURRENT: RwLock<&'static Palette> = RwLock::new(&DARK);
+
+/// Etkin temanın renkleri.
+pub fn c() -> &'static Palette {
+    *CURRENT.read().unwrap_or_else(|e| e.into_inner())
+}
 
 pub fn lane(col: usize) -> Color32 {
-    LANES[col % LANES.len()]
+    c().lanes[col % 10]
+}
+
+/// Yerleşik temalar; ad config'te saklanır.
+pub const BUILT_IN: [(&str, &Palette); 2] = [("Dark", &DARK), ("Light", &LIGHT)];
+
+/// Kullanıcı temalarının klasörü: `<config>/GitCachalot/themes`, her tema bir `.toml`.
+pub fn themes_dir() -> Option<PathBuf> {
+    Some(dirs::config_dir()?.join("GitCachalot").join("themes"))
+}
+
+/// Seçilebilecek tema adları: yerleşikler ve klasördeki dosyalar (uzantısız ad).
+pub fn names() -> Vec<String> {
+    let mut out: Vec<String> = BUILT_IN.iter().map(|(n, _)| (*n).to_owned()).collect();
+    let mut files: Vec<String> = themes_dir()
+        .and_then(|d| std::fs::read_dir(d).ok())
+        .into_iter()
+        .flatten()
+        .filter_map(|e| {
+            let p = e.ok()?.path();
+            if p.extension()? != "toml" {
+                return None;
+            }
+            Some(p.file_stem()?.to_string_lossy().into_owned())
+        })
+        .filter(|n| !out.contains(n))
+        .collect();
+    files.sort();
+    out.extend(files);
+    out
+}
+
+/// Bir temayı adıyla yükler: yerleşikse doğrudan, değilse klasördeki `<ad>.toml`.
+pub fn load(name: &str) -> Result<Palette, String> {
+    if let Some((_, p)) = BUILT_IN.iter().find(|(n, _)| *n == name) {
+        return Ok(**p);
+    }
+    let path = themes_dir().ok_or("config folder not found")?.join(format!("{name}.toml"));
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    parse(&text)
+}
+
+/// Tema dosyası: `base = "dark" | "light"` (varsayılan dark) ve yalnız değişen renklerle `[colors]`.
+fn parse(text: &str) -> Result<Palette, String> {
+    let table: toml::Table = text.parse().map_err(|e: toml::de::Error| e.message().to_owned())?;
+    let mut p = match table.get("base").map(|b| b.as_str()) {
+        None | Some(Some("dark")) => DARK,
+        Some(Some("light")) => LIGHT,
+        _ => return Err("base: expected \"dark\" or \"light\"".into()),
+    };
+    if let Some(colors) = table.get("colors") {
+        p.overlay(colors.as_table().ok_or("colors: expected a table")?)?;
+    }
+    Ok(p)
+}
+
+/// Temayı etkinleştirir ve egui görünümünü ona göre kurar.
+pub fn set(ctx: &egui::Context, palette: Palette) {
+    *CURRENT.write().unwrap_or_else(|e| e.into_inner()) = Box::leak(Box::new(palette));
+    style(ctx);
 }
 
 const SEMIBOLD: &str = "semibold";
@@ -83,8 +237,13 @@ pub fn apply(ctx: &egui::Context) {
     bold.extend(fonts.families[&FontFamily::Proportional].iter().skip(1).cloned());
     fonts.families.insert(FontFamily::Name(SEMIBOLD.into()), bold);
     ctx.set_fonts(fonts);
+    style(ctx);
+}
 
-    ctx.set_theme(egui::Theme::Dark);
+/// Renk ve ölçüleri etkin temadan egui stiline yazar.
+fn style(ctx: &egui::Context) {
+    let p = c();
+    ctx.set_theme(if p.dark { egui::Theme::Dark } else { egui::Theme::Light });
     ctx.all_styles_mut(|s| {
         s.text_styles = [
             (TextStyle::Heading, FontId::proportional(18.0)),
@@ -98,16 +257,17 @@ pub fn apply(ctx: &egui::Context) {
         s.spacing.button_padding = egui::vec2(8.0, 4.0);
         s.spacing.interact_size.y = 24.0;
         let v = &mut s.visuals;
-        *v = egui::Visuals::dark();
-        v.panel_fill = PANEL;
-        v.window_fill = PANEL;
-        v.extreme_bg_color = INPUT;
-        v.faint_bg_color = HEADER;
-        v.selection.bg_fill = ROW_SELECTED;
-        v.override_text_color = Some(TEXT);
-        v.widgets.noninteractive.bg_stroke.color = BORDER;
-        v.widgets.inactive.weak_bg_fill = PANEL_HI;
-        v.widgets.hovered.weak_bg_fill = Color32::from_rgb(62, 66, 77);
+        *v = if p.dark { egui::Visuals::dark() } else { egui::Visuals::light() };
+        v.panel_fill = p.panel;
+        v.window_fill = p.panel;
+        v.extreme_bg_color = p.input;
+        v.faint_bg_color = p.header;
+        v.selection.bg_fill = p.row_selected;
+        v.selection.stroke.color = p.selected_text;
+        v.override_text_color = Some(p.text);
+        v.widgets.noninteractive.bg_stroke.color = p.border;
+        v.widgets.inactive.weak_bg_fill = p.panel_hi;
+        v.widgets.hovered.weak_bg_fill = p.toolbar_hover;
         // egui hover/basılıyken düğmeyi 1 px büyütür; sabit yerleştirilen düğmeler zıplıyordu.
         v.widgets.hovered.expansion = 0.0;
         v.widgets.active.expansion = 0.0;
@@ -146,7 +306,19 @@ fn fmt_at(secs: i64, offset_min: i32) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::fmt_at;
+    use super::{fmt_at, parse, rgb, DARK, LIGHT};
+
+    #[test]
+    fn theme_file_overrides_base_colors() {
+        let p = parse("base = \"light\"\n[colors]\nincoming = \"#112233\"\noutgoing = \"#AABBCC\"\nlanes = [\"#010203\", \"#040506\"]").unwrap();
+        assert_eq!((p.incoming, p.outgoing), (rgb(0x112233), rgb(0xaabbcc)));
+        assert_eq!((p.lanes[0], p.lanes[1], p.lanes[2]), (rgb(0x010203), rgb(0x040506), rgb(0x010203)));
+        assert_eq!((p.text, p.dark), (LIGHT.text, false));
+        assert_eq!(parse("").unwrap(), DARK);
+        assert!(parse("[colors]\ntext = \"red\"").is_err());
+        assert!(parse("[colors]\ntxet = \"#000000\"").is_err());
+        assert!(parse("base = \"blue\"").is_err());
+    }
 
     #[test]
     fn formats_dates_with_offset() {

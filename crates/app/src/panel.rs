@@ -35,7 +35,7 @@ type Open = Option<(DiffSource, String)>;
 fn wip(ui: &mut egui::Ui, st: &mut TabUi, snap: &RepoSnapshot, open: Open, actions: &mut Vec<Action>) {
     egui::Panel::bottom("commit_box")
         .resizable(false)
-        .frame(Frame::NONE.fill(theme::PANEL).inner_margin(Margin::symmetric(10, 8)))
+        .frame(Frame::NONE.fill(theme::c().panel).inner_margin(Margin::symmetric(10, 8)))
         .show(ui, |ui| commit_box(ui, st, snap, actions));
 
     ui.add_space(8.0);
@@ -44,7 +44,7 @@ fn wip(ui: &mut egui::Ui, st: &mut TabUi, snap: &RepoSnapshot, open: Open, actio
             let n = snap.unstaged.len() + snap.staged.len();
             ui.label(RichText::new(tf!("{n} file changes on", n)).size(14.0));
             if let Some(b) = &snap.head_branch {
-                ui.label(RichText::new(format!(" {b} ")).size(13.0).color(Color32::WHITE).background_color(theme::ACCENT.gamma_multiply(0.5)));
+                ui.label(RichText::new(format!(" {b} ")).size(13.0).color(theme::c().text_strong).background_color(theme::c().accent.gamma_multiply(0.5)));
             }
         });
     });
@@ -74,11 +74,11 @@ fn wip(ui: &mut egui::Ui, st: &mut TabUi, snap: &RepoSnapshot, open: Open, actio
                 let btn_rect = Rect::from_min_size(r.rect.right_top() + vec2(-150.0, 4.0), vec2(142.0, 24.0));
                 // Yerleşime girmeyen, sabit dikdörtgene çizilen düğme: egui düğmesi hover'da boyut değiştirip zıplıyordu.
                 let btn = ui.interact(btn_rect, r.id.with("all"), egui::Sense::click());
-                let (fill, border) = if unstaged { (theme::GREEN.gamma_multiply(0.35), theme::GREEN) } else { (theme::PANEL_HI, theme::BORDER) };
+                let (fill, border) = if unstaged { (theme::c().green.gamma_multiply(0.35), theme::c().green) } else { (theme::c().panel_hi, theme::c().border) };
                 let fill = if btn.hovered() { fill.gamma_multiply(1.4) } else { fill };
                 let p = ui.painter();
                 p.rect(btn_rect, 4.0, fill, Stroke::new(1.0, border), egui::StrokeKind::Inside);
-                p.text(btn_rect.center(), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(13.0), theme::TEXT);
+                p.text(btn_rect.center(), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(13.0), theme::c().text);
                 if btn.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     actions.push(Action::Op(op));
                 }
@@ -142,7 +142,7 @@ fn commit_box(ui: &mut egui::Ui, st: &mut TabUi, snap: &RepoSnapshot, actions: &
         }
     }
     ui.add_space(6.0);
-    Frame::NONE.fill(theme::INPUT).stroke(Stroke::new(1.0, theme::BORDER)).corner_radius(4).inner_margin(Margin::same(8)).show(ui, |ui| {
+    Frame::NONE.fill(theme::c().input).stroke(Stroke::new(1.0, theme::c().border)).corner_radius(4).inner_margin(Margin::same(8)).show(ui, |ui| {
         ui.horizontal(|ui| {
             let left = 72 - st.summary.chars().count() as i32;
             ui.add(
@@ -152,7 +152,7 @@ fn commit_box(ui: &mut egui::Ui, st: &mut TabUi, snap: &RepoSnapshot, actions: &
                     .frame(Frame::NONE)
                     .desired_width(ui.available_width() - 34.0),
             );
-            ui.label(RichText::new(left.to_string()).size(15.0).color(if left < 0 { theme::RED } else { theme::TEXT_DISABLED }));
+            ui.label(RichText::new(left.to_string()).size(15.0).color(if left < 0 { theme::c().red } else { theme::c().text_disabled }));
         });
         // GitKraken gibi: açıklama birkaç satır yer kaplar, fazlası kutunun içinde kayar.
         egui::ScrollArea::vertical().id_salt("commit_body").max_height(76.0).show(ui, |ui| {
@@ -184,7 +184,7 @@ fn commit_box(ui: &mut egui::Ui, st: &mut TabUi, snap: &RepoSnapshot, actions: &
     let enabled = !st.summary.trim().is_empty() && !(all && snap.unstaged.is_empty());
     let op = Op::Commit { message, amend: st.amend, all };
     let btn = Button::new(RichText::new(format!("{}  {label}", icons::GIT_COMMIT)).size(14.5))
-        .fill(theme::GREEN.gamma_multiply(if enabled { 0.55 } else { 0.18 }))
+        .fill(theme::c().green.gamma_multiply(if enabled { 0.55 } else { 0.18 }))
         .min_size(vec2(ui.available_width(), 38.0));
     if ui.add_enabled(enabled, btn).clicked() {
         actions.push(Action::Op(op));
@@ -195,7 +195,7 @@ fn commit(ui: &mut egui::Ui, st: &mut TabUi, d: &CommitDetails, avatars: &mut Av
     ui.add_space(8.0);
     ui.vertical_centered(|ui| {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("commit:").size(13.0).color(theme::TEXT_DIM));
+            ui.label(RichText::new("commit:").size(13.0).color(theme::c().text_dim));
             ui.label(RichText::new(short(d.id)).size(13.0).monospace());
             if ui.add(Button::new(icons::COPY).frame(false)).on_hover_text(t("Copy SHA")).clicked() {
                 actions.push(Action::Copy(d.id.to_string()));
@@ -207,8 +207,8 @@ fn commit(ui: &mut egui::Ui, st: &mut TabUi, d: &CommitDetails, avatars: &mut Av
     let (summary, body) = split_message(&d.message);
     let (body, co_authors) = co_authors(body);
     Frame::NONE
-        .fill(theme::INPUT)
-        .stroke(Stroke::new(1.0, theme::BORDER))
+        .fill(theme::c().input)
+        .stroke(Stroke::new(1.0, theme::c().border))
         .corner_radius(CornerRadius::same(4))
         .inner_margin(Margin::same(12))
         .show(ui, |ui| {
@@ -216,10 +216,10 @@ fn commit(ui: &mut egui::Ui, st: &mut TabUi, d: &CommitDetails, avatars: &mut Av
             ui.set_width(ui.available_width());
             // Uzun mesaj paneli itmesin: GitKraken gibi sabit üst sınır, fazlası kaydırılır.
             egui::ScrollArea::vertical().id_salt("commit_msg").max_height(200.0).auto_shrink([false, true]).show(ui, |ui| {
-                ui.label(RichText::new(summary).size(16.0).color(theme::TEXT));
+                ui.label(RichText::new(summary).size(16.0).color(theme::c().text));
                 if !body.is_empty() {
                     ui.add_space(8.0);
-                    ui.label(RichText::new(&body).size(14.0).color(theme::TEXT_DIM));
+                    ui.label(RichText::new(&body).size(14.0).color(theme::c().text_dim));
                 }
             });
         });
@@ -228,27 +228,27 @@ fn commit(ui: &mut egui::Ui, st: &mut TabUi, d: &CommitDetails, avatars: &mut Av
     ui.horizontal(|ui| {
         let (rect, _) = ui.allocate_exact_size(vec2(40.0, 40.0), egui::Sense::hover());
         let url = avatars.url(ui.ctx(), &d.email, d.id);
-        avatar::paint(ui, rect, url.as_deref(), &d.author, theme::ACCENT);
+        avatar::paint(ui, rect, url.as_deref(), &d.author, theme::c().accent);
         ui.vertical(|ui| {
-            ui.label(RichText::new(&d.author).size(15.0).color(theme::TEXT));
-            ui.label(RichText::new(format!("{}  {}", t("authored"), theme::fmt_time(d.time))).size(13.0).color(theme::TEXT_DIM))
+            ui.label(RichText::new(&d.author).size(15.0).color(theme::c().text));
+            ui.label(RichText::new(format!("{}  {}", t("authored"), theme::fmt_time(d.time))).size(13.0).color(theme::c().text_dim))
                 .on_hover_text(&d.email);
         });
         ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
             let parents: Vec<String> = d.parents.iter().map(|p| short(*p)).collect();
-            ui.label(RichText::new(parents.join(", ")).size(13.0).color(theme::TEXT));
-            ui.label(RichText::new(format!("{}:", t("parent"))).size(13.0).color(theme::TEXT_DIM));
+            ui.label(RichText::new(parents.join(", ")).size(13.0).color(theme::c().text));
+            ui.label(RichText::new(format!("{}:", t("parent"))).size(13.0).color(theme::c().text_dim));
         });
     });
     if !co_authors.is_empty() {
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            ui.label(RichText::new(format!("{}:", t("Co-authors"))).size(13.0).color(theme::TEXT_DIM));
+            ui.label(RichText::new(format!("{}:", t("Co-authors"))).size(13.0).color(theme::c().text_dim));
             for (name, email) in &co_authors {
                 let (rect, resp) = ui.allocate_exact_size(vec2(22.0, 22.0), egui::Sense::hover());
                 // Sıfır SHA: commit üzerinden değil, e-postayla aranır (commit yalnız ana yazarı bilir).
                 let url = avatars.url(ui.ctx(), email, gc_git::Oid::ZERO_SHA1);
-                avatar::paint(ui, rect, url.as_deref(), name, theme::ACCENT);
+                avatar::paint(ui, rect, url.as_deref(), name, theme::c().accent);
                 resp.on_hover_text(format!("{name} <{email}>"));
             }
         });
@@ -258,10 +258,10 @@ fn commit(ui: &mut egui::Ui, st: &mut TabUi, d: &CommitDetails, avatars: &mut Av
     let count = |c: Change| d.files.iter().filter(|f| f.change == c).count();
     ui.horizontal(|ui| {
         for (c, icon, word, color) in [
-            (Change::Modified, icons::PENCIL_SIMPLE, t("modified"), theme::ORANGE),
-            (Change::Added, icons::PLUS, t("added"), theme::GREEN),
-            (Change::Deleted, icons::MINUS, t("deleted"), theme::RED),
-            (Change::Renamed, icons::ARROW_RIGHT, t("renamed"), theme::ACCENT),
+            (Change::Modified, icons::PENCIL_SIMPLE, t("modified"), theme::c().orange),
+            (Change::Added, icons::PLUS, t("added"), theme::c().green),
+            (Change::Deleted, icons::MINUS, t("deleted"), theme::c().red),
+            (Change::Renamed, icons::ARROW_RIGHT, t("renamed"), theme::c().accent),
         ] {
             let n = count(c);
             if n > 0 {
@@ -270,7 +270,7 @@ fn commit(ui: &mut egui::Ui, st: &mut TabUi, d: &CommitDetails, avatars: &mut Av
             }
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.label(RichText::new(format!("+{}  −{}", d.additions, d.deletions)).size(12.5).color(theme::TEXT_DIM));
+            ui.label(RichText::new(format!("+{}  −{}", d.additions, d.deletions)).size(12.5).color(theme::c().text_dim));
         });
     });
     ui.add_space(6.0);
@@ -289,11 +289,11 @@ fn commit(ui: &mut egui::Ui, st: &mut TabUi, d: &CommitDetails, avatars: &mut Av
 
 fn change_icon(c: Change) -> (&'static str, Color32) {
     match c {
-        Change::Modified => (icons::PENCIL_SIMPLE, theme::ORANGE),
-        Change::Added => (icons::PLUS, theme::GREEN),
-        Change::Deleted => (icons::MINUS, theme::RED),
-        Change::Renamed => (icons::ARROW_RIGHT, theme::ACCENT),
-        Change::Conflicted => (icons::WARNING, theme::YELLOW),
+        Change::Modified => (icons::PENCIL_SIMPLE, theme::c().orange),
+        Change::Added => (icons::PLUS, theme::c().green),
+        Change::Deleted => (icons::MINUS, theme::c().red),
+        Change::Renamed => (icons::ARROW_RIGHT, theme::c().accent),
+        Change::Conflicted => (icons::WARNING, theme::c().yellow),
     }
 }
 
@@ -315,8 +315,8 @@ fn file_row(
     row.icon = icon;
     row.icon_color = color;
     if selected {
-        row.bg = Some(theme::ROW_SELECTED);
-        row.text_color = Color32::WHITE;
+        row.bg = Some(theme::c().row_selected);
+        row.text_color = theme::c().selected_text;
     }
     let r = row.show(ui).on_hover_text(&f.path);
     if r.clicked() {
@@ -361,8 +361,8 @@ fn file_row(
         let btn_rect = Rect::from_min_size(r.rect.right_top() + vec2(-104.0, 3.0), vec2(96.0, r.rect.height() - 6.0));
         let btn = ui.interact(btn_rect, r.id.with("stage"), egui::Sense::click());
         let p = ui.painter();
-        p.rect_filled(btn_rect, 4.0, if btn.hovered() { theme::BORDER } else { theme::PANEL_HI });
-        p.text(btn_rect.center(), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(12.5), theme::TEXT);
+        p.rect_filled(btn_rect, 4.0, if btn.hovered() { theme::c().border } else { theme::c().panel_hi });
+        p.text(btn_rect.center(), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(12.5), theme::c().text);
         if btn.clicked() {
             actions.push(Action::Op(op));
         }
@@ -424,12 +424,12 @@ fn render_dir(
         let mut r = Row::new(name, SIZE);
         r.depth = depth;
         r.caret = Some(open);
-        r.text_color = theme::TEXT_DIM;
+        r.text_color = theme::c().text_dim;
         if !open {
             for (n, icon, color) in [
-                (sub.counts[0], icons::PENCIL_SIMPLE, theme::ORANGE),
-                (sub.counts[1], icons::PLUS, theme::GREEN),
-                (sub.counts[2], icons::MINUS, theme::RED),
+                (sub.counts[0], icons::PENCIL_SIMPLE, theme::c().orange),
+                (sub.counts[1], icons::PLUS, theme::c().green),
+                (sub.counts[2], icons::MINUS, theme::c().red),
             ] {
                 if n > 0 {
                     r.after.push((format!("{icon} {n}"), color));

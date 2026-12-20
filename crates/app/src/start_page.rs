@@ -50,7 +50,7 @@ pub fn show(ui: &mut egui::Ui, cx: &StartCtx, search: &mut String, focus: &mut b
     let mut action = None;
     let full = ui.available_rect_before_wrap();
     let mid = full.center().x.round();
-    ui.painter().vline(mid, full.y_range(), egui::Stroke::new(1.0, theme::BORDER));
+    ui.painter().vline(mid, full.y_range(), egui::Stroke::new(1.0, theme::c().border));
     let left = Rect::from_min_max(full.min, pos2(mid, full.max.y)).shrink2(vec2(28.0, 22.0));
     let right = Rect::from_min_max(pos2(mid, full.min.y), full.max).shrink2(vec2(28.0, 22.0));
     ui.scope_builder(egui::UiBuilder::new().max_rect(left), |ui| {
@@ -67,7 +67,7 @@ pub fn show(ui: &mut egui::Ui, cx: &StartCtx, search: &mut String, focus: &mut b
 }
 
 fn section_title(ui: &mut egui::Ui, icon: &str, title: &str, color: Color32) {
-    ui.label(RichText::new(format!("{icon}  {title}")).font(theme::semibold(20.0)).color(Color32::WHITE));
+    ui.label(RichText::new(format!("{icon}  {title}")).font(theme::semibold(20.0)).color(theme::c().text_strong));
     ui.add_space(6.0);
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 4.0), Sense::hover());
     ui.painter().rect_filled(r, 2.0, color);
@@ -79,14 +79,14 @@ fn repositories(ui: &mut egui::Ui, cx: &StartCtx, search: &mut String, focus: &m
     let logo = egui::Image::new(egui::include_image!("../../../logo/LogoFull.svg"));
     ui.add(logo.fit_to_exact_size(vec2(LOGO_H * 12706.0 / 3426.0, LOGO_H)));
     ui.add_space(22.0);
-    section_title(ui, icons::GIT_BRANCH, t("Repositories"), theme::ACCENT);
+    section_title(ui, icons::GIT_BRANCH, t("Repositories"), theme::c().accent);
     ui.horizontal_wrapped(|ui| {
         for (icon, label, a) in [
             (icons::FOLDER_OPEN, t("Open"), StartAction::Browse),
             (icons::CLOUD_ARROW_DOWN, t("Clone"), StartAction::Clone),
             (icons::PLUS_SQUARE, t("Create"), StartAction::Create),
         ] {
-            let btn = egui::Button::new(RichText::new(format!("{icon}  {label}")).size(14.0)).fill(theme::HEADER).min_size(vec2(0.0, 34.0));
+            let btn = egui::Button::new(RichText::new(format!("{icon}  {label}")).size(14.0)).fill(theme::c().header).min_size(vec2(0.0, 34.0));
             if ui.add(btn).clicked() {
                 action = Some(a);
             }
@@ -120,9 +120,9 @@ fn repositories(ui: &mut egui::Ui, cx: &StartCtx, search: &mut String, focus: &m
     }
 
     ui.add_space(14.0);
-    ui.label(RichText::new(t("Recent")).color(theme::TEXT_DIM));
+    ui.label(RichText::new(t("Recent")).color(theme::c().text_dim));
     if cx.recent.is_empty() {
-        ui.label(RichText::new(t("No repos opened yet.")).color(theme::TEXT_DIM));
+        ui.label(RichText::new(t("No repos opened yet.")).color(theme::c().text_dim));
     }
     egui::ScrollArea::vertical().id_salt("recent").auto_shrink([false, false]).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
@@ -140,11 +140,11 @@ fn recent_row(ui: &mut egui::Ui, path: &Path) -> Option<StartAction> {
     let exists = path.exists();
     let mut action = None;
     ui.horizontal(|ui| {
-        let color = if exists { theme::ACCENT } else { theme::TEXT_DIM };
+        let color = if exists { theme::c().accent } else { theme::c().text_dim };
         let r = ui
             .add(egui::Label::new(RichText::new(name).color(color).strong()).sense(Sense::click()))
             .on_hover_cursor(CursorIcon::PointingHand);
-        let path_text = RichText::new(path.to_string_lossy()).color(theme::TEXT_DIM);
+        let path_text = RichText::new(path.to_string_lossy()).color(theme::c().text_dim);
         ui.add(egui::Label::new(if exists { path_text } else { path_text.strikethrough() }).truncate());
         if r.clicked() && exists {
             action = Some(StartAction::Open(path.to_path_buf()));
@@ -164,13 +164,13 @@ fn workspaces(ui: &mut egui::Ui, cx: &StartCtx, q: &str) -> Option<StartAction> 
     // Logo yüksekliği kadar boşluk: iki taraftaki başlıklar aynı hizada.
     ui.add_space(LOGO_H + 22.0);
     section_title(ui, icons::STACK, t("Workspaces"), WS_PURPLE);
-    let btn = egui::Button::new(RichText::new(format!("{}  {}", icons::PLUS_SQUARE, t("New workspace"))).size(14.0)).fill(theme::HEADER).min_size(vec2(0.0, 34.0));
+    let btn = egui::Button::new(RichText::new(format!("{}  {}", icons::PLUS_SQUARE, t("New workspace"))).size(14.0)).fill(theme::c().header).min_size(vec2(0.0, 34.0));
     if ui.add(btn).on_hover_text(t("Pick a folder; the repos inside it are listed automatically")).clicked() {
         action = Some(StartAction::NewWorkspace);
     }
     ui.add_space(12.0);
     if cx.workspaces.is_empty() {
-        ui.label(RichText::new(t("Add the folder that holds your repos as a workspace; the repos inside it are listed here.")).color(theme::TEXT_DIM));
+        ui.label(RichText::new(t("Add the folder that holds your repos as a workspace; the repos inside it are listed here.")).color(theme::c().text_dim));
         return action;
     }
     egui::ScrollArea::vertical().id_salt("workspaces").auto_shrink([false, false]).show(ui, |ui| {
@@ -197,13 +197,13 @@ fn workspaces(ui: &mut egui::Ui, cx: &StartCtx, q: &str) -> Option<StartAction> 
                     ui.horizontal(|ui| {
                         ui.add_space(40.0);
                         ui.spinner();
-                        ui.label(RichText::new(t("Scanning…")).color(theme::TEXT_DIM));
+                        ui.label(RichText::new(t("Scanning…")).color(theme::c().text_dim));
                     });
                 }
                 Some([]) => {
                     ui.horizontal(|ui| {
                         ui.add_space(40.0);
-                        ui.label(RichText::new(t("No repos found in this folder.")).color(theme::TEXT_DIM));
+                        ui.label(RichText::new(t("No repos found in this folder.")).color(theme::c().text_dim));
                     });
                 }
                 Some(_) => {
@@ -226,24 +226,24 @@ fn ws_header(ui: &mut egui::Ui, w: &WsView, count: usize) -> Option<StartAction>
     let mut action = None;
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
     let p = ui.painter_at(rect);
-    p.rect_filled(rect, 2.0, if resp.hovered() { Color32::from_rgb(38, 52, 58) } else { Color32::from_rgb(32, 44, 48) });
+    p.rect_filled(rect, 2.0, if resp.hovered() { theme::c().panel_hi } else { theme::c().header });
     let y = rect.center().y;
     let caret = if w.ws.collapsed { icons::CARET_RIGHT } else { icons::CARET_DOWN };
-    p.text(pos2(rect.left() + 14.0, y), egui::Align2::CENTER_CENTER, caret, egui::FontId::proportional(13.0), theme::TEXT_DIM);
-    p.text(pos2(rect.left() + 36.0, y), egui::Align2::CENTER_CENTER, icons::STACK, egui::FontId::proportional(15.0), theme::TEXT);
-    let name = p.text(pos2(rect.left() + 50.0, y), egui::Align2::LEFT_CENTER, &w.ws.name, theme::semibold(14.0), Color32::WHITE);
+    p.text(pos2(rect.left() + 14.0, y), egui::Align2::CENTER_CENTER, caret, egui::FontId::proportional(13.0), theme::c().text_dim);
+    p.text(pos2(rect.left() + 36.0, y), egui::Align2::CENTER_CENTER, icons::STACK, egui::FontId::proportional(15.0), theme::c().text);
+    let name = p.text(pos2(rect.left() + 50.0, y), egui::Align2::LEFT_CENTER, &w.ws.name, theme::semibold(14.0), theme::c().text_strong);
     // Sayı rozeti.
     let badge = egui::Rect::from_min_size(pos2(name.right() + 8.0, y - 9.0), vec2(if count > 9 { 26.0 } else { 18.0 }, 18.0));
-    p.rect_filled(badge, 9.0, theme::PANEL_HI);
-    p.text(badge.center(), egui::Align2::CENTER_CENTER, count.to_string(), egui::FontId::proportional(11.5), theme::TEXT);
-    let scope = p.text(pos2(badge.right() + 10.0, y), egui::Align2::LEFT_CENTER, format!("{} {}", icons::FOLDER_SIMPLE, w.scope), egui::FontId::proportional(12.5), theme::TEXT_DIM);
+    p.rect_filled(badge, 9.0, theme::c().panel_hi);
+    p.text(badge.center(), egui::Align2::CENTER_CENTER, count.to_string(), egui::FontId::proportional(11.5), theme::c().text);
+    let scope = p.text(pos2(badge.right() + 10.0, y), egui::Align2::LEFT_CENTER, format!("{} {}", icons::FOLDER_SIMPLE, w.scope), egui::FontId::proportional(12.5), theme::c().text_dim);
     // Butonlar için yer bırakıp klasör yolunu kısaltarak yaz.
     let path_right = rect.right() - 70.0;
     if path_right - scope.right() > 60.0 {
-        let mut job = egui::text::LayoutJob::simple_singleline(w.ws.folder.to_string_lossy().into_owned(), egui::FontId::proportional(12.0), theme::TEXT_DISABLED);
+        let mut job = egui::text::LayoutJob::simple_singleline(w.ws.folder.to_string_lossy().into_owned(), egui::FontId::proportional(12.0), theme::c().text_disabled);
         job.wrap = egui::text::TextWrapping { max_width: path_right - scope.right() - 14.0, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
         let galley = ui.painter().layout_job(job);
-        p.galley(pos2(scope.right() + 14.0, y - galley.size().y / 2.0), galley, theme::TEXT_DISABLED);
+        p.galley(pos2(scope.right() + 14.0, y - galley.size().y / 2.0), galley, theme::c().text_disabled);
     }
     let menu_rect = Rect::from_center_size(pos2(rect.right() - 18.0, y), vec2(26.0, 26.0));
     let refresh_rect = Rect::from_center_size(pos2(rect.right() - 46.0, y), vec2(26.0, 26.0));
@@ -251,9 +251,9 @@ fn ws_header(ui: &mut egui::Ui, w: &WsView, count: usize) -> Option<StartAction>
     let menu = ui.interact(menu_rect, resp.id.with("menu"), Sense::click());
     for (r, icon) in [(&refresh, icons::ARROW_CLOCKWISE), (&menu, icons::DOTS_THREE)] {
         if r.hovered() {
-            p.rect_filled(r.rect, 3.0, theme::TOOLBAR_HOVER);
+            p.rect_filled(r.rect, 3.0, theme::c().toolbar_hover);
         }
-        p.text(r.rect.center(), egui::Align2::CENTER_CENTER, icon, egui::FontId::proportional(15.0), theme::TEXT);
+        p.text(r.rect.center(), egui::Align2::CENTER_CENTER, icon, egui::FontId::proportional(15.0), theme::c().text);
     }
     if refresh.clicked() {
         action = Some(StartAction::RescanWorkspace(w.index));
@@ -281,7 +281,7 @@ fn ws_row(ui: &mut egui::Ui, r: &RepoInfo, open: bool) -> Option<StartAction> {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
     let p = ui.painter_at(rect);
     if resp.hovered() {
-        p.rect_filled(rect, 0.0, theme::ROW_HOVER);
+        p.rect_filled(rect, 0.0, theme::c().row_hover);
     }
     let y = rect.center().y;
     let w = rect.width();
@@ -291,18 +291,18 @@ fn ws_row(ui: &mut egui::Ui, r: &RepoInfo, open: bool) -> Option<StartAction> {
         job.wrap = egui::text::TextWrapping { max_width: max.max(10.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
         ui.painter().layout_job(job)
     };
-    let name_color = if open { theme::ACCENT } else { theme::TEXT };
+    let name_color = if open { theme::c().accent } else { theme::c().text };
     let name = clip(r.name.clone(), egui::FontId::proportional(14.0), name_color, col(0.42) - col(0.0) - 10.0);
     p.galley(pos2(col(0.0), y - name.size().y / 2.0), name, name_color);
     if let Some(owner) = &r.owner {
-        let g = clip(owner.clone(), egui::FontId::proportional(13.0), theme::TEXT_DIM, col(0.7) - col(0.42) - 10.0);
-        p.galley(pos2(col(0.42), y - g.size().y / 2.0), g, theme::TEXT_DIM);
+        let g = clip(owner.clone(), egui::FontId::proportional(13.0), theme::c().text_dim, col(0.7) - col(0.42) - 10.0);
+        p.galley(pos2(col(0.42), y - g.size().y / 2.0), g, theme::c().text_dim);
     }
     if let Some(branch) = &r.branch {
-        let g = clip(format!("{} {branch}", icons::GIT_BRANCH), egui::FontId::proportional(12.0), theme::TEXT, rect.right() - col(0.7) - 20.0);
+        let g = clip(format!("{} {branch}", icons::GIT_BRANCH), egui::FontId::proportional(12.0), theme::c().text, rect.right() - col(0.7) - 20.0);
         let chip = Rect::from_min_size(pos2(col(0.7), y - 10.0), vec2(g.size().x + 12.0, 20.0));
-        p.rect_filled(chip, 3.0, theme::PANEL_HI);
-        p.galley(pos2(chip.left() + 6.0, y - g.size().y / 2.0), g, theme::TEXT);
+        p.rect_filled(chip, 3.0, theme::c().panel_hi);
+        p.galley(pos2(chip.left() + 6.0, y - g.size().y / 2.0), g, theme::c().text);
     }
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(r.path.to_string_lossy());
     let mut action = resp.clicked().then(|| StartAction::Open(r.path.clone()));

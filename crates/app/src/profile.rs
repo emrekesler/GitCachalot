@@ -109,12 +109,15 @@ pub struct Config {
     /// Arayüz dili; `None` ise işletim sisteminin dili.
     #[serde(default)]
     pub language: Option<Lang>,
+    /// Tema adı (yerleşik ya da themes klasöründeki dosya); `None` ise koyu tema.
+    #[serde(default)]
+    pub theme: Option<String>,
 }
 
 impl Default for Config {
     fn default() -> Self {
         let p = |id: &str, name: &str| Profile { id: id.into(), name: name.into(), ..Default::default() };
-        Self { active: 0, profiles: vec![p("work", t("Work")), p("personal", t("Personal"))], workspaces: Vec::new(), ui: UiState::default(), language: None }
+        Self { active: 0, profiles: vec![p("work", t("Work")), p("personal", t("Personal"))], workspaces: Vec::new(), ui: UiState::default(), language: None, theme: None }
     }
 }
 

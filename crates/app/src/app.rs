@@ -71,7 +71,7 @@ pub fn branch_dnd(ui: &egui::Ui, resp: &egui::Response, me: &DragBranch, can_sta
     }
     let other = |s: &DragBranch| s.name != me.name;
     if resp.dnd_hover_payload::<DragBranch>().is_some_and(|s| other(&s)) {
-        ui.painter().rect_stroke(resp.rect, 3.0, egui::Stroke::new(2.0, theme::ACCENT), egui::StrokeKind::Inside);
+        ui.painter().rect_stroke(resp.rect, 3.0, egui::Stroke::new(2.0, theme::c().accent), egui::StrokeKind::Inside);
     }
     if let Some(src) = resp.dnd_release_payload::<DragBranch>()
         && other(&src)
@@ -292,6 +292,12 @@ impl GcApp {
         }
         if let Some(w) = warning {
             app.status = Some((w, true));
+        }
+        if let Some(name) = app.config.theme.clone() {
+            match theme::load(&name) {
+                Ok(p) => theme::set(&cc.egui_ctx, p),
+                Err(e) => app.status = Some((tf!("Couldn't load the '{name}' theme: {e}", name, e), true)),
+            }
         }
         app
     }
@@ -621,6 +627,15 @@ impl GcApp {
             }
             SettingsAction::Activate(i) => self.switch_profile(i),
             SettingsAction::CheckUpdates => self.check_updates(ctx, true),
+            SettingsAction::Failed(msg) => self.status = Some((msg, true)),
+            SettingsAction::OpenThemesFolder => {
+                if let Some(dir) = theme::themes_dir() {
+                    match std::fs::create_dir_all(&dir) {
+                        Ok(()) => open_external(&dir.to_string_lossy()),
+                        Err(e) => self.status = Some((tf!("Couldn't create the themes folder: {e}", e = e.to_string()), true)),
+                    }
+                }
+            }
         }
     }
 
@@ -1093,7 +1108,7 @@ impl GcApp {
         let (mut new_tab, mut show_start, mut close_start, mut import_gk, mut manage) = (false, false, false, false, false);
         let in_settings = self.settings.is_some();
         egui::Panel::top("tabs")
-            .frame(Frame::NONE.fill(theme::TOOLBAR).inner_margin(Margin { left: 6, right: 8, top: 4, bottom: 0 }))
+            .frame(Frame::NONE.fill(theme::c().toolbar).inner_margin(Margin { left: 6, right: 8, top: 4, bottom: 0 }))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
@@ -1202,11 +1217,11 @@ impl GcApp {
     fn toolbar(&self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         let t = &self.tabs[self.active];
         let snap = t.snap.as_deref();
-        egui::Panel::top("toolbar").frame(Frame::NONE.fill(theme::TOOLBAR_HI).inner_margin(Margin::symmetric(14, 6))).show(ui, |ui| {
+        egui::Panel::top("toolbar").frame(Frame::NONE.fill(theme::c().toolbar_hi).inner_margin(Margin::symmetric(14, 6))).show(ui, |ui| {
             ui.horizontal(|ui| {
                 caption(ui, tr("repository"), &t.name());
                 ui.add_space(10.0);
-                ui.label(RichText::new(icons::CARET_RIGHT).size(14.0).color(theme::TEXT_DIM));
+                ui.label(RichText::new(icons::CARET_RIGHT).size(14.0).color(theme::c().text_dim));
                 ui.add_space(6.0);
                 caption(ui, tr("branch"), snap.and_then(|s| s.head_branch.as_deref()).unwrap_or(tr("(detached)")));
                 // Düğmeleri GitKraken gibi ortaya yakın konumla.
@@ -1267,7 +1282,7 @@ impl GcApp {
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if let Some(b) = &t.busy {
-                        ui.label(RichText::new(b).color(theme::TEXT_DIM));
+                        ui.label(RichText::new(b).color(theme::c().text_dim));
                         ui.spinner();
                     } else if t.loading {
                         ui.spinner();
@@ -1285,7 +1300,7 @@ impl GcApp {
             return;
         }
         let conflicts = snap.conflicts();
-        let fill = Color32::from_rgb(92, 72, 20);
+        let fill = theme::c().warning_bg;
         egui::Panel::top("banner").frame(Frame::NONE.fill(fill).inner_margin(Margin::symmetric(12, 6))).show(ui, |ui| {
             ui.horizontal(|ui| {
                 let what = match snap.op {
@@ -1323,7 +1338,7 @@ impl GcApp {
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
         let mut update_clicked = false;
-        egui::Panel::bottom("status").frame(Frame::NONE.fill(theme::BG).inner_margin(Margin::symmetric(10, 3))).show(ui, |ui| {
+        egui::Panel::bottom("status").frame(Frame::NONE.fill(theme::c().bg).inner_margin(Margin::symmetric(10, 3))).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(RichText::new(theme::VERSION).small().color(theme::BRAND));
@@ -1341,7 +1356,7 @@ impl GcApp {
                         let b = egui::Button::new(RichText::new(format!("{}  {label}", icons::ARROW_CIRCLE_UP)).small().color(Color32::WHITE)).fill(theme::BRAND);
                         update_clicked = ui.add(b).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
                     }
-                    ui.label(RichText::new(tf!("Profile: {name}", name = self.config.profile().name)).small().color(theme::TEXT_DIM));
+                    ui.label(RichText::new(tf!("Profile: {name}", name = self.config.profile().name)).small().color(theme::c().text_dim));
                 });
             });
         });
@@ -1394,7 +1409,7 @@ impl GcApp {
         if !err {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(SUCCESS_SECS - age + 0.05));
         }
-        let (accent, icon) = if err { (theme::RED, icons::WARNING_CIRCLE) } else { (theme::GREEN, icons::CHECK_CIRCLE) };
+        let (accent, icon) = if err { (theme::c().red, icons::WARNING_CIRCLE) } else { (theme::c().green, icons::CHECK_CIRCLE) };
         let mut lines = msg.lines().filter(|l| !l.trim().is_empty());
         let title = lines.next().unwrap_or_default().to_owned();
         // Ayrıntı kesilmez: uzun git çıktısı kaydırılır, seçilip kopyalanabilir.
@@ -1405,15 +1420,15 @@ impl GcApp {
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
                 let frame = Frame::NONE
-                    .fill(theme::PANEL_HI)
+                    .fill(theme::c().panel_hi)
                     .corner_radius(6)
-                    .stroke(egui::Stroke::new(1.0, theme::BORDER))
+                    .stroke(egui::Stroke::new(1.0, theme::c().border))
                     .inner_margin(Margin { left: 56, right: 10, top: 10, bottom: 10 });
                 let rect = frame
                     .show(ui, |ui| {
                         ui.set_max_width(480.0);
                         ui.horizontal(|ui| {
-                            ui.add(egui::Label::new(RichText::new(&title).font(theme::semibold(15.0)).color(Color32::WHITE)).wrap());
+                            ui.add(egui::Label::new(RichText::new(&title).font(theme::semibold(15.0)).color(theme::c().text_strong)).wrap());
                             ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                                 close = ui.add(egui::Button::new(RichText::new(icons::X).size(14.0)).frame(false)).clicked();
                                 if err {
@@ -1423,7 +1438,7 @@ impl GcApp {
                         });
                         if !detail.is_empty() {
                             egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
-                                ui.add(egui::Label::new(RichText::new(&detail).size(13.0).color(theme::TEXT_DIM)).wrap().selectable(true));
+                                ui.add(egui::Label::new(RichText::new(&detail).size(13.0).color(theme::c().text_dim)).wrap().selectable(true));
                             });
                         }
                     })
@@ -1556,7 +1571,7 @@ impl GcApp {
                     if names.len() > 1 {
                         egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
                             for n in names.iter() {
-                                ui.label(RichText::new(format!("{}  {n}", icons::GIT_BRANCH)).color(theme::TEXT_DIM));
+                                ui.label(RichText::new(format!("{}  {n}", icons::GIT_BRANCH)).color(theme::c().text_dim));
                             }
                         });
                         ui.add_space(6.0);
@@ -1564,7 +1579,7 @@ impl GcApp {
                     if *unpushed > 0 {
                         dialog::warning(ui, &tf!("{n} commits that aren't on any remote will be lost.", n = unpushed));
                     } else {
-                        ui.label(RichText::new(tr("Every commit is on a remote; nothing will be lost.")).color(theme::TEXT_DIM));
+                        ui.label(RichText::new(tr("Every commit is on a remote; nothing will be lost.")).color(theme::c().text_dim));
                     }
                     let kind = if *unpushed > 0 { Kind::Danger } else { Kind::Primary };
                     match dialog::foot(ui, &[(tr("Delete"), kind, true)], false) {
@@ -1604,7 +1619,7 @@ impl GcApp {
                         ui.end_row();
                     });
                     ui.add_space(4.0);
-                    ui.label(RichText::new(tr("The branch must be pushed first.")).small().color(theme::TEXT_DIM));
+                    ui.label(RichText::new(tr("The branch must be pushed first.")).small().color(theme::c().text_dim));
                     if *sending {
                         ui.horizontal(|ui| {
                             ui.spinner();
@@ -1642,7 +1657,7 @@ impl GcApp {
                     let exists = !name.is_empty() && dest.exists();
                     let note = if exists { tf!("{path} already exists", path = dest.display()) } else { tf!("Target: {path}", path = dest.display()) };
                     ui.add_space(4.0);
-                    ui.label(RichText::new(note).small().color(if exists { theme::RED } else { theme::TEXT_DIM }));
+                    ui.label(RichText::new(note).small().color(if exists { theme::c().red } else { theme::c().text_dim }));
                     if *sending {
                         ui.horizontal(|ui| {
                             ui.spinner();
@@ -1671,7 +1686,7 @@ impl GcApp {
                         for (n, (gk, target)) in items.iter_mut().enumerate() {
                             ui.vertical(|ui| {
                                 ui.label(RichText::new(&gk.name).strong());
-                                ui.label(RichText::new(tf!("{tabs} tabs · {repos} repos", tabs = gk.tabs.len(), repos = gk.recent.len())).small().color(theme::TEXT_DIM));
+                                ui.label(RichText::new(tf!("{tabs} tabs · {repos} repos", tabs = gk.tabs.len(), repos = gk.recent.len())).small().color(theme::c().text_dim));
                             });
                             let label = |t: ImportTarget| match t {
                                 ImportTarget::Skip => tr("Skip").to_owned(),
@@ -1708,7 +1723,7 @@ impl GcApp {
                     );
                     if !notes.trim().is_empty() {
                         egui::ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
-                            ui.label(RichText::new(notes.as_str()).color(theme::TEXT_DIM));
+                            ui.label(RichText::new(notes.as_str()).color(theme::c().text_dim));
                         });
                     }
                     if busy {
@@ -1750,7 +1765,7 @@ impl GcApp {
                     });
                     let dir_ok = Path::new(folder.trim()).is_dir();
                     if !folder.trim().is_empty() && !dir_ok {
-                        ui.label(RichText::new(tr("Folder not found")).small().color(theme::RED));
+                        ui.label(RichText::new(tr("Folder not found")).small().color(theme::c().red));
                     }
                     let ok = dir_ok && !name.trim().is_empty();
                     match dialog::foot(ui, &[(if edit.is_some() { tr("Save") } else { tr("Create") }, Kind::Primary, ok)], true) {
@@ -1892,7 +1907,7 @@ impl eframe::App for GcApp {
                 gitkraken_found: gk_import::data_dir().is_some(),
             };
             let mut start = None;
-            egui::CentralPanel::default().frame(Frame::NONE.fill(theme::BG)).show(ui, |ui| {
+            egui::CentralPanel::default().frame(Frame::NONE.fill(theme::c().bg)).show(ui, |ui| {
                 start = start_page::show(ui, &cx, &mut search, &mut focus);
             });
             (self.start_search, self.start_focus) = (search, focus);
@@ -1935,7 +1950,7 @@ impl eframe::App for GcApp {
         match tab.snap.clone() {
             None => {
                 egui::CentralPanel::default().show(ui, |ui| match &tab.error {
-                    Some(e) => ui.label(RichText::new(tf!("Couldn't open the repo: {e}", e)).color(theme::RED)),
+                    Some(e) => ui.label(RichText::new(tf!("Couldn't open the repo: {e}", e)).color(theme::c().red)),
                     None => ui.centered_and_justified(|ui| ui.spinner()).response,
                 });
             }
@@ -1947,15 +1962,15 @@ impl eframe::App for GcApp {
                     .resizable(true)
                     .default_size(260.0)
                     .size_range(180.0..=(win_w * 0.3).max(200.0))
-                    .frame(Frame::NONE.fill(theme::PANEL))
+                    .frame(Frame::NONE.fill(theme::c().panel))
                     .show_collapsible(ui, &mut !code_open, |ui| sidebar::show(ui, &snap, &tab.prs, tab.prs_error.as_deref(), &mut tab.ui, &mut actions));
                 egui::Panel::right("details")
                     .resizable(true)
                     .default_size(460.0)
                     .size_range(320.0..=(win_w * 0.5).max(340.0))
-                    .frame(Frame::NONE.fill(theme::PANEL).inner_margin(Margin::symmetric(10, 0)))
+                    .frame(Frame::NONE.fill(theme::c().panel).inner_margin(Margin::symmetric(10, 0)))
                     .show(ui, |ui| panel::show(ui, tab, &snap, &mut self.avatars, &mut actions));
-                egui::CentralPanel::default().frame(Frame::NONE.fill(theme::BG)).show(ui, |ui| {
+                egui::CentralPanel::default().frame(Frame::NONE.fill(theme::c().bg)).show(ui, |ui| {
                     if let Some(cv) = tab.conflict.as_mut() {
                         conflict_view::show(ui, cv, &mut actions);
                     } else if let Some(dv) = tab.diff.as_mut() {
@@ -1974,7 +1989,7 @@ impl eframe::App for GcApp {
             let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("drag_branch")));
             let galley = painter.layout_no_wrap(format!("{}  {}", icons::GIT_BRANCH, drag.name), egui::FontId::proportional(13.0), Color32::WHITE);
             let rect = egui::Rect::from_min_size(pos + vec2(16.0, 6.0), galley.size()).expand2(vec2(8.0, 4.0));
-            painter.rect_filled(rect, 4.0, theme::ACCENT.gamma_multiply(0.9));
+            painter.rect_filled(rect, 4.0, theme::c().accent.gamma_multiply(0.9));
             painter.galley(rect.min + vec2(8.0, 4.0), galley, Color32::WHITE);
             ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
         }
@@ -2057,13 +2072,14 @@ fn loading_overlay(ctx: &egui::Context, rect: egui::Rect, text: &str, since: std
             }
             let fade = ((age - DELAY) / 0.2).min(1.0);
             let p = ui.painter();
-            p.rect_filled(r, 0.0, Color32::from_rgba_unmultiplied(28, 30, 35, (225.0 * fade) as u8));
+            let bg = theme::c().bg;
+            p.rect_filled(r, 0.0, Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), (225.0 * fade) as u8));
             let pulse = 0.6 + 0.4 * ((age * 3.0).sin() * 0.5 + 0.5);
             let logo = egui::Rect::from_center_size(r.center() - vec2(0.0, 30.0), vec2(96.0, 96.0));
             egui::Image::new(egui::include_image!("../../../logo/Logo.svg"))
                 .tint(Color32::WHITE.gamma_multiply(pulse * fade))
                 .paint_at(ui, logo);
-            p.text(logo.center_bottom() + vec2(0.0, 26.0), egui::Align2::CENTER_CENTER, text, theme::semibold(17.0), Color32::WHITE.gamma_multiply(fade));
+            p.text(logo.center_bottom() + vec2(0.0, 26.0), egui::Align2::CENTER_CENTER, text, theme::semibold(17.0), theme::c().text_strong.gamma_multiply(fade));
         });
 }
 
@@ -2098,9 +2114,9 @@ fn interactive_rebase_dialog(ui: &mut egui::Ui, onto: &str, items: &mut [TodoIte
                         ui.selectable_value(&mut it.action, a, a.label());
                     }
                 });
-                ui.label(RichText::new(short(it.id)).monospace().color(theme::TEXT_DIM));
+                ui.label(RichText::new(short(it.id)).monospace().color(theme::c().text_dim));
                 let text = RichText::new(&it.summary);
-                ui.label(if it.action == TodoAction::Drop { text.strikethrough().color(theme::TEXT_DIM) } else { text });
+                ui.label(if it.action == TodoAction::Drop { text.strikethrough().color(theme::c().text_dim) } else { text });
             });
             if it.action == TodoAction::Reword {
                 ui.add(TextEdit::multiline(&mut it.message).desired_rows(3).desired_width(f32::INFINITY));
@@ -2114,7 +2130,7 @@ fn interactive_rebase_dialog(ui: &mut egui::Ui, onto: &str, items: &mut [TodoIte
     let first = items.iter().find(|it| it.action != TodoAction::Drop);
     let valid = first.is_some_and(|it| !matches!(it.action, TodoAction::Squash | TodoAction::Fixup));
     if !valid {
-        ui.label(RichText::new(tr("The first commit can't be squash/fixup, and at least one commit must remain.")).color(theme::RED));
+        ui.label(RichText::new(tr("The first commit can't be squash/fixup, and at least one commit must remain.")).color(theme::c().red));
     }
     match dialog::foot(ui, &[(tr("Start rebase"), Kind::Primary, valid)], false) {
         Foot::Pick(_) => {
@@ -2129,8 +2145,8 @@ fn interactive_rebase_dialog(ui: &mut egui::Ui, onto: &str, items: &mut [TodoIte
 fn caption(ui: &mut egui::Ui, title: &str, value: &str) {
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
-        ui.label(RichText::new(title).size(11.0).color(theme::TEXT_DIM));
-        ui.label(RichText::new(value).font(theme::semibold(16.0)).color(Color32::WHITE));
+        ui.label(RichText::new(title).size(11.0).color(theme::c().text_dim));
+        ui.label(RichText::new(value).font(theme::semibold(16.0)).color(theme::c().text_strong));
     });
 }
 
@@ -2139,10 +2155,10 @@ fn tool_button(ui: &mut egui::Ui, icon: &str, label: &str, enabled: bool) -> boo
     let (rect, resp) = ui.allocate_exact_size(vec2(58.0, 48.0), if enabled { Sense::click() } else { Sense::hover() });
     let p = ui.painter_at(rect);
     if enabled && resp.hovered() {
-        p.rect_filled(rect, 4.0, theme::TOOLBAR_HOVER);
+        p.rect_filled(rect, 4.0, theme::c().toolbar_hover);
     }
     let resp = if enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
-    let (label_color, icon_color) = if enabled { (theme::TEXT, Color32::WHITE) } else { (theme::TEXT_DISABLED, theme::TEXT_DISABLED) };
+    let (label_color, icon_color) = if enabled { (theme::c().text, theme::c().text_strong) } else { (theme::c().text_disabled, theme::c().text_disabled) };
     p.text(rect.center_top() + vec2(0.0, 11.0), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(12.0), label_color);
     p.text(rect.center_bottom() - vec2(0.0, 15.0), egui::Align2::CENTER_CENTER, icon, egui::FontId::proportional(22.0), icon_color);
     enabled && resp.clicked()
@@ -2158,7 +2174,7 @@ fn icon_button(ui: &mut egui::Ui, icon: &str, tip: &str) -> bool {
 fn tab_widget(ui: &mut egui::Ui, label: &str, icon: &str, selected: bool, max_w: f32, closable: bool) -> (egui::Response, bool) {
     let icon_w = if icon.is_empty() { 0.0 } else { 20.0 };
     let pad = icon_w + 52.0;
-    let color = if selected { Color32::WHITE } else { theme::TEXT_DIM };
+    let color = if selected { theme::c().text_strong } else { theme::c().text_dim };
     let font = if selected { theme::semibold(14.0) } else { egui::FontId::proportional(14.0) };
     let mut job = egui::text::LayoutJob::simple_singleline(label.to_owned(), font, color);
     job.wrap = egui::text::TextWrapping { max_width: max_w - pad, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
@@ -2168,9 +2184,9 @@ fn tab_widget(ui: &mut egui::Ui, label: &str, icon: &str, selected: bool, max_w:
     let p = ui.painter_at(rect);
     let hovered = ui.rect_contains_pointer(rect);
     if selected || hovered {
-        p.rect_filled(rect, egui::CornerRadius { nw: 5, ne: 5, sw: 0, se: 0 }, theme::TOOLBAR_HI);
+        p.rect_filled(rect, egui::CornerRadius { nw: 5, ne: 5, sw: 0, se: 0 }, theme::c().toolbar_hi);
     } else {
-        p.vline(rect.right() - 0.5, rect.y_range().shrink(8.0), egui::Stroke::new(1.0, theme::BORDER));
+        p.vline(rect.right() - 0.5, rect.y_range().shrink(8.0), egui::Stroke::new(1.0, theme::c().border));
     }
     let y = rect.center().y;
     let mut x = rect.left() + 16.0;
@@ -2184,7 +2200,7 @@ fn tab_widget(ui: &mut egui::Ui, label: &str, icon: &str, selected: bool, max_w:
         let close_rect = egui::Rect::from_center_size(egui::pos2(rect.right() - 16.0, y), vec2(20.0, 20.0));
         let cr = ui.interact(close_rect, resp.id.with("close"), Sense::click());
         if cr.hovered() {
-            p.rect_filled(close_rect, 3.0, theme::TOOLBAR_HOVER);
+            p.rect_filled(close_rect, 3.0, theme::c().toolbar_hover);
         }
         p.text(close_rect.center(), egui::Align2::CENTER_CENTER, icons::X, egui::FontId::proportional(12.0), color);
         close = cr.clicked();

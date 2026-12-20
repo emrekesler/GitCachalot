@@ -95,7 +95,7 @@ pub fn show(
 fn header(ui: &mut egui::Ui, graph_w: f32) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEADER_H), Sense::hover());
     let p = ui.painter_at(rect);
-    p.rect_filled(rect, 0.0, theme::HEADER);
+    p.rect_filled(rect, 0.0, theme::c().header);
     let c = Cols::new(rect, graph_w);
     let y = rect.center().y;
     for ((x0, x1), title, icon) in [
@@ -111,9 +111,9 @@ fn header(ui: &mut egui::Ui, graph_w: f32) {
         }
         // Yazı sığmıyorsa GitKraken gibi yalnızca ikon.
         let font = FontId::proportional(11.0);
-        let fits = p.layout_no_wrap(title.to_owned(), font.clone(), theme::TEXT_DIM).size().x + 16.0 < x1 - x0;
+        let fits = p.layout_no_wrap(title.to_owned(), font.clone(), theme::c().text_dim).size().x + 16.0 < x1 - x0;
         let (text, x) = if fits { (title, x0 + 8.0) } else { (icon, x0 + 8.0) };
-        p.text(pos2(x, y), Align2::LEFT_CENTER, text, font, theme::TEXT_DIM);
+        p.text(pos2(x, y), Align2::LEFT_CENTER, text, font, theme::c().text_dim);
     }
 }
 
@@ -137,9 +137,9 @@ fn row(
     let is_sel = selected == Some(c.id);
 
     if is_sel {
-        p.rect_filled(rect, 0.0, theme::ROW_SELECTED);
+        p.rect_filled(rect, 0.0, theme::c().row_selected);
     } else if resp.hovered() {
-        p.rect_filled(rect, 0.0, theme::ROW_HOVER);
+        p.rect_filled(rect, 0.0, theme::c().row_hover);
     }
     // Düğümden mesaj kolonuna kadar lane tonunda şerit ve sonunda parlak çizgi; metnin arkası renksiz.
     let inner = rect.shrink2(vec2(0.0, (ROW_H - ROW_INNER) / 2.0));
@@ -166,8 +166,8 @@ fn row(
     }
 
     let y = rect.center().y;
-    let text = if is_sel { Color32::WHITE } else { theme::TEXT };
-    let dim = if is_sel { Color32::from_gray(225) } else { theme::TEXT_DIM };
+    let text = if is_sel { theme::c().selected_text } else { theme::c().text };
+    let dim = if is_sel { theme::c().selected_text.gamma_multiply(0.85) } else { theme::c().text_dim };
     let body = FontId::proportional(FONT);
     if c.is_wip() {
         wip_cell(&p, cols.msg, y, body, (text, dim), wip_summary, snap);
@@ -251,7 +251,7 @@ fn draw_refs(p: &Painter, rect: Rect, cols: &Cols, labels: &[RefLabel], color: C
     let y = rect.center().y;
     let font = FontId::proportional(13.0);
     let max_w = (cols.refs.1 - cols.refs.0 - 10.0 - if extra > 0 { 26.0 } else { 0.0 }).max(20.0);
-    let mut job = LayoutJob::simple_singleline(first.clone(), font, Color32::WHITE);
+    let mut job = LayoutJob::simple_singleline(first.clone(), font, theme::c().text_strong);
     job.wrap = TextWrapping { max_width: max_w - 12.0, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
     let galley = p.layout_job(job);
     let pill = Rect::from_min_size(pos2(cols.refs.0 + 4.0, rect.top()), vec2(galley.size().x + 12.0, rect.height()));
@@ -259,10 +259,10 @@ fn draw_refs(p: &Painter, rect: Rect, cols: &Cols, labels: &[RefLabel], color: C
     if labels[0].is_head {
         p.rect_stroke(pill, 3.0, Stroke::new(1.0, color), StrokeKind::Inside);
     }
-    p.galley(pos2(pill.left() + 6.0, y - galley.size().y / 2.0), galley, Color32::WHITE);
+    p.galley(pos2(pill.left() + 6.0, y - galley.size().y / 2.0), galley, theme::c().text_strong);
     let mut end = pill.right();
     if extra > 0 {
-        let r = p.text(pos2(end + 4.0, y), Align2::LEFT_CENTER, format!("+{extra}"), FontId::proportional(12.0), theme::TEXT_DIM);
+        let r = p.text(pos2(end + 4.0, y), Align2::LEFT_CENTER, format!("+{extra}"), FontId::proportional(12.0), theme::c().text_dim);
         end = r.right();
     }
     let stop = (node_x - NODE_R).min(cols.graph.1);
@@ -325,15 +325,15 @@ fn wip_cell(p: &Painter, (x0, x1): (f32, f32), y: f32, font: FontId, (text, dim)
     if pill.max.x > x1 {
         return;
     }
-    p.rect_stroke(pill, 3.0, Stroke::new(1.0, theme::BORDER), StrokeKind::Inside);
+    p.rect_stroke(pill, 3.0, Stroke::new(1.0, theme::c().border), StrokeKind::Inside);
     p.galley(pos2(pill.min.x + 8.0, y - label.size().y / 2.0), label, color);
     let (modified, added, deleted, conflicted) = wip_counts(&snap.staged, &snap.unstaged);
     let mut x = pill.max.x + 12.0;
     for (icon, n, color) in [
-        (icons::WARNING, conflicted, theme::RED),
-        (icons::PENCIL_SIMPLE, modified, theme::ORANGE),
-        (icons::PLUS, added, theme::GREEN),
-        (icons::MINUS, deleted, theme::RED),
+        (icons::WARNING, conflicted, theme::c().red),
+        (icons::PENCIL_SIMPLE, modified, theme::c().orange),
+        (icons::PLUS, added, theme::c().green),
+        (icons::MINUS, deleted, theme::c().red),
     ] {
         if n == 0 {
             continue;
@@ -372,7 +372,7 @@ fn wip_counts(staged: &[gc_git::FileChange], unstaged: &[gc_git::FileChange]) ->
 fn draw_node(p: &Painter, c: &Commit, center: Pos2, color: Color32) {
     if c.is_wip() {
         let r = NODE_R - 2.0;
-        p.circle_filled(center, r, theme::BG);
+        p.circle_filled(center, r, theme::c().bg);
         // 10 kesik; her biri kendi içinde pürüzsüz bir yay (çokgeni kesikli çizmek köşeli görünüyordu).
         const DASHES: usize = 10;
         let step = std::f32::consts::TAU / DASHES as f32;

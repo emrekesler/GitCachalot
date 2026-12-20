@@ -23,19 +23,19 @@ pub enum Foot {
 
 pub fn head(ui: &mut egui::Ui, icon: &str, title: &str, sub: Option<&str>) {
     ui.horizontal(|ui| {
-        ui.label(RichText::new(icon).size(22.0).color(theme::ACCENT));
+        ui.label(RichText::new(icon).size(22.0).color(theme::c().accent));
         ui.add_space(2.0);
-        ui.label(RichText::new(title).font(theme::semibold(18.0)).color(Color32::WHITE));
+        ui.label(RichText::new(title).font(theme::semibold(18.0)).color(theme::c().text_strong));
     });
     if let Some(sub) = sub {
-        ui.label(RichText::new(sub).color(theme::TEXT_DIM));
+        ui.label(RichText::new(sub).color(theme::c().text_dim));
     }
     ui.add_space(10.0);
 }
 
 /// Uyarı satırı (örn. kaybolacak commit'ler).
 pub fn warning(ui: &mut egui::Ui, text: &str) {
-    ui.label(RichText::new(format!("{}  {text}", theme::icons::WARNING)).color(theme::YELLOW));
+    ui.label(RichText::new(format!("{}  {text}", theme::icons::WARNING)).color(theme::c().yellow));
 }
 
 /// `buttons` soldan sağa (ana eylem sonda). `enter`: tek satırlık formlarda Enter ilk etkin ana eylemi seçer.
@@ -45,8 +45,8 @@ pub fn foot(ui: &mut egui::Ui, buttons: &[(&str, Kind, bool)], enter: bool) -> F
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
         for (i, &(label, kind, enabled)) in buttons.iter().enumerate().rev() {
             let (fill, text) = match kind {
-                Kind::Primary => (theme::ACCENT, Color32::WHITE),
-                Kind::Danger => (theme::RED, Color32::WHITE),
+                Kind::Primary => (theme::c().accent, Color32::WHITE),
+                Kind::Danger => (theme::c().red, Color32::WHITE),
             };
             let button = egui::Button::new(RichText::new(label).color(text)).fill(fill).min_size(vec2(88.0, 30.0)).corner_radius(4);
             if ui.add_enabled(enabled, button).clicked() {

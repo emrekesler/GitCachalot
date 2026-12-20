@@ -255,7 +255,7 @@ impl DiffView {
 
 pub fn show(ui: &mut egui::Ui, dv: &mut DiffView, actions: &mut Vec<Action>) {
     egui::Panel::top("diff_header")
-        .frame(Frame::NONE.fill(theme::PANEL).inner_margin(Margin::symmetric(10, 6)))
+        .frame(Frame::NONE.fill(theme::c().panel).inner_margin(Margin::symmetric(10, 6)))
         .show(ui, |ui| header(ui, dv, actions));
 
     match dv.mode {
@@ -265,11 +265,11 @@ pub fn show(ui: &mut egui::Ui, dv: &mut DiffView, actions: &mut Vec<Action>) {
                 .resizable(true)
                 .default_size(320.0)
                 .size_range(200.0..=600.0)
-                .frame(Frame::NONE.fill(theme::PANEL))
+                .frame(Frame::NONE.fill(theme::c().panel))
                 .show(ui, |ui| history_list(ui, dv, actions));
             if dv.hist_sel.is_none() {
                 let msg = if dv.history.is_none() { t("Loading…") } else { t("Pick a commit on the left") };
-                ui.centered_and_justified(|ui| ui.label(RichText::new(msg).color(theme::TEXT_DIM)));
+                ui.centered_and_justified(|ui| ui.label(RichText::new(msg).color(theme::c().text_dim)));
                 return;
             }
         }
@@ -281,7 +281,7 @@ pub fn show(ui: &mut egui::Ui, dv: &mut DiffView, actions: &mut Vec<Action>) {
         return;
     }
     if let Some(e) = &dv.error {
-        ui.label(RichText::new(e).color(theme::RED));
+        ui.label(RichText::new(e).color(theme::c().red));
         return;
     }
     if dv.binary {
@@ -364,13 +364,13 @@ fn hunk_buttons(ui: &egui::Ui, rect: Rect, source: DiffSource, hunk: usize) -> O
         right -= 102.0;
         let resp = ui.interact(r, ui.scope_id().with(("hunk", hunk, n)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         let fill = match (discard, resp.hovered()) {
-            (true, true) => theme::RED.gamma_multiply(0.6),
-            (false, true) => theme::GREEN.gamma_multiply(0.6),
-            _ => theme::PANEL_HI,
+            (true, true) => theme::c().red.gamma_multiply(0.6),
+            (false, true) => theme::c().green.gamma_multiply(0.6),
+            _ => theme::c().panel_hi,
         };
         let p = ui.painter();
         p.rect_filled(r, 3.0, fill);
-        p.text(r.center(), Align2::CENTER_CENTER, *label, FontId::proportional(11.5), theme::TEXT);
+        p.text(r.center(), Align2::CENTER_CENTER, *label, FontId::proportional(11.5), theme::c().text);
         if resp.clicked() {
             result = Some((Scope::Hunk(hunk), *discard));
         }
@@ -396,9 +396,9 @@ fn header(ui: &mut egui::Ui, dv: &mut DiffView, actions: &mut Vec<Action>) {
     ui.horizontal(|ui| {
         let (dir, file) = dv.path.rsplit_once('/').unwrap_or(("", &dv.path));
         ui.spacing_mut().item_spacing.x = 0.0;
-        ui.label(RichText::new("✏  ").color(theme::ORANGE));
+        ui.label(RichText::new("✏  ").color(theme::c().orange));
         if !dir.is_empty() {
-            ui.label(RichText::new(format!("{dir}/")).color(theme::TEXT_DIM));
+            ui.label(RichText::new(format!("{dir}/")).color(theme::c().text_dim));
         }
         ui.label(RichText::new(file).strong());
         ui.spacing_mut().item_spacing.x = 6.0;
@@ -408,7 +408,7 @@ fn header(ui: &mut egui::Ui, dv: &mut DiffView, actions: &mut Vec<Action>) {
             DiffSource::Index => t("Staged").to_owned(),
             DiffSource::Commit(id) => short(id),
         };
-        ui.label(RichText::new(badge).small().background_color(theme::ROW_SELECTED).color(Color32::WHITE));
+        ui.label(RichText::new(badge).small().background_color(theme::c().row_selected).color(theme::c().selected_text));
 
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if ui.button("✕").on_hover_text(t("Close diff")).clicked() {
@@ -418,11 +418,11 @@ fn header(ui: &mut egui::Ui, dv: &mut DiffView, actions: &mut Vec<Action>) {
             if diff_mode && !dv.selected.is_empty() {
                 let n = dv.selected.len();
                 let label = if dv.source == DiffSource::Index { tf!("Unstage {n} lines", n) } else { tf!("Stage {n} lines", n) };
-                if ui.add(egui::Button::new(label).fill(theme::GREEN.gamma_multiply(0.5))).clicked() {
+                if ui.add(egui::Button::new(label).fill(theme::c().green.gamma_multiply(0.5))).clicked() {
                     apply_partial(dv, Scope::Selection, false, actions);
                 }
                 if dv.source == DiffSource::WorkTree
-                    && ui.add(egui::Button::new(tf!("Discard {n} lines", n)).fill(theme::RED.gamma_multiply(0.45))).clicked()
+                    && ui.add(egui::Button::new(tf!("Discard {n} lines", n)).fill(theme::c().red.gamma_multiply(0.45))).clicked()
                 {
                     apply_partial(dv, Scope::Selection, true, actions);
                 }
@@ -438,7 +438,7 @@ fn header(ui: &mut egui::Ui, dv: &mut DiffView, actions: &mut Vec<Action>) {
             };
             if let Some((label, op)) = stage
                 && diff_mode
-                && ui.add(egui::Button::new(label).fill(theme::GREEN.gamma_multiply(0.5))).clicked()
+                && ui.add(egui::Button::new(label).fill(theme::c().green.gamma_multiply(0.5))).clicked()
             {
                 actions.push(Action::Op(op));
                 actions.push(Action::CloseDiff);
@@ -495,14 +495,14 @@ fn scroll_markers(ui: &egui::Ui, view: Rect, n: usize, marks: &[(usize, bool, bo
         let r = Rect::from_min_size(pos2(x, y), vec2(5.0, h));
         match (del, add) {
             (true, true) => {
-                p.rect_filled(r.with_max_x(r.center().x), 0.0, theme::RED);
-                p.rect_filled(r.with_min_x(r.center().x), 0.0, theme::GREEN);
+                p.rect_filled(r.with_max_x(r.center().x), 0.0, theme::c().red);
+                p.rect_filled(r.with_min_x(r.center().x), 0.0, theme::c().green);
             }
             (true, false) => {
-                p.rect_filled(r, 0.0, theme::RED);
+                p.rect_filled(r, 0.0, theme::c().red);
             }
             _ => {
-                p.rect_filled(r, 0.0, theme::GREEN);
+                p.rect_filled(r, 0.0, theme::c().green);
             }
         }
     }
@@ -529,7 +529,7 @@ fn horizontal_scroll(ui: &egui::Ui, dv: &mut DiffView, view: Rect, code_left: f3
         dv.hscroll = (dv.hscroll + resp.drag_delta().x * max / (track.width() - thumb_w)).clamp(0.0, max);
     }
     let x = track.left() + (track.width() - thumb_w) * dv.hscroll / max;
-    let color = if resp.hovered() || resp.dragged() { theme::TEXT_DIM } else { Color32::from_white_alpha(50) };
+    let color = if resp.hovered() || resp.dragged() { theme::c().text_dim } else { Color32::from_white_alpha(50) };
     ui.painter().rect_filled(Rect::from_min_size(pos2(x, track.top()), vec2(thumb_w, track.height())), 3.0, color);
 }
 
@@ -546,14 +546,14 @@ fn history_list(ui: &mut egui::Ui, dv: &mut DiffView, actions: &mut Vec<Action>)
             let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
             let p = ui.painter_at(rect);
             if dv.hist_sel == Some(k) {
-                p.rect_filled(rect, 0.0, theme::ROW_SELECTED);
+                p.rect_filled(rect, 0.0, theme::c().row_selected);
             } else if resp.hovered() {
-                p.rect_filled(rect, 0.0, theme::PANEL_HI);
+                p.rect_filled(rect, 0.0, theme::c().panel_hi);
             }
             let x = rect.left() + 10.0;
-            p.text(pos2(x, rect.top() + 13.0), Align2::LEFT_CENTER, &e.summary, FontId::proportional(13.5), theme::TEXT);
+            p.text(pos2(x, rect.top() + 13.0), Align2::LEFT_CENTER, &e.summary, FontId::proportional(13.5), theme::c().text);
             let meta = format!("{} · {} · {}", e.author, theme::fmt_time(e.time), short(e.id));
-            p.text(pos2(x, rect.top() + 31.0), Align2::LEFT_CENTER, meta, FontId::proportional(11.5), theme::TEXT_DIM);
+            p.text(pos2(x, rect.top() + 31.0), Align2::LEFT_CENTER, meta, FontId::proportional(11.5), theme::c().text_dim);
             if resp.clicked() {
                 pick = Some(k);
             }
@@ -586,20 +586,20 @@ fn blame_view(ui: &mut egui::Ui, dv: &mut DiffView) {
             let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::hover());
             let p = ui.painter_at(rect);
             let info = rect.with_max_x(rect.left() + INFO_W);
-            p.rect_filled(info, 0.0, theme::PANEL);
+            p.rect_filled(info, 0.0, theme::c().panel);
             p.rect_filled(Rect::from_min_size(pos2(info.right() - 3.0, rect.top()), vec2(3.0, ROW_H)), 0.0, theme::lane(l.id.as_bytes()[0] as usize));
             if l.first {
-                p.hline(rect.x_range(), rect.top(), Stroke::new(1.0, theme::BORDER));
+                p.hline(rect.x_range(), rect.top(), Stroke::new(1.0, theme::c().border));
                 let meta = format!("{} · {}", l.author, theme::fmt_time(l.time));
                 let ip = p.with_clip_rect(info.shrink2(vec2(8.0, 0.0)).with_max_x(info.right() - 64.0));
-                ip.text(pos2(info.left() + 8.0, rect.center().y), Align2::LEFT_CENTER, meta, FontId::proportional(11.5), theme::TEXT_DIM);
-                p.text(pos2(info.right() - 10.0, rect.center().y), Align2::RIGHT_CENTER, short(l.id), FontId::monospace(11.0), theme::TEXT_DIM);
+                ip.text(pos2(info.left() + 8.0, rect.center().y), Align2::LEFT_CENTER, meta, FontId::proportional(11.5), theme::c().text_dim);
+                p.text(pos2(info.right() - 10.0, rect.center().y), Align2::RIGHT_CENTER, short(l.id), FontId::monospace(11.0), theme::c().text_dim);
             }
             if resp.hovered() {
                 p.rect_filled(rect.with_min_x(info.right()), 0.0, Color32::from_white_alpha(6));
             }
             let font = FontId::monospace(11.5);
-            p.text(pos2(info.right() + 44.0, rect.center().y), Align2::RIGHT_CENTER, (i + 1).to_string(), font, theme::TEXT_DIM);
+            p.text(pos2(info.right() + 44.0, rect.center().y), Align2::RIGHT_CENTER, (i + 1).to_string(), font, theme::c().text_dim);
             code_text(&p, rect, info.right() + 56.0, &l.text, spans.get(i), hscroll);
         }
     });
@@ -628,8 +628,8 @@ fn paint_side(p: &Painter, r: Rect, line: Option<&Line>, old: bool, cx: &Ctx) {
         return;
     };
     let (bg, mark) = match l.kind {
-        LineKind::Del => (Some(theme::DEL_BG), "−"),
-        LineKind::Add => (Some(theme::ADD_BG), "+"),
+        LineKind::Del => (Some(theme::c().del_bg), "−"),
+        LineKind::Add => (Some(theme::c().add_bg), "+"),
         LineKind::Context => (None, ""),
     };
     if let Some(bg) = bg {
@@ -647,8 +647,8 @@ fn paint_inline(p: &Painter, rect: Rect, row: &InlineRow, cx: &Ctx) {
         InlineRow::Line(l) => l,
     };
     let (bg, mark) = match l.kind {
-        LineKind::Del => (Some(theme::DEL_BG), "−"),
-        LineKind::Add => (Some(theme::ADD_BG), "+"),
+        LineKind::Del => (Some(theme::c().del_bg), "−"),
+        LineKind::Add => (Some(theme::c().add_bg), "+"),
         LineKind::Context => (None, ""),
     };
     if let Some(bg) = bg {
@@ -659,33 +659,33 @@ fn paint_inline(p: &Painter, rect: Rect, row: &InlineRow, cx: &Ctx) {
     let y = rect.center().y;
     for (x, no) in [(rect.left() + 40.0, l.old_no), (rect.left() + 84.0, l.new_no)] {
         if let Some(no) = no {
-            p.text(pos2(x, y), Align2::RIGHT_CENTER, no.to_string(), font.clone(), theme::TEXT_DIM);
+            p.text(pos2(x, y), Align2::RIGHT_CENTER, no.to_string(), font.clone(), theme::c().text_dim);
         }
     }
-    p.text(pos2(rect.left() + 92.0, y), Align2::LEFT_CENTER, mark, font, theme::TEXT_DIM);
+    p.text(pos2(rect.left() + 92.0, y), Align2::LEFT_CENTER, mark, font, theme::c().text_dim);
     code(p, rect, rect.left() + 106.0, l, cx);
 }
 
 /// Seçili satır: mavi ton ve solda şerit.
 fn mark_selected(p: &Painter, r: Rect, l: &Line, sel: &HashSet<(usize, usize)>) {
     if sel.contains(&(l.hunk, l.idx)) {
-        p.rect_filled(r, 0.0, theme::ACCENT.gamma_multiply(0.35));
-        p.rect_filled(Rect::from_min_size(r.left_top(), vec2(3.0, r.height())), 0.0, theme::ACCENT);
+        p.rect_filled(r, 0.0, theme::c().accent.gamma_multiply(0.35));
+        p.rect_filled(Rect::from_min_size(r.left_top(), vec2(3.0, r.height())), 0.0, theme::c().accent);
     }
 }
 
 fn paint_header(p: &Painter, rect: Rect, text: &str) {
-    p.rect_filled(rect, 0.0, theme::HEADER);
-    p.text(pos2(rect.left() + 10.0, rect.center().y), Align2::LEFT_CENTER, text, FontId::monospace(11.5), theme::TEXT_DIM);
+    p.rect_filled(rect, 0.0, theme::c().header);
+    p.text(pos2(rect.left() + 10.0, rect.center().y), Align2::LEFT_CENTER, text, FontId::monospace(11.5), theme::c().text_dim);
 }
 
 fn gutter(p: &Painter, r: Rect, no: Option<u32>, mark: &str) {
     let font = FontId::monospace(11.5);
     let y = r.center().y;
     if let Some(no) = no {
-        p.text(pos2(r.left() + 40.0, y), Align2::RIGHT_CENTER, no.to_string(), font.clone(), theme::TEXT_DIM);
+        p.text(pos2(r.left() + 40.0, y), Align2::RIGHT_CENTER, no.to_string(), font.clone(), theme::c().text_dim);
     }
-    p.text(pos2(r.left() + 44.0, y), Align2::LEFT_CENTER, mark, font, theme::TEXT_DIM);
+    p.text(pos2(r.left() + 44.0, y), Align2::LEFT_CENTER, mark, font, theme::c().text_dim);
 }
 
 /// Kod metni: renkli (varsa), yatay kaymaya göre ve gutter'ın üstüne taşmadan.
@@ -700,30 +700,30 @@ fn code_text(p: &Painter, row: Rect, left: f32, text: &str, spans: Option<&Spans
     let mut job = LayoutJob::default();
     match spans {
         Some(spans) if !spans.is_empty() => append_spans(&mut job, text, spans, &fmt),
-        _ => job.append(text, 0.0, fmt(theme::TEXT)),
+        _ => job.append(text, 0.0, fmt(theme::c().text)),
     }
     let galley = p.layout_job(job);
     let y = row.center().y - galley.size().y / 2.0;
-    p.galley(pos2(left - hscroll, y), galley, theme::TEXT);
+    p.galley(pos2(left - hscroll, y), galley, theme::c().text);
 }
 
 fn append_spans(job: &mut LayoutJob, text: &str, spans: &Spans, fmt: &dyn Fn(Color32) -> TextFormat) {
     let mut pos = 0;
     for (r, c) in spans {
         if r.start > pos {
-            job.append(&text[pos..r.start], 0.0, fmt(theme::TEXT));
+            job.append(&text[pos..r.start], 0.0, fmt(theme::c().text));
         }
         job.append(&text[r.clone()], 0.0, fmt(*c));
         pos = r.end;
     }
     if pos < text.len() {
-        job.append(&text[pos..], 0.0, fmt(theme::TEXT));
+        job.append(&text[pos..], 0.0, fmt(theme::c().text));
     }
 }
 
 /// Karşılığı olmayan satır için çapraz tarama.
 fn hatch(p: &Painter, r: Rect) {
-    p.rect_filled(r, 0.0, theme::BG);
+    p.rect_filled(r, 0.0, theme::c().bg);
     let h = r.height();
     let mut x = r.left() - h;
     while x < r.right() {

@@ -35,6 +35,7 @@ GitCachalot is a desktop Git client for developers who juggle many repositories 
 - **Import from GitKraken** — bring over open tabs, recent repositories and git identity.
 - **Automatic updates** — new versions are downloaded, signature-checked and installed from inside the app.
 - **Translations** — English and Turkish; easy to add more.
+- **Themes** — built-in Dark and Light, plus your own themes as simple TOML files.
 
 ## Install
 
@@ -73,6 +74,24 @@ English is the base language: strings are written in English in the code and use
 - Translations live in `locales/<code>.toml` as `"English text" = "translation"`. Keep `{name}` placeholders as they are.
 - To add a language, add `locales/<code>.toml` and one line to `Lang` in `crates/app/src/i18n.rs`.
 - `cargo test` lists any strings missing from the Turkish file.
+
+## Themes
+
+Pick a theme in **Settings → General**. **Themes folder** opens the folder for your own themes (`<config>/GitCachalot/themes`, e.g. `%APPDATA%\GitCachalot\themes` on Windows); each `<name>.toml` there shows up as a theme called `<name>`.
+
+A theme starts from `base` (`dark` or `light`, default `dark`) and overrides only the colors it lists, as `"#rrggbb"`:
+
+```toml
+base = "dark"
+
+[colors]
+accent = "#f15a19"
+incoming = "#f2ca33"   # commits to pull (↓ next to a branch)
+outgoing = "#4fc3f7"   # commits to push (↑)
+lanes = ["#15a0bf", "#0669f7", "#8e00c2"]   # graph columns; repeats if shorter than 10
+```
+
+All keys: `bg`, `panel`, `panel_hi`, `toolbar`, `toolbar_hi`, `toolbar_hover`, `header`, `input`, `border`, `row_selected`, `row_hover`, `checked_out`, `warning_bg`, `text`, `text_dim`, `text_disabled`, `text_strong`, `selected_text`, `accent`, `green`, `red`, `orange`, `yellow`, `add_bg`, `del_bg`, `incoming`, `outgoing`, `lanes`. The defaults are `DARK` and `LIGHT` in `crates/app/src/theme.rs`.
 
 ## Releasing
 

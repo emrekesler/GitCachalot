@@ -31,9 +31,9 @@ impl<'a> Row<'a> {
             depth: 0,
             caret: None,
             icon: "",
-            icon_color: theme::TEXT_DIM,
+            icon_color: theme::c().text_dim,
             text,
-            text_color: theme::TEXT,
+            text_color: theme::c().text,
             bg: None,
             checked: false,
             right: Vec::new(),
@@ -47,14 +47,14 @@ impl<'a> Row<'a> {
     pub fn show(self, ui: &mut egui::Ui) -> Response {
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), self.height), self.sense);
         let p = ui.painter_at(rect);
-        if let Some(bg) = self.bg.or_else(|| resp.hovered().then_some(theme::ROW_HOVER)) {
+        if let Some(bg) = self.bg.or_else(|| resp.hovered().then_some(theme::c().row_hover)) {
             p.rect_filled(rect, 0.0, bg);
         }
         let y = rect.center().y;
         let font = FontId::proportional(self.size);
         if self.checked {
             let b = Rect::from_center_size(pos2(rect.left() + 10.0, y), vec2(14.0, 14.0));
-            p.rect_filled(b, 2.0, theme::GREEN);
+            p.rect_filled(b, 2.0, theme::c().green);
             p.text(b.center(), Align2::CENTER_CENTER, icons::CHECK, FontId::proportional(11.0), Color32::WHITE);
         }
         // Ok sütunu her satırda ayrılır: ok'suz satırın ikonu, aynı derinlikteki klasörün ikonuyla ve
@@ -62,7 +62,7 @@ impl<'a> Row<'a> {
         let mut x = rect.left() + 8.0 + self.depth as f32 * 16.0;
         if let Some(open) = self.caret {
             let caret = if open { icons::CARET_DOWN } else { icons::CARET_RIGHT };
-            p.text(pos2(x, y), Align2::LEFT_CENTER, caret, FontId::proportional(self.size - 2.0), theme::TEXT_DIM);
+            p.text(pos2(x, y), Align2::LEFT_CENTER, caret, FontId::proportional(self.size - 2.0), theme::c().text_dim);
         }
         x += 16.0;
         if !self.icon.is_empty() {

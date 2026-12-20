@@ -40,19 +40,19 @@ pub fn show(ui: &mut egui::Ui, snap: &RepoSnapshot, prs: &[PullRequest], prs_err
     let matched = snap.branches.iter().filter(visible).count();
 
     // Üst şerit; filtre varken GitKraken gibi mavi: "Filtering eşleşen/toplam" + Clear filter.
-    let fill = if filtering { theme::ACCENT.gamma_multiply(0.45) } else { theme::PANEL };
+    let fill = if filtering { theme::c().accent.gamma_multiply(0.45) } else { theme::c().panel };
     egui::Frame::NONE.fill(fill).inner_margin(egui::Margin { left: 8, right: 8, top: 8, bottom: 8 }).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
             if filtering {
-                ui.label(RichText::new(tf!("Filtering {matched}/{total}", matched, total = snap.branches.len())).size(13.0).color(egui::Color32::WHITE));
+                ui.label(RichText::new(tf!("Filtering {matched}/{total}", matched, total = snap.branches.len())).size(13.0).color(theme::c().text_strong));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.add(egui::Button::new(RichText::new(t("Clear filter")).size(13.0)).frame(false)).clicked() {
                         st.filter.clear();
                     }
                 });
             } else {
-                ui.label(RichText::new(tf!("Viewing {n}", n = snap.commits.len())).size(12.0).color(theme::TEXT_DIM));
+                ui.label(RichText::new(tf!("Viewing {n}", n = snap.commits.len())).size(12.0).color(theme::c().text_dim));
             }
         });
         ui.add_space(6.0);
@@ -64,7 +64,7 @@ pub fn show(ui: &mut egui::Ui, snap: &RepoSnapshot, prs: &[PullRequest], prs_err
             if !st.filter.is_empty() {
                 let x_rect = egui::Rect::from_center_size(edit.rect.right_center() - vec2(12.0, 0.0), vec2(18.0, 18.0));
                 let x = ui.interact(x_rect, edit.id.with("clear"), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-                let color = if x.hovered() { egui::Color32::WHITE } else { theme::TEXT_DIM };
+                let color = if x.hovered() { theme::c().text_strong } else { theme::c().text_dim };
                 ui.painter().text(x_rect.center(), egui::Align2::CENTER_CENTER, icons::X, egui::FontId::proportional(12.0), color);
                 if x.clicked() {
                     st.filter.clear();
@@ -119,7 +119,7 @@ pub fn show(ui: &mut egui::Ui, snap: &RepoSnapshot, prs: &[PullRequest], prs_err
             if n + 1 < open.len() {
                 let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), HANDLE_H), egui::Sense::drag());
                 let resp = resp.on_hover_cursor(egui::CursorIcon::ResizeVertical);
-                let color = if resp.hovered() || resp.dragged() { theme::ACCENT } else { theme::BORDER };
+                let color = if resp.hovered() || resp.dragged() { theme::c().accent } else { theme::c().border };
                 ui.painter().rect_filled(rect.shrink2(vec2(0.0, 2.0)), 0.0, color);
                 if resp.dragged() {
                     st.section_user_h[i] = Some((h + resp.drag_delta().y).max(SECTION_MIN));
@@ -188,7 +188,7 @@ fn stash_list(ui: &mut egui::Ui, snap: &RepoSnapshot, actions: &mut Vec<Action>)
     for s in &snap.stashes {
         let mut row = Row::new(&s.message, SIZE);
         row.icon = icons::TRAY;
-        row.right.push((format!("#{}", s.index), theme::TEXT_DISABLED));
+        row.right.push((format!("#{}", s.index), theme::c().text_disabled));
         row.show(ui).context_menu(|ui| {
             for (label, op) in [(t("Apply"), Op::StashApply(s.index, s.id)), (t("Pop"), Op::StashPop(s.index, s.id))] {
                 if ui.button(label).clicked() {
@@ -206,14 +206,14 @@ fn stash_list(ui: &mut egui::Ui, snap: &RepoSnapshot, actions: &mut Vec<Action>)
 
 fn section_header(ui: &mut egui::Ui, st: &mut TabUi, key: &str, icon: &str, title: &str, count: usize, filtering: bool) {
     let top = ui.cursor().top();
-    ui.painter().hline(ui.max_rect().x_range(), top, Stroke::new(1.0, theme::BORDER));
+    ui.painter().hline(ui.max_rect().x_range(), top, Stroke::new(1.0, theme::c().border));
     let count = if filtering { format!("{} {count}", icons::FUNNEL) } else { count.to_string() };
     let mut row = Row::new(title, 12.5);
     row.height = HEADER_H;
     row.caret = Some(st.is_open(key));
     row.icon = icon;
-    row.text_color = theme::TEXT_DIM;
-    row.right.push((count, theme::ACCENT));
+    row.text_color = theme::c().text_dim;
+    row.right.push((count, theme::c().accent));
     if row.show(ui).clicked() {
         st.toggle(key);
     }
@@ -290,20 +290,20 @@ fn branch_row(ui: &mut egui::Ui, name: &str, b: &Branch, depth: usize, cx: &Cx, 
     row.depth = depth;
     row.icon = icons::GIT_BRANCH;
     if b.is_head && b.remote.is_none() {
-        row.bg = Some(theme::CHECKED_OUT);
+        row.bg = Some(theme::c().checked_out);
         row.checked = true;
-        row.text_color = eframe::egui::Color32::WHITE;
-        row.icon_color = theme::TEXT;
+        row.text_color = theme::c().text_strong;
+        row.icon_color = theme::c().text;
     }
     let pr = cx.pr_for(b);
     if let Some(pr) = pr {
-        row.right.push((format!("{} #{}", icons::GIT_PULL_REQUEST, pr.number), theme::ACCENT));
+        row.right.push((format!("{} #{}", icons::GIT_PULL_REQUEST, pr.number), theme::c().accent));
     }
     if b.ahead > 0 {
-        row.right.push((format!("{}{}", icons::ARROW_UP, b.ahead), theme::GREEN));
+        row.right.push((format!("{}{}", icons::ARROW_UP, b.ahead), theme::c().outgoing));
     }
     if b.behind > 0 {
-        row.right.push((format!("{}{}", icons::ARROW_DOWN, b.behind), theme::ORANGE));
+        row.right.push((format!("{}{}", icons::ARROW_DOWN, b.behind), theme::c().incoming));
     }
     row.sense = egui::Sense::click_and_drag();
     let r = row.show(ui);
@@ -324,12 +324,12 @@ fn branch_row(ui: &mut egui::Ui, name: &str, b: &Branch, depth: usize, cx: &Cx, 
 fn pr_list(ui: &mut egui::Ui, cx: &Cx, error: Option<&str>, actions: &mut Vec<Action>) {
     if let Some(e) = error {
         ui.add_space(4.0);
-        ui.add(egui::Label::new(RichText::new(tf!("Couldn't load pull requests: {e}", e = t(e))).size(12.0).color(theme::TEXT_DIM)).wrap());
+        ui.add(egui::Label::new(RichText::new(tf!("Couldn't load pull requests: {e}", e = t(e))).size(12.0).color(theme::c().text_dim)).wrap());
         return;
     }
     if cx.prs.is_empty() {
         ui.add_space(4.0);
-        ui.label(RichText::new(format!("  {}", t("No open pull requests"))).size(12.0).color(theme::TEXT_DIM));
+        ui.label(RichText::new(format!("  {}", t("No open pull requests"))).size(12.0).color(theme::c().text_dim));
         return;
     }
     for pr in cx.prs {
@@ -343,7 +343,7 @@ fn pr_list(ui: &mut egui::Ui, cx: &Cx, error: Option<&str>, actions: &mut Vec<Ac
         let text = format!("#{} {}", pr.number, pr.title);
         let mut row = Row::new(&text, SIZE);
         row.icon = icons::GIT_PULL_REQUEST;
-        row.icon_color = if pr.draft { theme::TEXT_DIM } else { theme::GREEN };
+        row.icon_color = if pr.draft { theme::c().text_dim } else { theme::c().green };
         let r = row.show(ui);
         let draft = if pr.draft { format!(" ({})", t("draft")) } else { String::new() };
         let r = r.on_hover_text(format!("{} → {}{draft}\n@{}\n{}", pr.head, pr.base, pr.author, t("Double-click: open on GitHub")));
