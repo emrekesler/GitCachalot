@@ -1,0 +1,28 @@
+# Roadmap
+
+## Done
+
+- Commit graph with virtualized rendering, avatars, branch and tag labels
+- Staging, commits, amend, stash, push / force push, pull with autostash
+- Merge, rebase, interactive rebase (pick, reword, edit, squash, fixup, drop)
+- Merge conflict resolution view
+- Partial staging by hunk or line, discard with confirmation
+- Drag and drop branches to merge or rebase
+- Undo / redo based on ref snapshots
+- Diff viewer: syntax highlighting, split / inline, file view, blame, file history
+- Profiles with separate identities, SSH keys and GitHub accounts
+- GitHub pull requests: list, badges, create
+- Start page with recent repositories and workspaces
+- File watching for live updates
+- Settings screen, persistent UI state and window geometry
+- Translations (English, Turkish)
+- Installers for Windows, macOS and Linux built by GitHub Actions
+
+## Next
+
+- [ ] Large repositories: incremental graph and reading through `gix` (11k commits load in ~250 ms, 87k in ~730 ms today)
+- [ ] Verify the Linux UI on a desktop and the macOS build on a Mac
+- [ ] AppImage package
+- [ ] Code signing (Windows SmartScreen, macOS notarization)
+- [ ] Automatic updates
+- [ ] Visual polish pass

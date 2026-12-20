@@ -1,0 +1,81 @@
+<p align="center">
+  <img src="logo/icons/256x256.png" width="128" height="128" alt="GitCachalot logo">
+</p>
+
+<h1 align="center">GitCachalot</h1>
+
+<p align="center">
+  <strong>A fast, native, cross-platform Git GUI client written in Rust.</strong><br>
+  Commit graph, interactive rebase, merge conflict resolution and per-profile GitHub accounts — in a small native app, no Electron.
+</p>
+
+<p align="center">
+  <a href="https://github.com/emrekesler/GitCachalot/releases/latest"><img src="https://img.shields.io/github/v/release/emrekesler/GitCachalot?label=download" alt="Latest release"></a>
+  <a href="https://github.com/emrekesler/GitCachalot/actions/workflows/release.yml"><img src="https://github.com/emrekesler/GitCachalot/actions/workflows/release.yml/badge.svg" alt="Release build"></a>
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-blue" alt="Windows, macOS and Linux">
+  <img src="https://img.shields.io/badge/built%20with-Rust-orange" alt="Built with Rust">
+</p>
+
+GitCachalot is a desktop Git client for developers who juggle many repositories and more than one identity. It starts instantly, stays responsive on large histories, and keeps work and personal accounts strictly apart.
+
+## Features
+
+- **Commit graph** — colored lanes, branch and tag labels, avatars, virtualized rendering for long histories.
+- **Branches** — checkout, create, delete (single or a whole folder), drag a branch onto another to merge or rebase.
+- **Interactive rebase** — reorder, pick, reword, edit, squash, fixup and drop commits visually.
+- **Merge conflict resolution** — side-by-side ours / theirs view with per-conflict choices and an editable result.
+- **Partial staging** — stage, unstage or discard single hunks or selected lines.
+- **Diff viewer** — split and inline views, syntax highlighting, full-file view, blame and file history.
+- **Undo / redo** for commits, checkouts, merges, rebases and branch deletions.
+- **Profiles** — separate work and personal profiles, each with its own open tabs, commit identity, SSH key and GitHub account.
+- **GitHub integration** — pull request list, PR badges on branches, create pull requests; tokens live in the OS keychain.
+- **Workspaces** — point at a folder and every repository inside it is listed on the start page.
+- **Live updates** — the working tree is watched; changes show up without refreshing.
+- **Import from GitKraken** — bring over open tabs, recent repositories and git identity.
+- **Translations** — English and Turkish; easy to add more.
+
+## Install
+
+Download the file for your system from the [latest release](https://github.com/emrekesler/GitCachalot/releases/latest). `git` must be installed and on your `PATH`.
+
+| System | File | How to install |
+|---|---|---|
+| Windows | `gitcachalot_<version>_x64-setup.exe` | Run it. The installer isn't code-signed yet, so if SmartScreen warns, choose **More info → Run anyway**. |
+| macOS (Apple Silicon) | `.dmg` | Open it and drag GitCachalot to Applications. The app isn't notarized yet: if macOS blocks it, right-click the app → **Open**; if it says the app is damaged, run `xattr -cr /Applications/GitCachalot.app`. |
+| Debian / Ubuntu | `.deb` | `sudo apt install ./gitcachalot_<version>_amd64.deb` (installs `git` too). |
+| Other Linux | `.tar.gz` | `tar -xzf gitcachalot_<version>_x86_64-linux.tar.gz` and run `./gitcachalot`. |
+
+## Build from source
+
+Requirements:
+
+- Rust (stable) and `git`
+- Windows: Visual Studio Build Tools with the C++ workload
+- macOS: Xcode Command Line Tools (`xcode-select --install`)
+- Linux (Debian/Ubuntu): `sudo apt install build-essential pkg-config libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev`; tokens are stored through the Secret Service (GNOME Keyring or KWallet)
+
+```sh
+cargo run --release -p gitcachalot
+```
+
+The workspace has three crates: `crates/app` (the egui user interface), `crates/git` (git operations: libgit2 for reading, the git CLI for writing) and `crates/graph` (commit graph layout).
+
+## Translations
+
+English is the base language: strings are written in English in the code and used as translation keys. The language is picked in **Settings → General** (default: the system language).
+
+- Translations live in `locales/<code>.toml` as `"English text" = "translation"`. Keep `{name}` placeholders as they are.
+- To add a language, add `locales/<code>.toml` and one line to `Lang` in `crates/app/src/i18n.rs`.
+- `cargo test` lists any strings missing from the Turkish file.
+
+## Releasing
+
+1. Bump `version` under `[workspace.package]` in `Cargo.toml` and commit.
+2. Push a matching tag: `git tag v0.2.0 && git push origin v0.2.0`
+3. GitHub Actions (`.github/workflows/release.yml`) builds the Windows, macOS and Linux packages and attaches them to the release.
+
+To package locally: `cargo install cargo-packager --locked`, then `cargo packager --release -p gitcachalot` (output in `dist/`).
+
+## Roadmap
+
+See [ROADMAP.md](ROADMAP.md).

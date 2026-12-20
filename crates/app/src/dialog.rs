@@ -1,0 +1,68 @@
+//! Açılır pencerelerin ortak iskeleti (GitKraken tarzı): ikonlu başlık ve soluk açıklama;
+//! altta sağa yaslı düğmeler, ana eylem vurgulu ve en sağda, İptal solunda.
+
+use eframe::egui::{self, vec2, Align, Color32, Layout, RichText};
+
+use crate::i18n::t;
+use crate::theme;
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Kind {
+    /// Mavi; Enter ile de seçilir.
+    Primary,
+    /// Kırmızı; kayıp riski olan eylem, Enter ile seçilmez.
+    Danger,
+}
+
+pub enum Foot {
+    None,
+    Cancel,
+    /// `buttons` içindeki sıra.
+    Pick(usize),
+}
+
+pub fn head(ui: &mut egui::Ui, icon: &str, title: &str, sub: Option<&str>) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(icon).size(22.0).color(theme::ACCENT));
+        ui.add_space(2.0);
+        ui.label(RichText::new(title).font(theme::semibold(18.0)).color(Color32::WHITE));
+    });
+    if let Some(sub) = sub {
+        ui.label(RichText::new(sub).color(theme::TEXT_DIM));
+    }
+    ui.add_space(10.0);
+}
+
+/// Uyarı satırı (örn. kaybolacak commit'ler).
+pub fn warning(ui: &mut egui::Ui, text: &str) {
+    ui.label(RichText::new(format!("{}  {text}", theme::icons::WARNING)).color(theme::YELLOW));
+}
+
+/// `buttons` soldan sağa (ana eylem sonda). `enter`: tek satırlık formlarda Enter ilk etkin ana eylemi seçer.
+pub fn foot(ui: &mut egui::Ui, buttons: &[(&str, Kind, bool)], enter: bool) -> Foot {
+    ui.add_space(14.0);
+    let mut out = Foot::None;
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        for (i, &(label, kind, enabled)) in buttons.iter().enumerate().rev() {
+            let (fill, text) = match kind {
+                Kind::Primary => (theme::ACCENT, Color32::WHITE),
+                Kind::Danger => (theme::RED, Color32::WHITE),
+            };
+            let button = egui::Button::new(RichText::new(label).color(text)).fill(fill).min_size(vec2(88.0, 30.0)).corner_radius(4);
+            if ui.add_enabled(enabled, button).clicked() {
+                out = Foot::Pick(i);
+            }
+        }
+        if ui.add(egui::Button::new(t("Cancel")).min_size(vec2(80.0, 30.0)).corner_radius(4)).clicked() {
+            out = Foot::Cancel;
+        }
+    });
+    if enter
+        && matches!(out, Foot::None)
+        && ui.input(|i| i.key_pressed(egui::Key::Enter))
+        && let Some(i) = buttons.iter().position(|&(_, k, e)| e && k == Kind::Primary)
+    {
+        out = Foot::Pick(i);
+    }
+    out
+}

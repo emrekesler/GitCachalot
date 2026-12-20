@@ -1,0 +1,256 @@
+//! Profiller: her profilin kendi git kimliği, GitHub hesabı ve açık repo sekmeleri var.
+//! Ayarlar `<config_dir>/GitCachalot/config.toml`, token'lar işletim sisteminin anahtar deposunda
+//! (Windows Credential Manager, macOS Keychain, Linux Secret Service).
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::i18n::{t, Lang};
+use crate::tf;
+
+const KEYRING_SERVICE: &str = "GitCachalot";
+/// Eski ad; ayarlar ve token'lar ilk açılışta buradan taşınır.
+const OLD_NAME: &str = "GitRustaken";
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Profile {
+    /// Değişmez anahtar (token bu id ile saklanır).
+    pub id: String,
+    pub name: String,
+    pub git_name: String,
+    pub git_email: String,
+    pub github_user: String,
+    /// Bağlı GitHub hesabının görünen adı ve avatarı (Entegrasyonlar'da token doğrulanınca dolar).
+    pub github_name: String,
+    pub github_avatar: String,
+    /// Hesabın doğrulanmış e-postaları; commit kimliği bunlardan seçilir.
+    pub github_emails: Vec<String>,
+    /// Boşsa sistem ssh ayarı kullanılır.
+    pub ssh_key: String,
+    pub open_repos: Vec<PathBuf>,
+    pub active_tab: usize,
+    /// Giriş sayfasındaki "Recent" listesi, en yenisi başta.
+    pub recent_repos: Vec<PathBuf>,
+}
+
+const MAX_RECENT: usize = 30;
+
+impl Profile {
+    pub fn remember(&mut self, path: PathBuf) {
+        self.recent_repos.retain(|p| *p != path);
+        self.recent_repos.insert(0, path);
+        self.recent_repos.truncate(MAX_RECENT);
+    }
+}
+
+/// Bir klasör ve altındaki repolar; giriş sayfasında açılır-kapanır grup olarak listelenir.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Workspace {
+    pub name: String,
+    pub folder: PathBuf,
+    /// Yalnız bu profilde görünür; `None` ise tüm profillerde.
+    pub profile: Option<String>,
+    pub collapsed: bool,
+}
+
+impl Workspace {
+    pub fn visible_in(&self, profile_id: &str) -> bool {
+        self.profile.as_deref().is_none_or(|p| p == profile_id)
+    }
+}
+
+/// Uygulama yeniden açılınca korunan arayüz tercihleri (tüm profillerde ortak).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UiState {
+    /// Kapalı panel bölümleri (`sec:pr`, `sec:stash`, `sec:u` …); tüm repolarda aynı.
+    pub collapsed_sections: Vec<String>,
+    /// Repo başına kapalı branch klasörleri (`local/feature`, `rem:origin/…`); anahtar repo yolu.
+    pub collapsed_folders: std::collections::BTreeMap<String, Vec<String>>,
+    /// Commit dosya listesi düz yol görünümünde mi (varsayılan ağaç).
+    pub path_view: bool,
+    /// Son seçilen diff görünümü: File View mi, yan yana mı.
+    pub diff_full_file: bool,
+    pub diff_split: bool,
+}
+
+impl Default for UiState {
+    fn default() -> Self {
+        // STASHES varsayılan kapalı; GitKraken gibi alttaki yığında durur.
+        Self { collapsed_sections: vec!["sec:stash".into()], collapsed_folders: Default::default(), path_view: false, diff_full_file: false, diff_split: true }
+    }
+}
+
+impl UiState {
+    /// Kalıcı tutulan anahtar mı: bölümler ve branch klasörleri (commit'e özgü dosya ağacı klasörleri değil).
+    pub fn is_section(key: &str) -> bool {
+        key.starts_with("sec:")
+    }
+
+    pub fn is_folder(key: &str) -> bool {
+        key.starts_with("local/") || key.starts_with("rem:")
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Config {
+    pub active: usize,
+    pub profiles: Vec<Profile>,
+    #[serde(default)]
+    pub workspaces: Vec<Workspace>,
+    #[serde(default)]
+    pub ui: UiState,
+    /// Arayüz dili; `None` ise işletim sisteminin dili.
+    #[serde(default)]
+    pub language: Option<Lang>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        let p = |id: &str, name: &str| Profile { id: id.into(), name: name.into(), ..Default::default() };
+        Self { active: 0, profiles: vec![p("work", t("Work")), p("personal", t("Personal"))], workspaces: Vec::new(), ui: UiState::default(), language: None }
+    }
+}
+
+impl Config {
+    fn path() -> Option<PathBuf> {
+        Some(dirs::config_dir()?.join("GitCachalot").join("config.toml"))
+    }
+
+    /// Ayarlar ve (varsa) kullanıcıya gösterilecek uyarı.
+    pub fn load() -> (Self, Option<String>) {
+        // Eski addan bir kerelik taşıma: yeni dosya yoksa eskisini kopyala (eski dosya yerinde kalır).
+        if let (Some(new), Some(dir)) = (Self::path(), dirs::config_dir()) {
+            let old = dir.join(OLD_NAME).join("config.toml");
+            if !new.exists() && old.exists() {
+                if let Some(parent) = new.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let _ = std::fs::copy(old, &new);
+            }
+        }
+        match Self::path() {
+            Some(p) => Self::load_from(&p),
+            None => (Config::default(), None),
+        }
+    }
+
+    /// Okunamayan dosya sessizce varsayılanla ezilmesin: önce `.bak` olarak saklanır.
+    fn load_from(path: &Path) -> (Self, Option<String>) {
+        let text = match std::fs::read_to_string(path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Config::default(), None),
+            Err(e) => return (Config::default(), Some(tf!("Couldn't read the settings: {e}", e))),
+        };
+        match toml::from_str::<Config>(&text) {
+            Ok(cfg) if !cfg.profiles.is_empty() => (cfg, None),
+            result => {
+                let bak = path.with_extension("toml.bak");
+                let why = result.err().map_or(t("no profiles").to_owned(), |e| e.message().to_owned());
+                let note = match std::fs::copy(path, &bak) {
+                    Ok(_) => tf!("The settings file is broken ({why}); opened with defaults and kept the old file as {bak}", why, bak = bak.display()),
+                    Err(e) => tf!("The settings file is broken ({why}) and couldn't be backed up: {e}", why, e),
+                };
+                (Config::default(), Some(note))
+            }
+        }
+    }
+
+    pub fn save(&self) -> Result<(), String> {
+        self.save_to(&Self::path().ok_or(t("config folder not found"))?)
+    }
+
+    /// Önce geçici dosyaya yazıp yerine taşır: yazma yarıda kalırsa eski dosya bozulmaz.
+    fn save_to(&self, path: &Path) -> Result<(), String> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        let text = toml::to_string_pretty(self).map_err(|e| e.to_string())?;
+        let tmp = path.with_extension("toml.tmp");
+        std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
+        std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+    }
+
+    pub fn profile(&self) -> &Profile {
+        &self.profiles[self.active.min(self.profiles.len() - 1)]
+    }
+
+    pub fn profile_mut(&mut self) -> &mut Profile {
+        let i = self.active.min(self.profiles.len() - 1);
+        &mut self.profiles[i]
+    }
+
+    /// Kullanılmayan bir profil id'si.
+    pub fn new_profile_id(&self) -> String {
+        (1..).map(|n| format!("profile-{n}")).find(|id| self.profiles.iter().all(|p| p.id != *id)).expect("sonsuz aralık")
+    }
+}
+
+fn entry_in(service: &str, profile_id: &str) -> Option<keyring::Entry> {
+    keyring::Entry::new(service, &format!("github:{profile_id}")).ok()
+}
+
+fn entry(profile_id: &str) -> Option<keyring::Entry> {
+    entry_in(KEYRING_SERVICE, profile_id)
+}
+
+pub fn token_get(profile_id: &str) -> Option<String> {
+    let found = entry(profile_id)?.get_password().ok().filter(|t| !t.is_empty());
+    found.or_else(|| {
+        // Eski addaki token'ı yeni ada taşı (eskisi silinmez).
+        let old = entry_in(OLD_NAME, profile_id)?.get_password().ok().filter(|t| !t.is_empty())?;
+        let _ = token_set(profile_id, &old);
+        Some(old)
+    })
+}
+
+/// Boş token kaydı siler.
+pub fn token_set(profile_id: &str, token: &str) -> Result<(), String> {
+    let e = entry(profile_id).ok_or(t("couldn't open the credential store"))?;
+    if token.is_empty() {
+        let _ = e.delete_credential();
+        return Ok(());
+    }
+    e.set_password(token).map_err(|e| e.to_string())
+}
+
+/// Token'ların saklandığı yerin kullanıcıya gösterilen adı.
+pub const KEYSTORE: &str = if cfg!(windows) {
+    "Windows Credential Manager"
+} else if cfg!(target_os = "macos") {
+    "macOS Keychain"
+} else {
+    "Secret Service (GNOME Keyring / KWallet)"
+};
+
+#[cfg(test)]
+mod tests {
+    use super::Config;
+
+    #[test]
+    fn broken_config_is_backed_up_and_save_replaces_atomically() {
+        let dir = std::env::temp_dir().join(format!("gc_cfg_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+
+        assert!(Config::load_from(&path).1.is_none(), "dosya yoksa uyarı olmamalı");
+
+        std::fs::write(&path, "active = \"bozuk").unwrap();
+        let (cfg, warn) = Config::load_from(&path);
+        assert!(warn.is_some());
+        assert_eq!(std::fs::read_to_string(dir.join("config.toml.bak")).unwrap(), "active = \"bozuk");
+
+        let mut cfg = cfg;
+        cfg.profiles[0].name = "Kayıtlı".into();
+        cfg.save_to(&path).unwrap();
+        assert!(!dir.join("config.toml.tmp").exists());
+        let (back, warn) = Config::load_from(&path);
+        assert!(warn.is_none());
+        assert_eq!(back.profiles[0].name, "Kayıtlı");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

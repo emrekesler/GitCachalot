@@ -1,0 +1,387 @@
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use git2::{BranchType, Oid, Repository, RepositoryState, Sort, Status, StatusOptions};
+
+/// Graph'taki bir satır. WIP satırının `id`'si sıfır Oid'dir.
+#[derive(Debug, Clone)]
+pub struct Commit {
+    pub id: Oid,
+    pub parents: Vec<Oid>,
+    pub summary: String,
+    pub author: String,
+    pub email: String,
+    /// Unix saniyesi.
+    pub time: i64,
+}
+
+impl Commit {
+    pub fn is_wip(&self) -> bool {
+        self.id.is_zero()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefKind {
+    Local,
+    Remote,
+    Tag,
+}
+
+#[derive(Debug, Clone)]
+pub struct RefLabel {
+    pub name: String,
+    pub kind: RefKind,
+    pub is_head: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct Branch {
+    /// Local: `feature/x`, remote: `origin/feature/x`.
+    pub name: String,
+    pub remote: Option<String>,
+    pub target: Oid,
+    pub is_head: bool,
+    pub upstream: Option<String>,
+    pub ahead: usize,
+    pub behind: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct Stash {
+    pub index: usize,
+    pub message: String,
+    pub id: Oid,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Change {
+    Added,
+    Modified,
+    Deleted,
+    Renamed,
+    Conflicted,
+}
+
+#[derive(Debug, Clone)]
+pub struct FileChange {
+    pub path: String,
+    pub change: Change,
+}
+
+/// Devam eden çok adımlı işlem (banner için).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RepoOp {
+    None,
+    Merge,
+    Rebase { step: u32, total: u32 },
+    CherryPick,
+    Revert,
+    Other,
+}
+
+/// Bir reponun UI'ya verilen değişmez görüntüsü. Arka planda üretilir, `Arc` ile paylaşılır.
+pub struct RepoSnapshot {
+    pub workdir: PathBuf,
+    pub git_dir: PathBuf,
+    pub name: String,
+    pub head_branch: Option<String>,
+    pub head_id: Option<Oid>,
+    /// Amend için HEAD'in tam mesajı.
+    pub head_message: String,
+    pub branches: Vec<Branch>,
+    pub stashes: Vec<Stash>,
+    pub remotes: Vec<(String, String)>,
+    /// `origin/HEAD`'in gösterdiği branch (PR base varsayılanı).
+    pub default_branch: Option<String>,
+    pub commits: Vec<Commit>,
+    pub index_of: HashMap<Oid, usize>,
+    pub graph: gc_graph::Layout,
+    pub has_more: bool,
+    pub refs: HashMap<Oid, Vec<RefLabel>>,
+    pub unstaged: Vec<FileChange>,
+    pub staged: Vec<FileChange>,
+    pub op: RepoOp,
+}
+
+impl RepoSnapshot {
+    pub fn has_wip(&self) -> bool {
+        !self.unstaged.is_empty() || !self.staged.is_empty()
+    }
+
+    pub fn conflicts(&self) -> usize {
+        self.unstaged.iter().filter(|f| f.change == Change::Conflicted).count()
+    }
+
+    pub fn current_branch(&self) -> Option<&Branch> {
+        self.branches.iter().find(|b| b.is_head && b.remote.is_none())
+    }
+}
+
+pub fn load(path: &Path, limit: usize) -> Result<RepoSnapshot, git2::Error> {
+    let mut repo = Repository::discover(path)?;
+    let workdir = repo
+        .workdir()
+        .ok_or_else(|| git2::Error::from_str("bare repolar desteklenmiyor"))?
+        .to_path_buf();
+    let git_dir = repo.path().to_path_buf();
+    let name = workdir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+
+    let head = repo.head().ok();
+    let head_id = head.as_ref().and_then(|h| h.target());
+    let head_branch = match &head {
+        Some(h) if h.is_branch() => h.shorthand().ok().map(str::to_owned),
+        Some(_) => None, // detached
+        None => repo
+            .find_reference("HEAD")
+            .ok()
+            .and_then(|r| r.symbolic_target().ok().flatten().map(|t| t.trim_start_matches("refs/heads/").to_owned())),
+    };
+    drop(head); // stash_foreach aşağıda &mut repo istiyor
+    let head_message = head_id
+        .and_then(|id| repo.find_commit(id).ok())
+        .and_then(|c| c.message().ok().map(str::to_owned))
+        .unwrap_or_default();
+
+    let branches = load_branches(&repo)?;
+    let mut refs: HashMap<Oid, Vec<RefLabel>> = HashMap::new();
+    for b in &branches {
+        refs.entry(b.target).or_default().push(RefLabel {
+            name: b.name.clone(),
+            kind: if b.remote.is_some() { RefKind::Remote } else { RefKind::Local },
+            is_head: b.is_head && b.remote.is_none(),
+        });
+    }
+    for r in repo.references_glob("refs/tags/*")?.flatten() {
+        if let (Ok(name), Ok(c)) = (r.shorthand(), r.peel_to_commit()) {
+            refs.entry(c.id()).or_default().push(RefLabel {
+                name: name.to_owned(),
+                kind: RefKind::Tag,
+                is_head: false,
+            });
+        }
+    }
+    for labels in refs.values_mut() {
+        labels.sort_by_key(|l| (!l.is_head, l.kind as u8, l.name.clone()));
+    }
+
+    let (unstaged, staged) = load_status(&repo)?;
+
+    let mut commits = Vec::with_capacity(limit + 1);
+    if !unstaged.is_empty() || !staged.is_empty() {
+        commits.push(Commit {
+            id: Oid::ZERO_SHA1,
+            parents: head_id.into_iter().collect(),
+            summary: "// WIP".into(),
+            author: String::new(),
+            email: String::new(),
+            time: 0,
+        });
+    }
+    let mut has_more = false;
+    let mut walk = repo.revwalk()?;
+    walk.set_sorting(Sort::TOPOLOGICAL | Sort::TIME)?;
+    if head_id.is_some() {
+        walk.push_head()?;
+    }
+    for glob in ["refs/heads", "refs/remotes", "refs/tags"] {
+        walk.push_glob(glob)?;
+    }
+    for (n, oid) in walk.enumerate() {
+        if n == limit {
+            has_more = true;
+            break;
+        }
+        let c = repo.find_commit(oid?)?;
+        let author = c.author();
+        commits.push(Commit {
+            id: c.id(),
+            parents: c.parent_ids().collect(),
+            summary: c.summary().ok().flatten().unwrap_or("").to_owned(),
+            author: author.name().unwrap_or("").to_owned(),
+            email: author.email().unwrap_or("").to_owned(),
+            time: c.time().seconds(),
+        });
+    }
+    let index_of = commits.iter().enumerate().map(|(i, c)| (c.id, i)).collect();
+    let graph = gc_graph::layout(commits.iter().map(|c| (c.id, c.parents.as_slice())));
+
+    let mut stashes = Vec::new();
+    repo.stash_foreach(|index, message, id| {
+        stashes.push(Stash { index, message: message.to_owned(), id: *id });
+        true
+    })?;
+
+    let remotes = repo
+        .remotes()?
+        .iter()
+        .flatten()
+        .flatten()
+        .filter_map(|n| Some((n.to_owned(), repo.find_remote(n).ok()?.url().ok()?.to_owned())))
+        .collect();
+    let default_branch = repo
+        .find_reference("refs/remotes/origin/HEAD")
+        .ok()
+        .and_then(|r| r.symbolic_target().ok().flatten().map(|t| t.trim_start_matches("refs/remotes/origin/").to_owned()));
+
+    let op = match repo.state() {
+        RepositoryState::Clean => RepoOp::None,
+        RepositoryState::Merge => RepoOp::Merge,
+        RepositoryState::Rebase
+        | RepositoryState::RebaseInteractive
+        | RepositoryState::RebaseMerge
+        | RepositoryState::ApplyMailboxOrRebase => {
+            let (step, total) = rebase_progress(&git_dir);
+            RepoOp::Rebase { step, total }
+        }
+        RepositoryState::CherryPick | RepositoryState::CherryPickSequence => RepoOp::CherryPick,
+        RepositoryState::Revert | RepositoryState::RevertSequence => RepoOp::Revert,
+        _ => RepoOp::Other,
+    };
+
+    Ok(RepoSnapshot {
+        workdir,
+        git_dir,
+        name,
+        head_branch,
+        head_id,
+        head_message,
+        branches,
+        stashes,
+        remotes,
+        default_branch,
+        commits,
+        index_of,
+        graph,
+        has_more,
+        refs,
+        unstaged,
+        staged,
+        op,
+    })
+}
+
+fn load_branches(repo: &Repository) -> Result<Vec<Branch>, git2::Error> {
+    let mut out = Vec::new();
+    for item in repo.branches(None)? {
+        let (b, kind) = item?;
+        // origin/HEAD gibi sembolik ref'lerin hedefi yok, atla.
+        let (Some(name), Some(target)) = (b.name()?.map(str::to_owned), b.get().target()) else {
+            continue;
+        };
+        let remote = match kind {
+            BranchType::Remote => name.split_once('/').map(|(r, _)| r.to_owned()),
+            BranchType::Local => None,
+        };
+        let (mut upstream, mut ahead, mut behind) = (None, 0, 0);
+        if remote.is_none()
+            && let Ok(up) = b.upstream()
+            && let (Ok(Some(up_name)), Some(up_target)) = (up.name(), up.get().target())
+        {
+            upstream = Some(up_name.to_owned());
+            (ahead, behind) = repo.graph_ahead_behind(target, up_target).unwrap_or((0, 0));
+        }
+        out.push(Branch { name, remote, target, is_head: b.is_head(), upstream, ahead, behind });
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(out)
+}
+
+fn load_status(repo: &Repository) -> Result<(Vec<FileChange>, Vec<FileChange>), git2::Error> {
+    let mut opts = StatusOptions::new();
+    opts.include_untracked(true)
+        .recurse_untracked_dirs(true)
+        .renames_head_to_index(true);
+    let (mut unstaged, mut staged) = (Vec::new(), Vec::new());
+    for e in repo.statuses(Some(&mut opts))?.iter() {
+        let Ok(path) = e.path() else { continue };
+        let s = e.status();
+        if s.is_conflicted() {
+            unstaged.push(FileChange { path: path.to_owned(), change: Change::Conflicted });
+            continue;
+        }
+        if let Some(change) = index_change(s) {
+            staged.push(FileChange { path: path.to_owned(), change });
+        }
+        if let Some(change) = worktree_change(s) {
+            unstaged.push(FileChange { path: path.to_owned(), change });
+        }
+    }
+    Ok((unstaged, staged))
+}
+
+fn index_change(s: Status) -> Option<Change> {
+    if s.is_index_new() {
+        Some(Change::Added)
+    } else if s.is_index_modified() || s.is_index_typechange() {
+        Some(Change::Modified)
+    } else if s.is_index_deleted() {
+        Some(Change::Deleted)
+    } else if s.is_index_renamed() {
+        Some(Change::Renamed)
+    } else {
+        None
+    }
+}
+
+fn worktree_change(s: Status) -> Option<Change> {
+    if s.is_wt_new() {
+        Some(Change::Added)
+    } else if s.is_wt_modified() || s.is_wt_typechange() {
+        Some(Change::Modified)
+    } else if s.is_wt_deleted() {
+        Some(Change::Deleted)
+    } else if s.is_wt_renamed() {
+        Some(Change::Renamed)
+    } else {
+        None
+    }
+}
+
+fn rebase_progress(git_dir: &Path) -> (u32, u32) {
+    let read = |p: PathBuf| std::fs::read_to_string(p).ok()?.trim().parse::<u32>().ok();
+    for (dir, step, total) in [("rebase-merge", "msgnum", "end"), ("rebase-apply", "next", "last")] {
+        let d = git_dir.join(dir);
+        if let (Some(s), Some(t)) = (read(d.join(step)), read(d.join(total))) {
+            return (s, t);
+        }
+    }
+    (0, 0)
+}
+
+/// `ids`'den ulaşılabilen ama hiçbir remote branch'te olmayan commit sayısı (silinince kaybolacaklar);
+/// ortak commit'ler bir kez sayılır.
+pub fn unpushed_count(path: &Path, ids: &[Oid]) -> Result<usize, git2::Error> {
+    let repo = Repository::open(path)?;
+    let mut walk = repo.revwalk()?;
+    for id in ids {
+        walk.push(*id)?;
+    }
+    walk.hide_glob("refs/remotes")?;
+    Ok(walk.count())
+}
+
+/// Interactive rebase için `onto..HEAD` commit'leri: (id, özet, tam mesaj), eskiden yeniye, merge'ler hariç.
+pub fn rebase_commits(path: &Path, onto: &str) -> Result<Vec<(Oid, String, String)>, git2::Error> {
+    let repo = Repository::open(path)?;
+    let onto = repo.revparse_single(onto)?.peel_to_commit()?.id();
+    let mut walk = repo.revwalk()?;
+    walk.set_sorting(Sort::TOPOLOGICAL | Sort::REVERSE)?;
+    walk.push_head()?;
+    walk.hide(onto)?;
+    let mut out = Vec::new();
+    for oid in walk {
+        let c = repo.find_commit(oid?)?;
+        if c.parent_count() <= 1 {
+            out.push((
+                c.id(),
+                c.summary().ok().flatten().unwrap_or("").to_owned(),
+                c.message().unwrap_or("").to_owned(),
+            ));
+        }
+    }
+    Ok(out)
+}

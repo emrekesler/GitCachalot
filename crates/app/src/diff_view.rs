@@ -1,0 +1,733 @@
+//! Diff ekranı: yan yana (split) veya tek kolon (inline), "Diff View" (hunk'lar) veya
+//! "File View" (tüm dosya). Eşleşmeyen satırların karşısı taralı boşlukla gösterilir.
+
+use std::collections::HashSet;
+
+use eframe::egui::text::{LayoutJob, TextFormat};
+use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, FontId, Frame, Layout, Margin, Painter, Rect, RichText, Sense, Stroke};
+use gc_git::{partial_patch, short, split_rows, BlameLine, DiffSource, FileDiff, HistoryEntry, Line, LineKind, Op, SplitRow};
+
+use crate::app::{Action, Dialog};
+use crate::highlight::{Highlight, Spans};
+use crate::i18n::t;
+use crate::tf;
+use crate::theme;
+
+const ROW_H: f32 = 18.0;
+const GUTTER: f32 = 56.0;
+
+pub enum InlineRow {
+    Header(usize, String),
+    Line(Line),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Diff,
+    History,
+    Blame,
+}
+
+pub struct DiffView {
+    pub mode: Mode,
+    /// History/Blame'e geçmeden önceki (kaynak, yol); Diff'e dönünce geri yüklenir.
+    origin: Option<(DiffSource, String)>,
+    pub history: Option<Vec<HistoryEntry>>,
+    hist_sel: Option<usize>,
+    blame: Option<(Vec<BlameLine>, Vec<Spans>)>,
+    pub source: DiffSource,
+    pub path: String,
+    pub full_file: bool,
+    pub split_view: bool,
+    pub loading: bool,
+    pub error: Option<String>,
+    pub binary: bool,
+    split: Vec<SplitRow>,
+    inline: Vec<InlineRow>,
+    /// Değişiklik bloklarının başladığı satırlar (↑/↓ gezinme için).
+    blocks: Vec<usize>,
+    cursor: Option<usize>,
+    jump: Option<usize>,
+    /// Veri gelince ilk değişikliğe kaydır (diff açılınca / görünüm değişince; dosya izleyicisinin yenilemesinde değil).
+    focus_first: bool,
+    /// Kullanıcı Split/Inline ya da File/Diff View seçti; tercih olarak kaydedilsin (app sıfırlar).
+    pub view_changed: bool,
+    /// Kısmi stage için ham patch ve seçili satırlar (hunk, idx).
+    patch: Option<String>,
+    selected: HashSet<(usize, usize)>,
+    hl: Highlight,
+    /// Kod sütununun yatay kayma miktarı (gutter sabit kalır).
+    hscroll: f32,
+    longest: usize,
+    /// Kaydırma çubuğu işaretleri: (satır, silinen var mı, eklenen var mı).
+    marks: Vec<(usize, bool, bool)>,
+}
+
+/// Paint fonksiyonlarına giden ortak bağlam.
+struct Ctx<'a> {
+    sel: &'a HashSet<(usize, usize)>,
+    hl: &'a Highlight,
+    hscroll: f32,
+}
+
+/// Kısmi işlemin kapsamı.
+#[derive(Clone, Copy)]
+enum Scope {
+    Hunk(usize),
+    Selection,
+}
+
+impl DiffView {
+    /// `full_file` / `split_view`: kullanıcının en son seçtiği görünüm (kalıcı tercih).
+    pub fn new(source: DiffSource, path: String, full_file: bool, split_view: bool) -> Self {
+        Self {
+            mode: Mode::Diff,
+            origin: None,
+            history: None,
+            hist_sel: None,
+            blame: None,
+            source,
+            path,
+            full_file,
+            split_view,
+            loading: true,
+            error: None,
+            binary: false,
+            split: Vec::new(),
+            inline: Vec::new(),
+            blocks: Vec::new(),
+            cursor: None,
+            jump: None,
+            focus_first: true,
+            view_changed: false,
+            patch: None,
+            selected: HashSet::new(),
+            hl: Highlight::default(),
+            hscroll: 0.0,
+            longest: 0,
+            marks: Vec::new(),
+        }
+    }
+
+    pub fn set_data(&mut self, result: Result<(FileDiff, Highlight), String>) {
+        self.loading = false;
+        self.cursor = None;
+        let fd = match result {
+            Ok((fd, hl)) => {
+                self.hl = hl;
+                fd
+            }
+            Err(e) => {
+                self.error = Some(e);
+                return;
+            }
+        };
+        self.error = None;
+        self.binary = fd.binary;
+        self.patch = fd.patch.clone();
+        self.selected.clear();
+        self.longest = fd.hunks.iter().flat_map(|h| &h.lines).map(|l| l.text.chars().count()).max().unwrap_or(0);
+        // File View'da tek hunk var; başlığını göstermeye gerek yok.
+        let keep_headers = !self.full_file;
+        self.split = split_rows(&fd).into_iter().filter(|r| keep_headers || !matches!(r, SplitRow::Header(..))).collect();
+        self.inline = Vec::new();
+        for (i, h) in fd.hunks.iter().enumerate() {
+            if keep_headers {
+                self.inline.push(InlineRow::Header(i, h.header.clone()));
+            }
+            self.inline.extend(h.lines.iter().cloned().map(InlineRow::Line));
+        }
+        self.recompute_blocks();
+        if std::mem::take(&mut self.focus_first) {
+            self.step(true);
+        }
+    }
+
+    /// Görüntülenen asıl dosya (History'de seçilen commit değil).
+    pub fn origin(&self) -> (DiffSource, String) {
+        self.origin.clone().unwrap_or_else(|| (self.source, self.path.clone()))
+    }
+
+    pub fn set_blame(&mut self, b: (Vec<BlameLine>, Vec<Spans>)) {
+        self.blame = Some(b);
+    }
+
+    fn set_mode(&mut self, mode: Mode, full: bool, actions: &mut Vec<Action>) {
+        if self.mode == Mode::Diff && mode != Mode::Diff {
+            self.origin = Some((self.source, self.path.clone()));
+        }
+        match mode {
+            Mode::Diff => {
+                if let Some((s, p)) = self.origin.take() {
+                    (self.source, self.path) = (s, p);
+                }
+                self.view_changed |= self.full_file != full;
+                self.full_file = full;
+                self.hist_sel = None;
+                self.focus_first = true;
+                self.loading = true;
+                actions.push(Action::ReloadDiff);
+            }
+            Mode::History if self.history.is_none() => actions.push(Action::LoadHistory),
+            Mode::Blame if self.blame.is_none() => actions.push(Action::LoadBlame),
+            _ => {}
+        }
+        self.mode = mode;
+        self.hscroll = 0.0;
+    }
+
+    fn recompute_blocks(&mut self) {
+        let changed: Vec<bool> = if self.split_view {
+            self.split
+                .iter()
+                .map(|r| match r {
+                    SplitRow::Pair(a, b) => !matches!((a, b), (Some(x), Some(_)) if x.kind == LineKind::Context),
+                    SplitRow::Header(..) => false,
+                })
+                .collect()
+        } else {
+            self.inline.iter().map(|r| matches!(r, InlineRow::Line(l) if l.kind != LineKind::Context)).collect()
+        };
+        self.blocks = (0..changed.len()).filter(|&i| changed[i] && (i == 0 || !changed[i - 1])).collect();
+        let kinds = |l: Option<&Line>| (l.is_some_and(|l| l.kind == LineKind::Del), l.is_some_and(|l| l.kind == LineKind::Add));
+        self.marks = if self.split_view {
+            self.split
+                .iter()
+                .enumerate()
+                .filter_map(|(i, r)| match r {
+                    SplitRow::Pair(a, b) => {
+                        let (d, _) = kinds(a.as_ref());
+                        let (_, ad) = kinds(b.as_ref());
+                        (d || ad).then_some((i, d, ad))
+                    }
+                    SplitRow::Header(..) => None,
+                })
+                .collect()
+        } else {
+            self.inline
+                .iter()
+                .enumerate()
+                .filter_map(|(i, r)| match r {
+                    InlineRow::Line(l) if l.kind != LineKind::Context => Some((i, l.kind == LineKind::Del, l.kind == LineKind::Add)),
+                    _ => None,
+                })
+                .collect()
+        };
+    }
+
+    /// Hunk/satır bazında stage, unstage ve discard yalnızca çalışma dizini ve index diff'inde.
+    fn partial_enabled(&self) -> bool {
+        self.patch.is_some() && matches!(self.source, DiffSource::WorkTree | DiffSource::Index)
+    }
+
+    /// Unstaged diff'te stage (ya da `discard`), staged diff'te unstage işlemi.
+    fn partial_op(&self, scope: Scope, discard: bool) -> Option<Op> {
+        let reverse = discard || self.source == DiffSource::Index;
+        let cached = !discard;
+        let keep = |h: usize, i: usize| match scope {
+            Scope::Hunk(target) => h == target,
+            Scope::Selection => self.selected.contains(&(h, i)),
+        };
+        let patch = partial_patch(self.patch.as_deref()?, reverse, keep)?;
+        Some(Op::ApplyPatch { patch, cached, reverse })
+    }
+
+    fn toggle(&mut self, line: &Line) {
+        if line.kind != LineKind::Context && self.partial_enabled() && !self.selected.remove(&(line.hunk, line.idx)) {
+            self.selected.insert((line.hunk, line.idx));
+        }
+    }
+
+    fn step(&mut self, forward: bool) {
+        if self.blocks.is_empty() {
+            return;
+        }
+        let last = self.blocks.len() - 1;
+        let next = match (self.cursor, forward) {
+            (None, _) => 0,
+            (Some(c), true) => (c + 1).min(last),
+            (Some(c), false) => c.saturating_sub(1),
+        };
+        self.cursor = Some(next);
+        self.jump = Some(self.blocks[next]);
+    }
+}
+
+pub fn show(ui: &mut egui::Ui, dv: &mut DiffView, actions: &mut Vec<Action>) {
+    egui::Panel::top("diff_header")
+        .frame(Frame::NONE.fill(theme::PANEL).inner_margin(Margin::symmetric(10, 6)))
+        .show(ui, |ui| header(ui, dv, actions));
+
+    match dv.mode {
+        Mode::Blame => return blame_view(ui, dv),
+        Mode::History => {
+            egui::Panel::left("file_history")
+                .resizable(true)
+                .default_size(320.0)
+                .size_range(200.0..=600.0)
+                .frame(Frame::NONE.fill(theme::PANEL))
+                .show(ui, |ui| history_list(ui, dv, actions));
+            if dv.hist_sel.is_none() {
+                let msg = if dv.history.is_none() { t("Loading…") } else { t("Pick a commit on the left") };
+                ui.centered_and_justified(|ui| ui.label(RichText::new(msg).color(theme::TEXT_DIM)));
+                return;
+            }
+        }
+        Mode::Diff => {}
+    }
+
+    if dv.loading {
+        ui.centered_and_justified(|ui| ui.spinner());
+        return;
+    }
+    if let Some(e) = &dv.error {
+        ui.label(RichText::new(e).color(theme::RED));
+        return;
+    }
+    if dv.binary {
+        ui.centered_and_justified(|ui| ui.label(t("Binary file — no diff to show")));
+        return;
+    }
+    let n = if dv.split_view { dv.split.len() } else { dv.inline.len() };
+    if n == 0 {
+        ui.centered_and_justified(|ui| ui.label(t("No changes")));
+        return;
+    }
+
+    ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+    let mut area = egui::ScrollArea::vertical().id_salt(("diff", &dv.path)).auto_shrink(false);
+    if let Some(row) = dv.jump.take() {
+        area = area.vertical_scroll_offset((row as f32 * ROW_H - 80.0).max(0.0));
+    }
+    let mut clicked: Option<Line> = None;
+    let mut hunk_action: Option<(Scope, bool)> = None;
+    let cx = Ctx { sel: &dv.selected, hl: &dv.hl, hscroll: dv.hscroll };
+    let out = area.show_rows(ui, ROW_H, n, |ui, range| {
+        for i in range {
+            let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
+            let p = ui.painter_at(rect);
+            let header = if dv.split_view {
+                paint_split(&p, rect, &dv.split[i], &cx);
+                match &dv.split[i] {
+                    SplitRow::Header(h, _) => Some(*h),
+                    SplitRow::Pair(a, b) => {
+                        // Tıklanan taraftaki satır seçilir (sol: silinen, sağ: eklenen).
+                        let left = resp.interact_pointer_pos().is_some_and(|pos| pos.x < rect.center().x);
+                        if resp.clicked() {
+                            clicked = if left { a.clone() } else { b.clone() };
+                        }
+                        None
+                    }
+                }
+            } else {
+                paint_inline(&p, rect, &dv.inline[i], &cx);
+                match &dv.inline[i] {
+                    InlineRow::Header(h, _) => Some(*h),
+                    InlineRow::Line(l) => {
+                        if resp.clicked() {
+                            clicked = Some(l.clone());
+                        }
+                        None
+                    }
+                }
+            };
+            if let Some(h) = header
+                && dv.partial_enabled()
+                && let Some(a) = hunk_buttons(ui, rect, dv.source, h)
+            {
+                hunk_action = Some(a);
+            }
+        }
+    });
+    let view = out.inner_rect;
+    scroll_markers(ui, view, n, &dv.marks);
+    let code_left = view.left() + if dv.split_view { GUTTER } else { 106.0 };
+    horizontal_scroll(ui, dv, view, code_left);
+    if let Some(line) = clicked {
+        dv.toggle(&line);
+    }
+    if let Some((scope, discard)) = hunk_action {
+        apply_partial(dv, scope, discard, actions);
+    }
+}
+
+/// Hunk başlığının sağındaki düğmeler; tıklanırsa (kapsam, discard mı).
+fn hunk_buttons(ui: &egui::Ui, rect: Rect, source: DiffSource, hunk: usize) -> Option<(Scope, bool)> {
+    let buttons: Vec<(&str, bool)> = match source {
+        DiffSource::WorkTree => vec![(t("Discard Hunk"), true), (t("Stage Hunk"), false)],
+        _ => vec![(t("Unstage Hunk"), false)],
+    };
+    let mut right = rect.right() - 8.0;
+    let mut result = None;
+    for (n, (label, discard)) in buttons.iter().rev().enumerate() {
+        let r = Rect::from_min_max(pos2(right - 96.0, rect.top() + 1.0), pos2(right, rect.bottom() - 1.0));
+        right -= 102.0;
+        let resp = ui.interact(r, ui.scope_id().with(("hunk", hunk, n)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let fill = match (discard, resp.hovered()) {
+            (true, true) => theme::RED.gamma_multiply(0.6),
+            (false, true) => theme::GREEN.gamma_multiply(0.6),
+            _ => theme::PANEL_HI,
+        };
+        let p = ui.painter();
+        p.rect_filled(r, 3.0, fill);
+        p.text(r.center(), Align2::CENTER_CENTER, *label, FontId::proportional(11.5), theme::TEXT);
+        if resp.clicked() {
+            result = Some((Scope::Hunk(hunk), *discard));
+        }
+    }
+    result
+}
+
+/// Stage/unstage hemen uygulanır; discard geri alınamaz, önce onay ister.
+fn apply_partial(dv: &DiffView, scope: Scope, discard: bool, actions: &mut Vec<Action>) {
+    let Some(op) = dv.partial_op(scope, discard) else { return };
+    if discard {
+        let what = match scope {
+            Scope::Hunk(_) => tf!("This hunk in {path}", path = dv.path),
+            Scope::Selection => tf!("The {n} selected lines in {path}", n = dv.selected.len(), path = dv.path),
+        };
+        actions.push(Action::Dialog(Dialog::ConfirmDiscard { what, op }));
+    } else {
+        actions.push(Action::Op(op));
+    }
+}
+
+fn header(ui: &mut egui::Ui, dv: &mut DiffView, actions: &mut Vec<Action>) {
+    ui.horizontal(|ui| {
+        let (dir, file) = dv.path.rsplit_once('/').unwrap_or(("", &dv.path));
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.label(RichText::new("✏  ").color(theme::ORANGE));
+        if !dir.is_empty() {
+            ui.label(RichText::new(format!("{dir}/")).color(theme::TEXT_DIM));
+        }
+        ui.label(RichText::new(file).strong());
+        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.add_space(16.0);
+        let badge = match dv.source {
+            DiffSource::WorkTree => t("Unstaged").to_owned(),
+            DiffSource::Index => t("Staged").to_owned(),
+            DiffSource::Commit(id) => short(id),
+        };
+        ui.label(RichText::new(badge).small().background_color(theme::ROW_SELECTED).color(Color32::WHITE));
+
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if ui.button("✕").on_hover_text(t("Close diff")).clicked() {
+                actions.push(Action::CloseDiff);
+            }
+            let diff_mode = dv.mode == Mode::Diff;
+            if diff_mode && !dv.selected.is_empty() {
+                let n = dv.selected.len();
+                let label = if dv.source == DiffSource::Index { tf!("Unstage {n} lines", n) } else { tf!("Stage {n} lines", n) };
+                if ui.add(egui::Button::new(label).fill(theme::GREEN.gamma_multiply(0.5))).clicked() {
+                    apply_partial(dv, Scope::Selection, false, actions);
+                }
+                if dv.source == DiffSource::WorkTree
+                    && ui.add(egui::Button::new(tf!("Discard {n} lines", n)).fill(theme::RED.gamma_multiply(0.45))).clicked()
+                {
+                    apply_partial(dv, Scope::Selection, true, actions);
+                }
+                if ui.button(t("Clear selection")).clicked() {
+                    dv.selected.clear();
+                }
+                ui.separator();
+            }
+            let stage = match dv.source {
+                DiffSource::WorkTree => Some((t("Stage File"), Op::Stage(vec![dv.path.clone()]))),
+                DiffSource::Index => Some((t("Unstage File"), Op::Unstage(vec![dv.path.clone()]))),
+                DiffSource::Commit(_) => None,
+            };
+            if let Some((label, op)) = stage
+                && diff_mode
+                && ui.add(egui::Button::new(label).fill(theme::GREEN.gamma_multiply(0.5))).clicked()
+            {
+                actions.push(Action::Op(op));
+                actions.push(Action::CloseDiff);
+            }
+            if dv.mode != Mode::Blame {
+                ui.separator();
+                if ui.button("⬇").on_hover_text(t("Next change")).clicked() {
+                    dv.step(true);
+                }
+                if ui.button("⬆").on_hover_text(t("Previous change")).clicked() {
+                    dv.step(false);
+                }
+                ui.separator();
+                if ui.selectable_label(!dv.split_view, t("Inline")).clicked() && dv.split_view {
+                    dv.split_view = false;
+                    dv.view_changed = true;
+                    dv.recompute_blocks();
+                }
+                if ui.selectable_label(dv.split_view, t("Split")).clicked() && !dv.split_view {
+                    dv.split_view = true;
+                    dv.view_changed = true;
+                    dv.recompute_blocks();
+                }
+            }
+            ui.separator();
+            // Sağdan sola dizildiği için ters sırada: Diff View | File View | History | Blame.
+            let m = dv.mode;
+            if ui.selectable_label(m == Mode::Blame, t("Blame")).clicked() && m != Mode::Blame {
+                dv.set_mode(Mode::Blame, dv.full_file, actions);
+            }
+            if ui.selectable_label(m == Mode::History, t("History")).clicked() && m != Mode::History {
+                dv.set_mode(Mode::History, dv.full_file, actions);
+            }
+            if ui.selectable_label(m == Mode::Diff && dv.full_file, t("File View")).clicked() && !(m == Mode::Diff && dv.full_file) {
+                dv.set_mode(Mode::Diff, true, actions);
+            }
+            if ui.selectable_label(m == Mode::Diff && !dv.full_file, t("Diff View")).clicked() && !(m == Mode::Diff && !dv.full_file) {
+                dv.set_mode(Mode::Diff, false, actions);
+            }
+        });
+    });
+}
+
+/// GitKraken gibi: kaydırma çubuğu hizasında değişikliklerin dosyadaki yerini gösteren işaretler.
+fn scroll_markers(ui: &egui::Ui, view: Rect, n: usize, marks: &[(usize, bool, bool)]) {
+    if marks.is_empty() {
+        return;
+    }
+    let p = ui.painter();
+    let x = view.right() - 7.0;
+    let h = (view.height() / n as f32).max(2.0);
+    for &(row, del, add) in marks {
+        let y = view.top() + row as f32 / n as f32 * view.height();
+        let r = Rect::from_min_size(pos2(x, y), vec2(5.0, h));
+        match (del, add) {
+            (true, true) => {
+                p.rect_filled(r.with_max_x(r.center().x), 0.0, theme::RED);
+                p.rect_filled(r.with_min_x(r.center().x), 0.0, theme::GREEN);
+            }
+            (true, false) => {
+                p.rect_filled(r, 0.0, theme::RED);
+            }
+            _ => {
+                p.rect_filled(r, 0.0, theme::GREEN);
+            }
+        }
+    }
+}
+
+/// Uzun satırlar için yatay kaydırma: tekerlek (Shift+tekerlek, touchpad) ve alttaki sürüklenebilir çubuk.
+fn horizontal_scroll(ui: &egui::Ui, dv: &mut DiffView, view: Rect, code_left: f32) {
+    let char_w = ui.fonts_mut(|f| f.glyph_width(&FontId::monospace(12.5), 'M'));
+    // Split'te kod sütunu yarım genişlikte (her iki taraf birlikte kayar).
+    let code_w = if dv.split_view && dv.mode != Mode::Blame { view.width() / 2.0 - GUTTER } else { view.right() - code_left };
+    let max = (dv.longest as f32 * char_w + 24.0 - code_w).max(0.0);
+    if ui.rect_contains_pointer(view) {
+        let (dx, shift_dy) = ui.input(|i| (i.smooth_scroll_delta.x, if i.modifiers.shift { i.smooth_scroll_delta.y } else { 0.0 }));
+        dv.hscroll -= dx + shift_dy;
+    }
+    dv.hscroll = dv.hscroll.clamp(0.0, max);
+    if max <= 0.0 {
+        return;
+    }
+    let track = Rect::from_min_max(pos2(code_left, view.bottom() - 7.0), pos2(view.right() - 14.0, view.bottom() - 2.0));
+    let thumb_w = (track.width() * code_w / (code_w + max)).max(24.0);
+    let resp = ui.interact(track, ui.scope_id().with("diff_hscroll"), Sense::drag());
+    if resp.dragged() {
+        dv.hscroll = (dv.hscroll + resp.drag_delta().x * max / (track.width() - thumb_w)).clamp(0.0, max);
+    }
+    let x = track.left() + (track.width() - thumb_w) * dv.hscroll / max;
+    let color = if resp.hovered() || resp.dragged() { theme::TEXT_DIM } else { Color32::from_white_alpha(50) };
+    ui.painter().rect_filled(Rect::from_min_size(pos2(x, track.top()), vec2(thumb_w, track.height())), 3.0, color);
+}
+
+/// Dosyanın commit geçmişi; tıklanan commit'teki değişiklik sağda gösterilir.
+fn history_list(ui: &mut egui::Ui, dv: &mut DiffView, actions: &mut Vec<Action>) {
+    let Some(history) = &dv.history else {
+        ui.centered_and_justified(|ui| ui.spinner());
+        return;
+    };
+    let mut pick = None;
+    egui::ScrollArea::vertical().auto_shrink(false).show_rows(ui, 44.0, history.len(), |ui, range| {
+        for k in range {
+            let e = &history[k];
+            let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
+            let p = ui.painter_at(rect);
+            if dv.hist_sel == Some(k) {
+                p.rect_filled(rect, 0.0, theme::ROW_SELECTED);
+            } else if resp.hovered() {
+                p.rect_filled(rect, 0.0, theme::PANEL_HI);
+            }
+            let x = rect.left() + 10.0;
+            p.text(pos2(x, rect.top() + 13.0), Align2::LEFT_CENTER, &e.summary, FontId::proportional(13.5), theme::TEXT);
+            let meta = format!("{} · {} · {}", e.author, theme::fmt_time(e.time), short(e.id));
+            p.text(pos2(x, rect.top() + 31.0), Align2::LEFT_CENTER, meta, FontId::proportional(11.5), theme::TEXT_DIM);
+            if resp.clicked() {
+                pick = Some(k);
+            }
+        }
+    });
+    if let Some(k) = pick
+        && dv.hist_sel != Some(k)
+    {
+        let e = &history[k];
+        (dv.source, dv.path) = (DiffSource::Commit(e.id), e.path.clone());
+        dv.hist_sel = Some(k);
+        dv.hscroll = 0.0;
+        dv.loading = true;
+        actions.push(Action::ReloadDiff);
+    }
+}
+
+/// Her satırın son değiştiği commit: grup başında yazar · tarih · sha, solda commit'e özgü renk şeridi.
+fn blame_view(ui: &mut egui::Ui, dv: &mut DiffView) {
+    const INFO_W: f32 = 300.0;
+    let Some((lines, spans)) = &dv.blame else {
+        ui.centered_and_justified(|ui| ui.spinner());
+        return;
+    };
+    ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+    let hscroll = dv.hscroll;
+    let out = egui::ScrollArea::vertical().id_salt(("blame", &dv.path)).auto_shrink(false).show_rows(ui, ROW_H, lines.len(), |ui, range| {
+        for i in range {
+            let l = &lines[i];
+            let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::hover());
+            let p = ui.painter_at(rect);
+            let info = rect.with_max_x(rect.left() + INFO_W);
+            p.rect_filled(info, 0.0, theme::PANEL);
+            p.rect_filled(Rect::from_min_size(pos2(info.right() - 3.0, rect.top()), vec2(3.0, ROW_H)), 0.0, theme::lane(l.id.as_bytes()[0] as usize));
+            if l.first {
+                p.hline(rect.x_range(), rect.top(), Stroke::new(1.0, theme::BORDER));
+                let meta = format!("{} · {}", l.author, theme::fmt_time(l.time));
+                let ip = p.with_clip_rect(info.shrink2(vec2(8.0, 0.0)).with_max_x(info.right() - 64.0));
+                ip.text(pos2(info.left() + 8.0, rect.center().y), Align2::LEFT_CENTER, meta, FontId::proportional(11.5), theme::TEXT_DIM);
+                p.text(pos2(info.right() - 10.0, rect.center().y), Align2::RIGHT_CENTER, short(l.id), FontId::monospace(11.0), theme::TEXT_DIM);
+            }
+            if resp.hovered() {
+                p.rect_filled(rect.with_min_x(info.right()), 0.0, Color32::from_white_alpha(6));
+            }
+            let font = FontId::monospace(11.5);
+            p.text(pos2(info.right() + 44.0, rect.center().y), Align2::RIGHT_CENTER, (i + 1).to_string(), font, theme::TEXT_DIM);
+            code_text(&p, rect, info.right() + 56.0, &l.text, spans.get(i), hscroll);
+        }
+    });
+    let view = out.inner_rect;
+    dv.longest = lines.iter().map(|l| l.text.chars().count()).max().unwrap_or(0);
+    horizontal_scroll(ui, dv, view, view.left() + INFO_W + 56.0);
+}
+
+fn paint_split(p: &Painter, rect: Rect, row: &SplitRow, cx: &Ctx) {
+    match row {
+        SplitRow::Header(_, h) => paint_header(p, rect, h),
+        SplitRow::Pair(a, b) => {
+            let mid = rect.center().x;
+            let left = Rect::from_x_y_ranges(rect.left()..=mid - 1.0, rect.y_range());
+            let right = Rect::from_x_y_ranges(mid + 1.0..=rect.right(), rect.y_range());
+            paint_side(p, left, a.as_ref(), true, cx);
+            paint_side(p, right, b.as_ref(), false, cx);
+        }
+    }
+}
+
+fn paint_side(p: &Painter, r: Rect, line: Option<&Line>, old: bool, cx: &Ctx) {
+    let p = p.with_clip_rect(r);
+    let Some(l) = line else {
+        hatch(&p, r);
+        return;
+    };
+    let (bg, mark) = match l.kind {
+        LineKind::Del => (Some(theme::DEL_BG), "−"),
+        LineKind::Add => (Some(theme::ADD_BG), "+"),
+        LineKind::Context => (None, ""),
+    };
+    if let Some(bg) = bg {
+        p.rect_filled(r, 0.0, bg);
+    }
+    mark_selected(&p, r, l, cx.sel);
+    let no = if old { l.old_no } else { l.new_no };
+    gutter(&p, r, no, mark);
+    code(&p, r, r.left() + GUTTER, l, cx);
+}
+
+fn paint_inline(p: &Painter, rect: Rect, row: &InlineRow, cx: &Ctx) {
+    let l = match row {
+        InlineRow::Header(_, h) => return paint_header(p, rect, h),
+        InlineRow::Line(l) => l,
+    };
+    let (bg, mark) = match l.kind {
+        LineKind::Del => (Some(theme::DEL_BG), "−"),
+        LineKind::Add => (Some(theme::ADD_BG), "+"),
+        LineKind::Context => (None, ""),
+    };
+    if let Some(bg) = bg {
+        p.rect_filled(rect, 0.0, bg);
+    }
+    mark_selected(p, rect, l, cx.sel);
+    let font = FontId::monospace(11.5);
+    let y = rect.center().y;
+    for (x, no) in [(rect.left() + 40.0, l.old_no), (rect.left() + 84.0, l.new_no)] {
+        if let Some(no) = no {
+            p.text(pos2(x, y), Align2::RIGHT_CENTER, no.to_string(), font.clone(), theme::TEXT_DIM);
+        }
+    }
+    p.text(pos2(rect.left() + 92.0, y), Align2::LEFT_CENTER, mark, font, theme::TEXT_DIM);
+    code(p, rect, rect.left() + 106.0, l, cx);
+}
+
+/// Seçili satır: mavi ton ve solda şerit.
+fn mark_selected(p: &Painter, r: Rect, l: &Line, sel: &HashSet<(usize, usize)>) {
+    if sel.contains(&(l.hunk, l.idx)) {
+        p.rect_filled(r, 0.0, theme::ACCENT.gamma_multiply(0.35));
+        p.rect_filled(Rect::from_min_size(r.left_top(), vec2(3.0, r.height())), 0.0, theme::ACCENT);
+    }
+}
+
+fn paint_header(p: &Painter, rect: Rect, text: &str) {
+    p.rect_filled(rect, 0.0, theme::HEADER);
+    p.text(pos2(rect.left() + 10.0, rect.center().y), Align2::LEFT_CENTER, text, FontId::monospace(11.5), theme::TEXT_DIM);
+}
+
+fn gutter(p: &Painter, r: Rect, no: Option<u32>, mark: &str) {
+    let font = FontId::monospace(11.5);
+    let y = r.center().y;
+    if let Some(no) = no {
+        p.text(pos2(r.left() + 40.0, y), Align2::RIGHT_CENTER, no.to_string(), font.clone(), theme::TEXT_DIM);
+    }
+    p.text(pos2(r.left() + 44.0, y), Align2::LEFT_CENTER, mark, font, theme::TEXT_DIM);
+}
+
+/// Kod metni: renkli (varsa), yatay kaymaya göre ve gutter'ın üstüne taşmadan.
+fn code(p: &Painter, row: Rect, left: f32, l: &Line, cx: &Ctx) {
+    code_text(p, row, left, &l.text, cx.hl.get(l), cx.hscroll);
+}
+
+fn code_text(p: &Painter, row: Rect, left: f32, text: &str, spans: Option<&Spans>, hscroll: f32) {
+    let p = p.with_clip_rect(p.clip_rect().intersect(row.with_min_x(left - 2.0)));
+    let font = FontId::monospace(12.5);
+    let fmt = |c: Color32| TextFormat { font_id: font.clone(), color: c, ..Default::default() };
+    let mut job = LayoutJob::default();
+    match spans {
+        Some(spans) if !spans.is_empty() => append_spans(&mut job, text, spans, &fmt),
+        _ => job.append(text, 0.0, fmt(theme::TEXT)),
+    }
+    let galley = p.layout_job(job);
+    let y = row.center().y - galley.size().y / 2.0;
+    p.galley(pos2(left - hscroll, y), galley, theme::TEXT);
+}
+
+fn append_spans(job: &mut LayoutJob, text: &str, spans: &Spans, fmt: &dyn Fn(Color32) -> TextFormat) {
+    let mut pos = 0;
+    for (r, c) in spans {
+        if r.start > pos {
+            job.append(&text[pos..r.start], 0.0, fmt(theme::TEXT));
+        }
+        job.append(&text[r.clone()], 0.0, fmt(*c));
+        pos = r.end;
+    }
+    if pos < text.len() {
+        job.append(&text[pos..], 0.0, fmt(theme::TEXT));
+    }
+}
+
+/// Karşılığı olmayan satır için çapraz tarama.
+fn hatch(p: &Painter, r: Rect) {
+    p.rect_filled(r, 0.0, theme::BG);
+    let h = r.height();
+    let mut x = r.left() - h;
+    while x < r.right() {
+        p.line_segment([pos2(x, r.bottom()), pos2(x + h, r.top())], Stroke::new(1.0, Color32::from_white_alpha(14)));
+        x += 7.0;
+    }
+}

@@ -1,0 +1,497 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+use std::path::Path;
+
+use git2::{BranchType, Oid, Repository, RepositoryState};
+
+use crate::cli::{run, slash, GitEnv, SEQ_EDITOR_ARG, TODO_ENV};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TodoAction {
+    Pick,
+    Reword,
+    Squash,
+    Fixup,
+    Drop,
+    /// Commit'te durur; değişiklik/amend sonrası "Continue" ile devam edilir.
+    Edit,
+}
+
+impl TodoAction {
+    pub const ALL: [TodoAction; 6] = [Self::Pick, Self::Reword, Self::Edit, Self::Squash, Self::Fixup, Self::Drop];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Pick => "pick",
+            Self::Reword => "reword",
+            Self::Squash => "squash",
+            Self::Fixup => "fixup",
+            Self::Drop => "drop",
+            Self::Edit => "edit",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct TodoItem {
+    pub action: TodoAction,
+    pub id: Oid,
+    pub summary: String,
+    /// `Reword` için yeni mesaj.
+    pub message: String,
+}
+
+/// UI'nın tetiklediği yazma işlemleri. Hepsi git CLI ile yürür.
+#[derive(Debug, Clone)]
+pub enum Op {
+    Fetch,
+    Pull { rebase: bool },
+    Push { force: bool, set_upstream: Option<(String, String)> },
+    Checkout(String),
+    CheckoutRemote(String),
+    CheckoutDetached(Oid),
+    CreateBranch { name: String, at: String, checkout: bool },
+    /// Local branch'leri tek komutta siler (`-D`: kayıp riskini UI push'lanmamış commit'e bakarak söyler).
+    DeleteBranches(Vec<String>),
+    Merge(String),
+    Rebase(String),
+    /// `target`'a geçip `source`'u merge eder (hedef checkout edilmemişken sürükle-bırak).
+    CheckoutAndMerge { target: String, source: String },
+    /// `branch`'i `onto` üzerine rebase eder (`git rebase onto branch` önce branch'e geçer).
+    RebaseBranch { branch: String, onto: String },
+    InteractiveRebase { onto: String, items: Vec<TodoItem> },
+    RebaseContinue,
+    RebaseSkip,
+    RebaseAbort,
+    MergeContinue,
+    MergeAbort,
+    Stage(Vec<String>),
+    StageAll,
+    Unstage(Vec<String>),
+    UnstageAll,
+    TakeSide { path: String, ours: bool },
+    /// Kısmi patch'i uygula: `cached` index'e, `reverse` geri al (unstage/discard).
+    ApplyPatch { patch: String, cached: bool, reverse: bool },
+    /// Dosyadaki stage edilmemiş değişiklikleri at; takip edilmeyen dosya silinir.
+    Discard { path: String, untracked: bool },
+    /// `all`: önce tüm değişiklikleri stage'le (GitKraken'in "Stage Changes to Commit"i).
+    Commit { message: String, amend: bool, all: bool },
+    StashPush(Option<String>),
+    /// (sıra, commit): sıra listede kaymışsa (dışarıdan stash eklendi/silindi) işlem reddedilir.
+    StashApply(usize, Oid),
+    StashPop(usize, Oid),
+    StashDrop(usize, Oid),
+    /// Undo/Redo: local branch'leri ve HEAD'i `to` durumuna getirir. `soft`: commit geri alınınca
+    /// değişiklikler stage'de kalsın diye `reset --soft`.
+    Restore { label: String, to: RefState, soft: bool, undo: bool },
+}
+
+/// Undo/Redo için HEAD ve local branch uçlarının anlık görüntüsü.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefState {
+    /// Checkout edilmiş branch; detached ise `None`.
+    pub head: Option<String>,
+    pub head_oid: Oid,
+    pub branches: BTreeMap<String, Oid>,
+}
+
+/// Repo sıradan durumdaysa (merge/rebase ortasında değilse) ref durumunu okur.
+pub fn ref_state(path: &Path) -> Option<RefState> {
+    let repo = Repository::discover(path).ok()?;
+    if repo.state() != RepositoryState::Clean {
+        return None;
+    }
+    let head = repo.head().ok()?;
+    let mut branches = BTreeMap::new();
+    for item in repo.branches(Some(BranchType::Local)).ok()? {
+        let (b, _) = item.ok()?;
+        if let (Ok(Some(name)), Some(id)) = (b.name(), b.get().target()) {
+            branches.insert(name.to_owned(), id);
+        }
+    }
+    Some(RefState {
+        head: if head.is_branch() { head.shorthand().ok().map(str::to_owned) } else { None },
+        head_oid: head.target()?,
+        branches,
+    })
+}
+
+impl Op {
+    /// Undo listesine girebilecek (yalnız ref'leri değiştiren) işlemler.
+    pub fn undoable(&self) -> bool {
+        matches!(
+            self,
+            Op::Commit { .. }
+                | Op::Checkout(_)
+                | Op::CheckoutRemote(_)
+                | Op::CheckoutDetached(_)
+                | Op::CreateBranch { .. }
+                | Op::DeleteBranches(_)
+                | Op::Merge(_)
+                | Op::Rebase(_)
+                | Op::CheckoutAndMerge { .. }
+                | Op::RebaseBranch { .. }
+                | Op::InteractiveRebase { .. }
+                | Op::Pull { .. }
+        )
+    }
+}
+
+fn restore(repo: &Path, env: &GitEnv, to: &RefState, soft: bool) -> Result<String, OpError> {
+    let err = |m: &str| OpError { message: m.into(), rejected: false };
+    let from = ref_state(repo).ok_or_else(|| err("Can't undo while a merge or rebase is in progress"))?;
+    let git = |args: &[&str]| git(repo, env, false, args, &[], None);
+    let set = |name: &str| match to.branches.get(name) {
+        Some(id) => git(&["branch", "-f", name, &id.to_string()]),
+        None => git(&["branch", "-D", name]),
+    };
+    let cur = from.head.as_deref();
+    let changed = |name: &str| from.branches.get(name) != to.branches.get(name);
+    // Checkout edilmemiş branch'ler çalışma dizinine dokunmadan taşınır/silinir/geri gelir.
+    let names: BTreeSet<&String> = from.branches.keys().chain(to.branches.keys()).collect();
+    for name in names {
+        if Some(name.as_str()) != cur && changed(name) {
+            set(name)?;
+        }
+    }
+    if to.head != from.head {
+        match &to.head {
+            Some(b) => git(&["switch", b])?,
+            None => git(&["switch", "--detach", &to.head_oid.to_string()])?,
+        };
+        if let Some(c) = cur
+            && changed(c)
+        {
+            set(c)?;
+        }
+    } else if from.head_oid != to.head_oid {
+        if !soft && !git(&["status", "--porcelain", "--untracked-files=no"])?.is_empty() {
+            return Err(err("There are uncommitted changes in the working directory; commit or stash them first."));
+        }
+        git(&["reset", if soft { "--soft" } else { "--hard" }, &to.head_oid.to_string()])?;
+    }
+    Ok(String::new())
+}
+
+impl Op {
+    fn network(&self) -> bool {
+        matches!(self, Op::Fetch | Op::Pull { .. } | Op::Push { .. })
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct OpError {
+    pub message: String,
+    /// Push non-fast-forward ile reddedildi (rebase sonrası force push önerilir).
+    pub rejected: bool,
+}
+
+pub fn run_op(repo: &Path, env: &GitEnv, op: &Op) -> Result<String, OpError> {
+    let net = op.network();
+    let git = |args: &[&str]| git(repo, env, net, args, &[], None);
+    // Seçilen stash hâlâ bu sırada mı? Değilse yanlış stash'e dokunmamak için dur.
+    let stash = |i: &usize, id: &Oid| -> Result<String, OpError> {
+        let name = format!("stash@{{{i}}}");
+        if git(&["rev-parse", &name]).ok().as_deref().map(str::trim) != Some(id.to_string().as_str()) {
+            return Err(OpError { message: "The stash list changed; refresh it and try again.".into(), rejected: false });
+        }
+        Ok(name)
+    };
+    match op {
+        Op::Fetch => git(&["fetch", "--all", "--prune"]),
+        // GitKraken gibi: yerel değişiklikler stash'lenir, pull sonrası geri uygulanır.
+        Op::Pull { rebase } => {
+            let out = git(&["pull", "--autostash", if *rebase { "--rebase" } else { "--ff-only" }])?;
+            if out.contains("resulted in conflicts") {
+                return Err(OpError {
+                    message: "Pull finished, but reapplying your local changes caused conflicts.\nResolve the conflicted files; your changes are also kept in the stash list (autostash), you can delete it afterwards.".into(),
+                    rejected: false,
+                });
+            }
+            Ok(out)
+        }
+        Op::Push { force, set_upstream } => {
+            let mut args = vec!["push"];
+            if *force {
+                args.push("--force-with-lease");
+            }
+            if let Some((remote, branch)) = set_upstream {
+                args.extend(["-u", remote, branch]);
+            }
+            git(&args)
+        }
+        Op::Checkout(b) => git(&["switch", b]),
+        Op::CheckoutRemote(b) => git(&["switch", "--track", b]),
+        Op::CheckoutDetached(id) => git(&["switch", "--detach", &id.to_string()]),
+        Op::CreateBranch { name, at, checkout: true } => git(&["switch", "-c", name, at]),
+        Op::CreateBranch { name, at, checkout: false } => git(&["branch", name, at]),
+        Op::DeleteBranches(names) => git(&with_paths(&["branch", "-D", "--"], names)),
+        Op::Merge(b) => git(&["merge", "--no-edit", b]),
+        Op::Rebase(b) => git(&["rebase", b]),
+        Op::CheckoutAndMerge { target, source } => {
+            git(&["switch", target])?;
+            git(&["merge", "--no-edit", source])
+        }
+        Op::RebaseBranch { branch, onto } => git(&["rebase", onto, branch]),
+        Op::InteractiveRebase { onto, items } => interactive_rebase(repo, env, onto, items),
+        Op::RebaseContinue => git(&["rebase", "--continue"]),
+        Op::RebaseSkip => git(&["rebase", "--skip"]),
+        Op::RebaseAbort => git(&["rebase", "--abort"]),
+        Op::MergeContinue => git(&["commit", "--no-edit"]),
+        Op::MergeAbort => git(&["merge", "--abort"]),
+        Op::Stage(paths) => git(&with_paths(&["add", "-A", "--"], paths)),
+        Op::StageAll => git(&["add", "-A"]),
+        Op::Unstage(paths) => git(&with_paths(&["restore", "--staged", "--"], paths)),
+        Op::UnstageAll => git(&["reset", "-q"]),
+        Op::TakeSide { path, ours } => {
+            git(&["checkout", if *ours { "--ours" } else { "--theirs" }, "--", path])?;
+            git(&["add", "--", path])
+        }
+        Op::ApplyPatch { patch, cached, reverse } => {
+            let mut args = vec!["apply", "--recount", "--whitespace=nowarn"];
+            if *cached {
+                args.push("--cached");
+            }
+            if *reverse {
+                args.push("--reverse");
+            }
+            self::git(repo, env, false, &args, &[], Some(patch.as_bytes()))
+        }
+        Op::Discard { path, untracked: true } => git(&["clean", "-f", "--", path]),
+        Op::Discard { path, untracked: false } => git(&["restore", "--worktree", "--", path]),
+        Op::Commit { message, amend, all } => {
+            if *all {
+                git(&["add", "-A"])?;
+            }
+            let mut args = vec!["commit", "-F", "-"];
+            if *amend {
+                args.push("--amend");
+            }
+            self::git(repo, env, false, &args, &[], Some(message.as_bytes()))
+        }
+        Op::StashPush(msg) => match msg {
+            Some(m) => git(&["stash", "push", "-u", "-m", m]),
+            None => git(&["stash", "push", "-u"]),
+        },
+        Op::StashApply(i, id) => git(&["stash", "apply", &stash(i, id)?]),
+        Op::StashPop(i, id) => git(&["stash", "pop", &stash(i, id)?]),
+        Op::StashDrop(i, id) => git(&["stash", "drop", &stash(i, id)?]),
+        Op::Restore { to, soft, .. } => restore(repo, env, to, *soft),
+    }
+}
+
+fn with_paths<'a>(head: &[&'a str], paths: &'a [String]) -> Vec<&'a str> {
+    head.iter().copied().chain(paths.iter().map(String::as_str)).collect()
+}
+
+fn git(
+    repo: &Path,
+    env: &GitEnv,
+    network: bool,
+    args: &[&str],
+    extra_env: &[(&str, String)],
+    input: Option<&[u8]>,
+) -> Result<String, OpError> {
+    let mut cmd = env.command(repo, network);
+    cmd.args(args);
+    for (k, v) in extra_env {
+        cmd.env(k, v);
+    }
+    let out = run(cmd, input).map_err(|e| OpError { message: format!("Couldn't run git: {e}"), rejected: false })?;
+    let text = format!("{}{}", out.stdout, out.stderr).trim().to_owned();
+    if out.ok {
+        return Ok(text);
+    }
+    let rejected = ["[rejected]", "non-fast-forward", "fetch first", "stale info"]
+        .iter()
+        .any(|m| out.stderr.contains(m));
+    Err(OpError { message: if text.is_empty() { "git hata verdi".into() } else { text }, rejected })
+}
+
+/// Todo listesini kendimiz yazıp `git rebase -i`'yi GIT_SEQUENCE_EDITOR üzerinden besleriz
+/// (GitKraken'in yaklaşımı). Reword, editör açmamak için
+/// `pick` + `exec git commit --amend` olarak uygulanır.
+fn interactive_rebase(repo: &Path, env: &GitEnv, onto: &str, items: &[TodoItem]) -> Result<String, OpError> {
+    let io = |e: std::io::Error| OpError { message: e.to_string(), rejected: false };
+    let git_dir = Repository::open(repo)
+        .map_err(|e| OpError { message: e.message().to_owned(), rejected: false })?
+        .path()
+        .to_path_buf();
+
+    // Önceki rebase'ten kalan reword mesaj dosyalarını temizle (rebase sürerken exec'ler onları okur).
+    for e in std::fs::read_dir(&git_dir).into_iter().flatten().flatten() {
+        if e.file_name().to_string_lossy().starts_with("gc-reword-") {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+    let mut todo = String::new();
+    for (i, it) in items.iter().enumerate() {
+        match it.action {
+            TodoAction::Reword => {
+                let msg_file = git_dir.join(format!("gc-reword-{i}.txt"));
+                std::fs::write(&msg_file, &it.message).map_err(io)?;
+                let _ = writeln!(todo, "pick {}", it.id);
+                let _ = writeln!(todo, "exec git commit --amend --only --allow-empty -F \"{}\"", slash(&msg_file));
+            }
+            action => {
+                let _ = writeln!(todo, "{} {} {}", action.label(), it.id, it.summary);
+            }
+        }
+    }
+    let todo_file = git_dir.join("gc-rebase-todo");
+    std::fs::write(&todo_file, todo).map_err(io)?;
+
+    let editor = format!("\"{}\" {SEQ_EDITOR_ARG}", slash(&env.helper_exe));
+    git(
+        repo,
+        env,
+        false,
+        &["rebase", "-i", onto],
+        &[("GIT_SEQUENCE_EDITOR", editor), (TODO_ENV, todo_file.to_string_lossy().into_owned())],
+        None,
+    )
+}
+
+/// `parent` altına `dir_name` klasörüyle klonlar (profilin kimlik bilgileriyle).
+pub fn clone_repo(parent: &Path, env: &GitEnv, url: &str, dir_name: &str) -> Result<String, OpError> {
+    git(parent, env, true, &["clone", "--", url, dir_name], &[], None)
+}
+
+pub fn init_repo(dir: &Path, env: &GitEnv) -> Result<String, OpError> {
+    git(dir, env, false, &["init"], &[], None)
+}
+
+/// Clone URL'sinden klasör adı: `.../web.git` → `web`.
+pub fn repo_dir_name(url: &str) -> String {
+    let last = url.trim_end_matches('/').rsplit(['/', ':', '\\']).next().unwrap_or("");
+    last.strip_suffix(".git").unwrap_or(last).to_owned()
+}
+
+pub fn short(id: Oid) -> String {
+    id.to_string()[..7].to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::repo_dir_name;
+
+    #[test]
+    fn dir_name_from_clone_urls() {
+        assert_eq!(repo_dir_name("https://github.com/acme/web.git"), "web");
+        assert_eq!(repo_dir_name("git@github.com:acme/web.git"), "web");
+        assert_eq!(repo_dir_name("https://dev.azure.com/org/proj/_git/api/"), "api");
+    }
+}
+
+#[cfg(test)]
+mod apply_tests {
+    use super::*;
+    use crate::{file_diff, partial_patch, DiffSource};
+
+    /// Gerçek repoda: commit, branch oluştur+checkout ve branch silmeyi geri al / yinele.
+    #[test]
+    fn undo_redo_restores_refs() {
+        let dir = std::env::temp_dir().join(format!("gc-undo-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        Repository::init(&dir).unwrap();
+        let env = GitEnv { identity: Some(("t".into(), "t@example.com".into())), ..GitEnv::default() };
+        let run = |op: Op| run_op(&dir, &env, &op).unwrap();
+        let undoable = |op: Op| {
+            let before = ref_state(&dir).unwrap();
+            run(op);
+            (before, ref_state(&dir).unwrap())
+        };
+        let restore = |to: &RefState, soft: bool| run(Op::Restore { label: String::new(), to: to.clone(), soft, undo: true });
+
+        std::fs::write(dir.join("f.txt"), "1\n").unwrap();
+        run(Op::StageAll);
+        run(Op::Commit { message: "ilk".into(), amend: false, all: false });
+        std::fs::write(dir.join("f.txt"), "2\n").unwrap();
+        run(Op::StageAll);
+        let (before, after) = undoable(Op::Commit { message: "ikinci".into(), amend: false, all: false });
+        restore(&before, true);
+        assert_eq!(ref_state(&dir).unwrap(), before);
+        // Soft geri alma: değişiklik stage'de kalır.
+        assert!(run(Op::Restore { label: String::new(), to: before.clone(), soft: true, undo: true }).is_empty());
+        assert!(!git(&dir, &env, false, &["diff", "--cached", "--name-only"], &[], None).unwrap().is_empty());
+        restore(&after, true);
+        assert_eq!(ref_state(&dir).unwrap(), after);
+
+        let main = after.head.clone().unwrap();
+        let (before, after) = undoable(Op::CreateBranch { name: "yeni".into(), at: "HEAD~1".into(), checkout: true });
+        assert_eq!(after.head.as_deref(), Some("yeni"));
+        restore(&before, false);
+        assert_eq!(ref_state(&dir).unwrap(), before);
+        restore(&after, false);
+        assert_eq!(ref_state(&dir).unwrap(), after);
+
+        run(Op::Checkout(main));
+        let (before, _) = undoable(Op::DeleteBranches(vec!["yeni".into()]));
+        restore(&before, false);
+        assert_eq!(ref_state(&dir).unwrap(), before);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Stash listesi kaydıysa (seçilenden sonra yeni stash eklendi) yanlış stash silinmez.
+    #[test]
+    fn stash_drop_refuses_shifted_index() {
+        let dir = std::env::temp_dir().join(format!("gc-stash-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        Repository::init(&dir).unwrap();
+        let env = GitEnv { identity: Some(("t".into(), "t@example.com".into())), ..GitEnv::default() };
+        let run = |op: Op| run_op(&dir, &env, &op);
+        let top = || Oid::from_str(git(&dir, &env, false, &["rev-parse", "stash@{0}"], &[], None).unwrap().trim()).unwrap();
+        std::fs::write(dir.join("f.txt"), "1\n").unwrap();
+        // all: stage'lenmemiş yeni dosya da commit'e girer.
+        run(Op::Commit { message: "ilk".into(), amend: false, all: true }).unwrap();
+        assert!(git(&dir, &env, false, &["status", "--porcelain"], &[], None).unwrap().is_empty());
+        std::fs::write(dir.join("f.txt"), "2\n").unwrap();
+        run(Op::StashPush(None)).unwrap();
+        let first = top();
+        std::fs::write(dir.join("f.txt"), "3\n").unwrap();
+        run(Op::StashPush(None)).unwrap(); // "first" artık stash@{1}
+        assert!(run(Op::StashDrop(0, first)).is_err());
+        assert_ne!(top(), first, "yeni stash silinmemeli");
+        run(Op::StashDrop(1, first)).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Gerçek repoda: iki değişiklikten yalnız birini stage et, sonra diğerini discard et.
+    #[test]
+    fn stages_and_discards_selected_lines() {
+        let dir = std::env::temp_dir().join(format!("gc-apply-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let repo = Repository::init(&dir).unwrap();
+        let file = dir.join("f.txt");
+        std::fs::write(&file, "a\nb\nc\nd\n").unwrap();
+        let mut index = repo.index().unwrap();
+        index.add_path(Path::new("f.txt")).unwrap();
+        let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+        index.write().unwrap();
+        let sig = git2::Signature::now("t", "t@example.com").unwrap();
+        repo.commit(Some("HEAD"), &sig, &sig, "ilk", &tree, &[]).unwrap();
+        std::fs::write(&file, "A\nb\nc\nD\n").unwrap();
+
+        let env = GitEnv::default();
+        let staged_text = |repo: &Repository| {
+            let mut idx = repo.index().unwrap();
+            idx.read(true).unwrap();
+            let blob = repo.find_blob(idx.get_path(Path::new("f.txt"), 0).unwrap().id).unwrap();
+            String::from_utf8_lossy(blob.content()).into_owned()
+        };
+
+        // Satırlar: 0:-a 1:+A 2:b 3:c 4:-d 5:+D → yalnız ilk değişiklik stage.
+        let fd = file_diff(&dir, DiffSource::WorkTree, "f.txt", false).unwrap();
+        let patch = partial_patch(fd.patch.as_deref().unwrap(), false, |_, i| i <= 1).unwrap();
+        run_op(&dir, &env, &Op::ApplyPatch { patch, cached: true, reverse: false }).unwrap();
+        assert_eq!(staged_text(&repo).replace('\r', ""), "A\nb\nc\nd\n");
+
+        // Kalan değişikliği (D) çalışma dizininden geri al.
+        let fd = file_diff(&dir, DiffSource::WorkTree, "f.txt", false).unwrap();
+        let patch = partial_patch(fd.patch.as_deref().unwrap(), true, |_, _| true).unwrap();
+        run_op(&dir, &env, &Op::ApplyPatch { patch, cached: false, reverse: true }).unwrap();
+        let work = std::fs::read_to_string(&file).unwrap().replace('\r', "");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(work, "A\nb\nc\nd\n");
+    }
+}

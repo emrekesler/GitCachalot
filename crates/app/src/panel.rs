@@ -1,0 +1,444 @@
+//! Sağ panel: WIP seçiliyse stage/commit, commit seçiliyse detay ve dosya ağacı.
+//! GitKraken ölçüleri: mesaj 16 px çerçeveli kutu, dosya satırları 14.5 px, klasörler açılıp kapanır.
+
+use std::collections::BTreeMap;
+
+use eframe::egui::{self, vec2, Align, Button, Color32, CornerRadius, Frame, Layout, Margin, Rect, RichText, Stroke, TextEdit};
+use gc_git::{short, Change, CommitDetails, DiffSource, FileChange, Op, RepoSnapshot};
+
+use crate::app::{Action, Dialog, RepoTab, TabUi};
+use crate::avatar::{self, Avatars};
+use crate::rows::Row;
+use crate::i18n::t;
+use crate::tf;
+use crate::theme::{self, icons};
+
+const SIZE: f32 = 14.5;
+
+pub fn show(ui: &mut egui::Ui, tab: &mut RepoTab, snap: &RepoSnapshot, avatars: &mut Avatars, actions: &mut Vec<Action>) {
+    let open = tab.diff.as_ref().map(|d| (d.source, d.path.clone()));
+    match tab.selected {
+        Some(id) if id.is_zero() => wip(ui, &mut tab.ui, snap, open, actions),
+        Some(id) => match &tab.details {
+            Some(d) if d.id == id => commit(ui, &mut tab.ui, d, avatars, open, actions),
+            _ => {
+                ui.add_space(20.0);
+                ui.vertical_centered(|ui| ui.spinner());
+            }
+        },
+        None => {}
+    }
+}
+
+type Open = Option<(DiffSource, String)>;
+
+fn wip(ui: &mut egui::Ui, st: &mut TabUi, snap: &RepoSnapshot, open: Open, actions: &mut Vec<Action>) {
+    egui::Panel::bottom("commit_box")
+        .resizable(false)
+        .frame(Frame::NONE.fill(theme::PANEL).inner_margin(Margin::symmetric(10, 8)))
+        .show(ui, |ui| commit_box(ui, st, snap, actions));
+
+    ui.add_space(8.0);
+    ui.vertical_centered(|ui| {
+        ui.horizontal(|ui| {
+            let n = snap.unstaged.len() + snap.staged.len();
+            ui.label(RichText::new(tf!("{n} file changes on", n)).size(14.0));
+            if let Some(b) = &snap.head_branch {
+                ui.label(RichText::new(format!(" {b} ")).size(13.0).color(Color32::WHITE).background_color(theme::ACCENT.gamma_multiply(0.5)));
+            }
+        });
+    });
+    ui.add_space(6.0);
+
+    egui::ScrollArea::vertical().id_salt("wip_files").auto_shrink(false).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        toolbar_row(ui, st, &[&snap.unstaged, &snap.staged]);
+        for unstaged in [true, false] {
+            let (title, files, key) = if unstaged {
+                (t("Unstaged Files"), &snap.unstaged, "u")
+            } else {
+                (t("Staged Files"), &snap.staged, "s")
+            };
+            let skey = format!("sec:{key}");
+            let open_section = st.is_open(&skey);
+            let title = format!("{title} ({})", files.len());
+            let mut header = Row::new(&title, SIZE);
+            header.caret = Some(open_section);
+            header.height = 32.0;
+            let r = header.show(ui);
+            if r.clicked() {
+                st.toggle(&skey);
+            }
+            let (label, op) = if unstaged { (t("Stage All Changes"), Op::StageAll) } else { (t("Unstage All"), Op::UnstageAll) };
+            if !files.is_empty() {
+                let btn_rect = Rect::from_min_size(r.rect.right_top() + vec2(-150.0, 4.0), vec2(142.0, 24.0));
+                // Yerleşime girmeyen, sabit dikdörtgene çizilen düğme: egui düğmesi hover'da boyut değiştirip zıplıyordu.
+                let btn = ui.interact(btn_rect, r.id.with("all"), egui::Sense::click());
+                let (fill, border) = if unstaged { (theme::GREEN.gamma_multiply(0.35), theme::GREEN) } else { (theme::PANEL_HI, theme::BORDER) };
+                let fill = if btn.hovered() { fill.gamma_multiply(1.4) } else { fill };
+                let p = ui.painter();
+                p.rect(btn_rect, 4.0, fill, Stroke::new(1.0, border), egui::StrokeKind::Inside);
+                p.text(btn_rect.center(), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(13.0), theme::TEXT);
+                if btn.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    actions.push(Action::Op(op));
+                }
+            }
+            if open_section {
+                let source = if unstaged { DiffSource::WorkTree } else { DiffSource::Index };
+                let mut row = |ui: &mut egui::Ui, f: &FileChange, name: &str, depth: usize| {
+                    let selected = open.as_ref().is_some_and(|(s, p)| *s == source && *p == f.path);
+                    file_row(ui, f, name, depth, selected, Some(unstaged), source, actions);
+                };
+                files_view(ui, files, st, key, 1, &mut row);
+            }
+            ui.add_space(10.0);
+        }
+    });
+}
+
+/// Path/Tree seçimi ve Expand/Collapse All.
+fn toolbar_row(ui: &mut egui::Ui, st: &mut TabUi, lists: &[&[FileChange]]) {
+    ui.horizontal(|ui| {
+        ui.add_space(8.0);
+        if !st.path_view {
+            let any_closed = st.collapsed.iter().any(|k| ["u/", "s/", "c/"].iter().any(|p| k.starts_with(p)));
+            let label = if any_closed { t("Expand All") } else { t("Collapse All") };
+            if ui.add(Button::new(RichText::new(label).size(13.0)).frame(false)).clicked() {
+                if any_closed {
+                    st.collapsed.retain(|k| !(k.starts_with("u/") || k.starts_with("s/") || k.starts_with("c/")));
+                } else {
+                    for files in lists {
+                        for f in *files {
+                            for (i, _) in f.path.match_indices('/') {
+                                for prefix in ["u", "s", "c"] {
+                                    st.collapsed.insert(format!("{prefix}/{}", &f.path[..i]));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.add_space(6.0);
+            ui.selectable_value(&mut st.path_view, false, format!("{} {}", icons::TREE_STRUCTURE, t("Tree")));
+            ui.selectable_value(&mut st.path_view, true, format!("{} {}", icons::LIST, t("Path")));
+        });
+    });
+    ui.add_space(4.0);
+}
+
+fn commit_box(ui: &mut egui::Ui, st: &mut TabUi, snap: &RepoSnapshot, actions: &mut Vec<Action>) {
+    let was_amend = st.amend;
+    ui.checkbox(&mut st.amend, RichText::new(t("Amend previous commit")).size(14.0));
+    if st.amend != was_amend {
+        if st.amend {
+            // Son commit'in mesajı gelir; yazılmış taslak saklanır.
+            let (s, b) = split_message(&snap.head_message);
+            let draft = (std::mem::replace(&mut st.summary, s.to_owned()), std::mem::replace(&mut st.body, b.to_owned()));
+            st.pre_amend = Some(draft);
+        } else {
+            (st.summary, st.body) = st.pre_amend.take().unwrap_or_default();
+        }
+    }
+    ui.add_space(6.0);
+    Frame::NONE.fill(theme::INPUT).stroke(Stroke::new(1.0, theme::BORDER)).corner_radius(4).inner_margin(Margin::same(8)).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            let left = 72 - st.summary.chars().count() as i32;
+            ui.add(
+                TextEdit::singleline(&mut st.summary)
+                    .hint_text(t("Commit summary"))
+                    .font(egui::FontId::proportional(16.0))
+                    .frame(Frame::NONE)
+                    .desired_width(ui.available_width() - 34.0),
+            );
+            ui.label(RichText::new(left.to_string()).size(15.0).color(if left < 0 { theme::RED } else { theme::TEXT_DISABLED }));
+        });
+        // GitKraken gibi: açıklama birkaç satır yer kaplar, fazlası kutunun içinde kayar.
+        egui::ScrollArea::vertical().id_salt("commit_body").max_height(76.0).show(ui, |ui| {
+            ui.add(
+                TextEdit::multiline(&mut st.body)
+                    .hint_text(t("Description"))
+                    .font(egui::FontId::proportional(14.0))
+                    .frame(Frame::NONE)
+                    .desired_rows(4)
+                    .desired_width(f32::INFINITY),
+            );
+        });
+    });
+    ui.add_space(8.0);
+
+    let staged = snap.staged.len();
+    // GitKraken gibi: hiçbir şey stage'lenmemişse düğme hepsini stage'leyip commit'ler; her durumda özet gerekir.
+    let all = staged == 0 && !st.amend;
+    let label = match (st.amend, all) {
+        (true, _) => t("Amend previous commit").to_owned(),
+        (false, true) => t("Stage Changes to Commit").to_owned(),
+        (false, false) => tf!("Commit changes to {staged} files", staged),
+    };
+    let message = if st.body.trim().is_empty() {
+        st.summary.trim().to_owned()
+    } else {
+        format!("{}\n\n{}", st.summary.trim(), st.body.trim_end())
+    };
+    let enabled = !st.summary.trim().is_empty() && !(all && snap.unstaged.is_empty());
+    let op = Op::Commit { message, amend: st.amend, all };
+    let btn = Button::new(RichText::new(format!("{}  {label}", icons::GIT_COMMIT)).size(14.5))
+        .fill(theme::GREEN.gamma_multiply(if enabled { 0.55 } else { 0.18 }))
+        .min_size(vec2(ui.available_width(), 38.0));
+    if ui.add_enabled(enabled, btn).clicked() {
+        actions.push(Action::Op(op));
+    }
+}
+
+fn commit(ui: &mut egui::Ui, st: &mut TabUi, d: &CommitDetails, avatars: &mut Avatars, open: Open, actions: &mut Vec<Action>) {
+    ui.add_space(8.0);
+    ui.vertical_centered(|ui| {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("commit:").size(13.0).color(theme::TEXT_DIM));
+            ui.label(RichText::new(short(d.id)).size(13.0).monospace());
+            if ui.add(Button::new(icons::COPY).frame(false)).on_hover_text(t("Copy SHA")).clicked() {
+                actions.push(Action::Copy(d.id.to_string()));
+            }
+        });
+    });
+    ui.add_space(6.0);
+
+    let (summary, body) = split_message(&d.message);
+    Frame::NONE
+        .fill(theme::INPUT)
+        .stroke(Stroke::new(1.0, theme::BORDER))
+        .corner_radius(CornerRadius::same(4))
+        .inner_margin(Margin::same(12))
+        .show(ui, |ui| {
+            ui.set_min_height(110.0);
+            ui.set_width(ui.available_width());
+            // Uzun mesaj paneli itmesin: GitKraken gibi sabit üst sınır, fazlası kaydırılır.
+            egui::ScrollArea::vertical().id_salt("commit_msg").max_height(200.0).auto_shrink([false, true]).show(ui, |ui| {
+                ui.label(RichText::new(summary).size(16.0).color(theme::TEXT));
+                if !body.is_empty() {
+                    ui.add_space(8.0);
+                    ui.label(RichText::new(body).size(14.0).color(theme::TEXT_DIM));
+                }
+            });
+        });
+    ui.add_space(10.0);
+
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(vec2(40.0, 40.0), egui::Sense::hover());
+        let url = avatars.url(ui.ctx(), &d.email, d.id);
+        avatar::paint(ui, rect, url.as_deref(), &d.author, theme::ACCENT);
+        ui.vertical(|ui| {
+            ui.label(RichText::new(&d.author).size(15.0).color(theme::TEXT));
+            ui.label(RichText::new(format!("{}  {}", t("authored"), theme::fmt_time(d.time))).size(13.0).color(theme::TEXT_DIM))
+                .on_hover_text(&d.email);
+        });
+        ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+            let parents: Vec<String> = d.parents.iter().map(|p| short(*p)).collect();
+            ui.label(RichText::new(parents.join(", ")).size(13.0).color(theme::TEXT));
+            ui.label(RichText::new(format!("{}:", t("parent"))).size(13.0).color(theme::TEXT_DIM));
+        });
+    });
+    ui.add_space(10.0);
+
+    let count = |c: Change| d.files.iter().filter(|f| f.change == c).count();
+    ui.horizontal(|ui| {
+        for (c, icon, word, color) in [
+            (Change::Modified, icons::PENCIL_SIMPLE, t("modified"), theme::ORANGE),
+            (Change::Added, icons::PLUS, t("added"), theme::GREEN),
+            (Change::Deleted, icons::MINUS, t("deleted"), theme::RED),
+            (Change::Renamed, icons::ARROW_RIGHT, t("renamed"), theme::ACCENT),
+        ] {
+            let n = count(c);
+            if n > 0 {
+                ui.label(RichText::new(format!("{icon} ")).size(14.0).color(color));
+                ui.label(RichText::new(format!("{n} {word}   ")).size(14.0));
+            }
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.label(RichText::new(format!("+{}  −{}", d.additions, d.deletions)).size(12.5).color(theme::TEXT_DIM));
+        });
+    });
+    ui.add_space(6.0);
+
+    let source = DiffSource::Commit(d.id);
+    egui::ScrollArea::vertical().id_salt("commit_files").auto_shrink(false).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        toolbar_row(ui, st, &[&d.files]);
+        let mut row = |ui: &mut egui::Ui, f: &FileChange, name: &str, depth: usize| {
+            let selected = open.as_ref().is_some_and(|(s, p)| *s == source && *p == f.path);
+            file_row(ui, f, name, depth, selected, None, source, actions);
+        };
+        files_view(ui, &d.files, st, "c", 0, &mut row);
+    });
+}
+
+fn change_icon(c: Change) -> (&'static str, Color32) {
+    match c {
+        Change::Modified => (icons::PENCIL_SIMPLE, theme::ORANGE),
+        Change::Added => (icons::PLUS, theme::GREEN),
+        Change::Deleted => (icons::MINUS, theme::RED),
+        Change::Renamed => (icons::ARROW_RIGHT, theme::ACCENT),
+        Change::Conflicted => (icons::WARNING, theme::YELLOW),
+    }
+}
+
+/// `stage`: `Some(true)` unstaged dosya, `Some(false)` staged dosya, `None` commit dosyası.
+#[allow(clippy::too_many_arguments)]
+fn file_row(
+    ui: &mut egui::Ui,
+    f: &FileChange,
+    name: &str,
+    depth: usize,
+    selected: bool,
+    stage: Option<bool>,
+    source: DiffSource,
+    actions: &mut Vec<Action>,
+) {
+    let (icon, color) = change_icon(f.change);
+    let mut row = Row::new(name, SIZE);
+    row.depth = depth;
+    row.icon = icon;
+    row.icon_color = color;
+    if selected {
+        row.bg = Some(theme::ROW_SELECTED);
+        row.text_color = Color32::WHITE;
+    }
+    let r = row.show(ui).on_hover_text(&f.path);
+    if r.clicked() {
+        // Çakışan dosya çözüm ekranında, diğerleri diff'te açılır.
+        actions.push(if f.change == Change::Conflicted {
+            Action::OpenConflict(f.path.clone())
+        } else {
+            Action::OpenDiff { source, path: f.path.clone() }
+        });
+    }
+    let path = vec![f.path.clone()];
+    r.context_menu(|ui| {
+        let mut item = |ui: &mut egui::Ui, text: &str, a: Action| {
+            if ui.button(text).clicked() {
+                actions.push(a);
+                ui.close();
+            }
+        };
+        if f.change == Change::Conflicted {
+            item(ui, t("Take ours"), Action::Op(Op::TakeSide { path: f.path.clone(), ours: true }));
+            item(ui, t("Take theirs"), Action::Op(Op::TakeSide { path: f.path.clone(), ours: false }));
+            item(ui, t("Mark as resolved (stage)"), Action::Op(Op::Stage(path.clone())));
+        }
+        if stage.is_some() {
+            item(ui, t("Open file"), Action::OpenFile(f.path.clone()));
+        }
+        if stage == Some(true) && f.change != Change::Conflicted {
+            // Unstaged listede "Added" = git'in takip etmediği yeni dosya: discard onu siler.
+            let untracked = f.change == Change::Added;
+            let what = if untracked { tf!("{path} (untracked file, it will be deleted)", path = f.path) } else { tf!("The changes in {path}", path = f.path) };
+            let op = Op::Discard { path: f.path.clone(), untracked };
+            item(ui, t("Discard changes…"), Action::Dialog(Dialog::ConfirmDiscard { what, op }));
+        }
+        item(ui, t("Copy path"), Action::Copy(f.path.clone()));
+    });
+    // Stage düğmesi yalnızca satırın üzerine gelince (GitKraken gibi).
+    if let Some(unstaged) = stage
+        && ui.rect_contains_pointer(r.rect)
+    {
+        let (label, op) = if unstaged { (t("Stage File"), Op::Stage(path)) } else { (t("Unstage File"), Op::Unstage(path)) };
+        // Yerleşime girmeyen, satırın içine çizilen düğme: üzerine gelince içerik alanı değişmez (zıplama olmaz).
+        let btn_rect = Rect::from_min_size(r.rect.right_top() + vec2(-104.0, 3.0), vec2(96.0, r.rect.height() - 6.0));
+        let btn = ui.interact(btn_rect, r.id.with("stage"), egui::Sense::click());
+        let p = ui.painter();
+        p.rect_filled(btn_rect, 4.0, if btn.hovered() { theme::BORDER } else { theme::PANEL_HI });
+        p.text(btn_rect.center(), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(12.5), theme::TEXT);
+        if btn.clicked() {
+            actions.push(Action::Op(op));
+        }
+    }
+}
+
+#[derive(Default)]
+struct Dir<'a> {
+    dirs: BTreeMap<&'a str, Dir<'a>>,
+    files: Vec<(&'a str, &'a FileChange)>,
+    /// Altındaki tüm dosyalar: (modified, added, deleted).
+    counts: [usize; 3],
+}
+
+/// Dosyaları düz liste ya da açılıp kapanan ağaç olarak çizer.
+fn files_view(
+    ui: &mut egui::Ui,
+    files: &[FileChange],
+    st: &mut TabUi,
+    key: &str,
+    depth: usize,
+    row: &mut dyn FnMut(&mut egui::Ui, &FileChange, &str, usize),
+) {
+    if st.path_view {
+        for f in files {
+            row(ui, f, &f.path, depth);
+        }
+        return;
+    }
+    let mut root = Dir::default();
+    for f in files {
+        let (dir, name) = f.path.rsplit_once('/').unwrap_or(("", &f.path));
+        let slot = match f.change {
+            Change::Added => 1,
+            Change::Deleted => 2,
+            _ => 0,
+        };
+        let mut d = &mut root;
+        for part in dir.split('/').filter(|p| !p.is_empty()) {
+            d = d.dirs.entry(part).or_default();
+            d.counts[slot] += 1;
+        }
+        d.files.push((name, f));
+    }
+    render_dir(ui, &root, key, depth, st, row);
+}
+
+fn render_dir(
+    ui: &mut egui::Ui,
+    d: &Dir,
+    path: &str,
+    depth: usize,
+    st: &mut TabUi,
+    row: &mut dyn FnMut(&mut egui::Ui, &FileChange, &str, usize),
+) {
+    for (name, sub) in &d.dirs {
+        let key = format!("{path}/{name}");
+        let open = st.is_open(&key);
+        let mut r = Row::new(name, SIZE);
+        r.depth = depth;
+        r.caret = Some(open);
+        r.text_color = theme::TEXT_DIM;
+        if !open {
+            for (n, icon, color) in [
+                (sub.counts[0], icons::PENCIL_SIMPLE, theme::ORANGE),
+                (sub.counts[1], icons::PLUS, theme::GREEN),
+                (sub.counts[2], icons::MINUS, theme::RED),
+            ] {
+                if n > 0 {
+                    r.after.push((format!("{icon} {n}"), color));
+                }
+            }
+        }
+        if r.show(ui).clicked() {
+            st.toggle(&key);
+        }
+        if open {
+            render_dir(ui, sub, &key, depth + 1, st, row);
+        }
+    }
+    for (name, f) in &d.files {
+        row(ui, f, name, depth);
+    }
+}
+
+/// İlk satır özet, boş satırdan sonrası gövde.
+fn split_message(msg: &str) -> (&str, &str) {
+    let msg = msg.trim();
+    match msg.split_once('\n') {
+        Some((s, b)) => (s.trim(), b.trim()),
+        None => (msg, ""),
+    }
+}

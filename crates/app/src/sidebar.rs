@@ -1,0 +1,435 @@
+//! Sol panel: LOCAL / REMOTE / STASHES ayrı bölümler (GitKraken'deki gibi), klasörlenmiş branch ağacı.
+
+use std::collections::BTreeMap;
+
+use eframe::egui::{self, vec2, RichText, ScrollArea, Stroke, TextEdit};
+use gc_git::{Branch, Op, RepoSnapshot};
+
+use crate::app::{branch_dnd, Action, Dialog, DragBranch, TabUi};
+use crate::rows::Row;
+use crate::theme::{self, icons};
+use crate::github::{self, PullRequest};
+use crate::i18n::t;
+use crate::tf;
+
+/// Ağaç fonksiyonlarına giden repo verisi.
+struct Cx<'a> {
+    snap: &'a RepoSnapshot,
+    prs: &'a [PullRequest],
+}
+
+impl Cx<'_> {
+    /// Branch için açık PR (local: aynı ad; remote: önekten sonrası aynı).
+    fn pr_for(&self, b: &Branch) -> Option<&PullRequest> {
+        let name = match &b.remote {
+            Some(_) => b.name.split_once('/').map_or(b.name.as_str(), |(_, n)| n),
+            None => b.name.as_str(),
+        };
+        self.prs.iter().find(|p| p.head == name)
+    }
+}
+
+const SIZE: f32 = 13.0;
+
+pub fn show(ui: &mut egui::Ui, snap: &RepoSnapshot, prs: &[PullRequest], prs_error: Option<&str>, st: &mut TabUi, actions: &mut Vec<Action>) {
+    let cx = Cx { snap, prs };
+    ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+    let f = st.filter.to_lowercase();
+    let filtering = !f.is_empty();
+    let visible = |b: &&Branch| !filtering || b.name.to_lowercase().contains(&f);
+    let matched = snap.branches.iter().filter(visible).count();
+
+    // Üst şerit; filtre varken GitKraken gibi mavi: "Filtering eşleşen/toplam" + Clear filter.
+    let fill = if filtering { theme::ACCENT.gamma_multiply(0.45) } else { theme::PANEL };
+    egui::Frame::NONE.fill(fill).inner_margin(egui::Margin { left: 8, right: 8, top: 8, bottom: 8 }).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            if filtering {
+                ui.label(RichText::new(tf!("Filtering {matched}/{total}", matched, total = snap.branches.len())).size(13.0).color(egui::Color32::WHITE));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.add(egui::Button::new(RichText::new(t("Clear filter")).size(13.0)).frame(false)).clicked() {
+                        st.filter.clear();
+                    }
+                });
+            } else {
+                ui.label(RichText::new(tf!("Viewing {n}", n = snap.commits.len())).size(12.0).color(theme::TEXT_DIM));
+            }
+        });
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            let hint = format!("{}  {}", icons::MAGNIFYING_GLASS, tf!("Filter ({shortcut})", shortcut = theme::FIND_SHORTCUT));
+            let w = ui.available_width();
+            let edit = ui.add(TextEdit::singleline(&mut st.filter).hint_text(hint).desired_width(w));
+            // Kutunun içinde sağda × (yalnızca yazı varken).
+            if !st.filter.is_empty() {
+                let x_rect = egui::Rect::from_center_size(edit.rect.right_center() - vec2(12.0, 0.0), vec2(18.0, 18.0));
+                let x = ui.interact(x_rect, edit.id.with("clear"), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                let color = if x.hovered() { egui::Color32::WHITE } else { theme::TEXT_DIM };
+                ui.painter().text(x_rect.center(), egui::Align2::CENTER_CENTER, icons::X, egui::FontId::proportional(12.0), color);
+                if x.clicked() {
+                    st.filter.clear();
+                }
+            }
+            if ui.input(|i| i.key_pressed(egui::Key::Escape)) && edit.has_focus() {
+                st.filter.clear();
+            }
+        });
+    });
+
+    let locals: Vec<&Branch> = snap.branches.iter().filter(|b| b.remote.is_none()).filter(visible).collect();
+    let mut remotes: BTreeMap<&str, Vec<&Branch>> = BTreeMap::new();
+    for b in snap.branches.iter().filter(visible) {
+        if let Some(r) = &b.remote {
+            remotes.entry(r).or_default().push(b);
+        }
+    }
+    let remote_count: usize = remotes.values().map(Vec::len).sum();
+
+    // GitKraken gibi: sıra sabit; açık bölümler alanı paylaşır, boş kalan alan son açık bölümden
+    // sonra gelir (böylece ondan sonraki kapalı başlıklar alta yığılır).
+    let sections = [
+        (Sec::Local, "sec:local", icons::LAPTOP, t("LOCAL"), locals.len()),
+        (Sec::Remote, "sec:remote", icons::CLOUD, t("REMOTE"), remote_count),
+        (Sec::Stash, "sec:stash", icons::TRAY, t("STASHES"), snap.stashes.len()),
+        (Sec::Pr, "sec:pr", icons::GIT_PULL_REQUEST, t("PULL REQUESTS"), prs.len()),
+    ];
+    let open: Vec<usize> = (0..sections.len()).filter(|&i| st.is_open(sections[i].1)).collect();
+    let body = (ui.available_height() - HEADER_H * sections.len() as f32).max(0.0);
+    // Elle ayarlanan yükseklik önceliklidir; yoksa içerik kadar (önceki kare), ama en az SECTION_MIN.
+    let handles = open.len().saturating_sub(1) as f32 * HANDLE_H;
+    let wants: Vec<f32> = open
+        .iter()
+        .map(|&i| st.section_user_h[i].unwrap_or_else(|| st.section_h[i].unwrap_or(f32::INFINITY).max(SECTION_MIN)))
+        .collect();
+    let heights = share_height(&wants, (body - handles).max(0.0));
+    let last_open = open.last().copied();
+    for (i, &(sec, key, icon, title, count)) in sections.iter().enumerate() {
+        section_header(ui, st, key, icon, title, count, filtering);
+        if let Some(n) = open.iter().position(|&o| o == i) {
+            let h = heights[n];
+            let area = ScrollArea::vertical().id_salt(key).min_scrolled_height(h).max_height(h).auto_shrink([false, false]);
+            let out = area.show(ui, |ui| match sec {
+                Sec::Local => branch_tree(ui, st, "local", &locals, |b| &b.name, 0, filtering, &cx, actions),
+                Sec::Remote => remote_tree(ui, st, &remotes, filtering, &cx, actions),
+                Sec::Stash => stash_list(ui, snap, actions),
+                Sec::Pr => pr_list(ui, &cx, prs_error, actions),
+            });
+            st.section_h[i] = Some(out.content_size.y);
+            // Sonraki açık bölümle arasında sürüklenebilir ayraç.
+            if n + 1 < open.len() {
+                let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), HANDLE_H), egui::Sense::drag());
+                let resp = resp.on_hover_cursor(egui::CursorIcon::ResizeVertical);
+                let color = if resp.hovered() || resp.dragged() { theme::ACCENT } else { theme::BORDER };
+                ui.painter().rect_filled(rect.shrink2(vec2(0.0, 2.0)), 0.0, color);
+                if resp.dragged() {
+                    st.section_user_h[i] = Some((h + resp.drag_delta().y).max(SECTION_MIN));
+                }
+            }
+        }
+        if Some(i) == last_open {
+            let after = (sections.len() - 1 - i) as f32 * HEADER_H;
+            ui.add_space((ui.available_height() - after).max(0.0));
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Sec {
+    Local,
+    Remote,
+    Stash,
+    Pr,
+}
+
+const HEADER_H: f32 = 30.0;
+const HANDLE_H: f32 = 6.0;
+const SECTION_MIN: f32 = 140.0;
+
+/// Su doldurma: az içerikli bölüm ihtiyacı kadarını alır, kalan alan diğerlerine eşit bölünür.
+fn share_height(wants: &[f32], avail: f32) -> Vec<f32> {
+    let mut order: Vec<usize> = (0..wants.len()).collect();
+    order.sort_by(|&a, &b| wants[a].total_cmp(&wants[b]));
+    let (mut out, mut left) = (vec![0.0; wants.len()], avail);
+    for (k, &i) in order.iter().enumerate() {
+        let h = wants[i].min(left / (wants.len() - k) as f32);
+        out[i] = h;
+        left -= h;
+    }
+    out
+}
+
+fn remote_tree(
+    ui: &mut egui::Ui,
+    st: &mut TabUi,
+    remotes: &BTreeMap<&str, Vec<&Branch>>,
+    filtering: bool,
+    cx: &Cx,
+    actions: &mut Vec<Action>,
+) {
+    let snap = cx.snap;
+    for (remote, list) in remotes {
+        let key = format!("rem:{remote}");
+        let open = filtering || st.is_open(&key);
+        let is_github = snap.remotes.iter().any(|(n, u)| n == remote && github::parse_github(u).is_some());
+        let mut row = Row::new(remote, SIZE);
+        row.caret = Some(open);
+        row.icon = if is_github { icons::GITHUB_LOGO } else { icons::CLOUD };
+        if row.show(ui).clicked() {
+            st.toggle(&key);
+        }
+        if open {
+            let leaf: fn(&Branch) -> &str = |b| b.name.split_once('/').map_or(&b.name, |(_, n)| n);
+            branch_tree(ui, st, &key, list, leaf, 1, filtering, cx, actions);
+        }
+    }
+}
+
+fn stash_list(ui: &mut egui::Ui, snap: &RepoSnapshot, actions: &mut Vec<Action>) {
+    for s in &snap.stashes {
+        let mut row = Row::new(&s.message, SIZE);
+        row.icon = icons::TRAY;
+        row.right.push((format!("#{}", s.index), theme::TEXT_DISABLED));
+        row.show(ui).context_menu(|ui| {
+            for (label, op) in [(t("Apply"), Op::StashApply(s.index, s.id)), (t("Pop"), Op::StashPop(s.index, s.id))] {
+                if ui.button(label).clicked() {
+                    actions.push(Action::Op(op));
+                    ui.close();
+                }
+            }
+            if ui.button(t("Delete…")).clicked() {
+                actions.push(Action::Dialog(Dialog::ConfirmDropStash(s.index, s.id)));
+                ui.close();
+            }
+        });
+    }
+}
+
+fn section_header(ui: &mut egui::Ui, st: &mut TabUi, key: &str, icon: &str, title: &str, count: usize, filtering: bool) {
+    let top = ui.cursor().top();
+    ui.painter().hline(ui.max_rect().x_range(), top, Stroke::new(1.0, theme::BORDER));
+    let count = if filtering { format!("{} {count}", icons::FUNNEL) } else { count.to_string() };
+    let mut row = Row::new(title, 12.5);
+    row.height = HEADER_H;
+    row.caret = Some(st.is_open(key));
+    row.icon = icon;
+    row.text_color = theme::TEXT_DIM;
+    row.right.push((count, theme::ACCENT));
+    if row.show(ui).clicked() {
+        st.toggle(key);
+    }
+}
+
+enum Entry<'a> {
+    Branch(&'a str, &'a Branch),
+    Dir(&'a str, Vec<(&'a str, &'a Branch)>),
+}
+
+/// `feature/x` gibi isimleri ilk `/`'a göre klasörler; klasörler ve branch'ler alfabetik karışık.
+#[allow(clippy::too_many_arguments)]
+fn branch_tree(
+    ui: &mut egui::Ui,
+    st: &mut TabUi,
+    key: &str,
+    list: &[&Branch],
+    leaf: fn(&Branch) -> &str,
+    depth: usize,
+    filtering: bool,
+    cx: &Cx,
+    actions: &mut Vec<Action>,
+) {
+    let mut dirs: BTreeMap<&str, Vec<(&str, &Branch)>> = BTreeMap::new();
+    let mut entries = Vec::new();
+    for b in list {
+        let name = leaf(b);
+        match name.split_once('/') {
+            Some((dir, rest)) => dirs.entry(dir).or_default().push((rest, b)),
+            None => entries.push(Entry::Branch(name, b)),
+        }
+    }
+    entries.extend(dirs.into_iter().map(|(d, items)| Entry::Dir(d, items)));
+    entries.sort_by_key(|e| match e {
+        Entry::Branch(n, _) | Entry::Dir(n, _) => n.to_lowercase(),
+    });
+    for e in entries {
+        match e {
+            Entry::Branch(name, b) => branch_row(ui, name, b, depth, cx, actions),
+            Entry::Dir(dir, items) => {
+                let dkey = format!("{key}/{dir}");
+                let open = filtering || st.is_open(&dkey);
+                let mut row = Row::new(dir, SIZE);
+                row.depth = depth;
+                row.caret = Some(open);
+                row.icon = icons::FOLDER;
+                let r = row.show(ui);
+                if r.clicked() {
+                    st.toggle(&dkey);
+                }
+                // Local klasör: içindeki branch'ler (checkout edilmiş olan hariç) tek onayla silinir.
+                let local: Vec<&Branch> = items.iter().map(|(_, b)| *b).filter(|b| b.remote.is_none() && !b.is_head).collect();
+                if !local.is_empty() {
+                    r.context_menu(|ui| {
+                        if ui.button(format!("{} {}", icons::TRASH, tf!("Delete the {n} branches in this folder…", n = local.len()))).clicked() {
+                            actions.push(delete_dialog(cx.snap, &local));
+                            ui.close();
+                        }
+                    });
+                }
+                if open {
+                    for (name, b) in items {
+                        branch_row(ui, name, b, depth + 1, cx, actions);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn branch_row(ui: &mut egui::Ui, name: &str, b: &Branch, depth: usize, cx: &Cx, actions: &mut Vec<Action>) {
+    let snap = cx.snap;
+    let mut row = Row::new(name, SIZE);
+    row.depth = depth;
+    row.icon = icons::GIT_BRANCH;
+    if b.is_head && b.remote.is_none() {
+        row.bg = Some(theme::CHECKED_OUT);
+        row.checked = true;
+        row.text_color = eframe::egui::Color32::WHITE;
+        row.icon_color = theme::TEXT;
+    }
+    let pr = cx.pr_for(b);
+    if let Some(pr) = pr {
+        row.right.push((format!("{} #{}", icons::GIT_PULL_REQUEST, pr.number), theme::ACCENT));
+    }
+    if b.ahead > 0 {
+        row.right.push((format!("{}{}", icons::ARROW_UP, b.ahead), theme::GREEN));
+    }
+    if b.behind > 0 {
+        row.right.push((format!("{}{}", icons::ARROW_DOWN, b.behind), theme::ORANGE));
+    }
+    row.sense = egui::Sense::click_and_drag();
+    let r = row.show(ui);
+    if r.clicked() {
+        actions.push(Action::Reveal(b.target));
+    }
+    branch_dnd(ui, &r, &DragBranch { name: b.name.clone(), remote: b.remote.is_some() }, true, actions);
+    if r.double_clicked() && !b.is_head {
+        actions.push(Action::Op(match &b.remote {
+            Some(_) => Op::CheckoutRemote(b.name.clone()),
+            None => Op::Checkout(b.name.clone()),
+        }));
+    }
+    r.context_menu(|ui| branch_menu(ui, snap, b, actions));
+}
+
+/// Açık PR'lar: tıklayınca branch'i graph'ta gösterir, çift tıklayınca GitHub'da açar.
+fn pr_list(ui: &mut egui::Ui, cx: &Cx, error: Option<&str>, actions: &mut Vec<Action>) {
+    if let Some(e) = error {
+        ui.add_space(4.0);
+        ui.add(egui::Label::new(RichText::new(tf!("Couldn't load pull requests: {e}", e = t(e))).size(12.0).color(theme::TEXT_DIM)).wrap());
+        return;
+    }
+    if cx.prs.is_empty() {
+        ui.add_space(4.0);
+        ui.label(RichText::new(format!("  {}", t("No open pull requests"))).size(12.0).color(theme::TEXT_DIM));
+        return;
+    }
+    for pr in cx.prs {
+        // Önce local, yoksa remote branch.
+        let branch = cx
+            .snap
+            .branches
+            .iter()
+            .filter(|b| cx.pr_for(b).is_some_and(|p| p.number == pr.number))
+            .min_by_key(|b| b.remote.is_some());
+        let text = format!("#{} {}", pr.number, pr.title);
+        let mut row = Row::new(&text, SIZE);
+        row.icon = icons::GIT_PULL_REQUEST;
+        row.icon_color = if pr.draft { theme::TEXT_DIM } else { theme::GREEN };
+        let r = row.show(ui);
+        let draft = if pr.draft { format!(" ({})", t("draft")) } else { String::new() };
+        let r = r.on_hover_text(format!("{} → {}{draft}\n@{}\n{}", pr.head, pr.base, pr.author, t("Double-click: open on GitHub")));
+        if r.clicked()
+            && let Some(b) = branch
+        {
+            actions.push(Action::Reveal(b.target));
+        }
+        if r.double_clicked() {
+            actions.push(Action::OpenUrl(pr.url.clone()));
+        }
+        r.context_menu(|ui| {
+            if ui.button(t("Open on GitHub")).clicked() {
+                actions.push(Action::OpenUrl(pr.url.clone()));
+                ui.close();
+            }
+            if let Some(b) = branch
+                && !b.is_head
+                && ui.button(tf!("Checkout {branch}", branch = pr.head)).clicked()
+            {
+                actions.push(Action::Op(match &b.remote {
+                    Some(_) => Op::CheckoutRemote(b.name.clone()),
+                    None => Op::Checkout(b.name.clone()),
+                }));
+                ui.close();
+            }
+        });
+    }
+}
+
+/// Branch sağ tık menüsü (sol panel ve graph'taki ref etiketleri ortak kullanır).
+pub fn branch_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, b: &Branch, actions: &mut Vec<Action>) {
+    let cur = snap.head_branch.as_deref().unwrap_or("HEAD");
+    let name = &b.name;
+    let mut item = |ui: &mut egui::Ui, text: String, a: Action| {
+        if ui.button(text).clicked() {
+            actions.push(a);
+            ui.close();
+        }
+    };
+    let is_local = b.remote.is_none();
+    if !b.is_head {
+        let checkout = if is_local { Op::Checkout(name.clone()) } else { Op::CheckoutRemote(name.clone()) };
+        item(ui, t("Checkout").into(), Action::Op(checkout));
+        item(ui, tf!("Merge '{name}' into '{cur}'", name, cur), Action::Op(Op::Merge(name.clone())));
+        item(ui, tf!("Rebase '{cur}' onto '{name}'", cur, name), Action::Op(Op::Rebase(name.clone())));
+        item(ui, tf!("Interactive rebase '{cur}' onto '{name}'…", cur, name), Action::StartInteractive(name.clone()));
+    } else {
+        item(ui, t("Push").into(), Action::PushCurrent);
+        item(ui, t("Pull").into(), Action::Op(Op::Pull { rebase: false }));
+    }
+    let has_github = snap.remotes.iter().any(|(_, url)| github::parse_github(url).is_some());
+    if is_local && has_github {
+        ui.separator();
+        let pr = Dialog::CreatePr {
+            head: name.clone(),
+            base: snap.default_branch.clone().unwrap_or_else(|| "main".into()),
+            title: name.clone(),
+            body: String::new(),
+            sending: false,
+        };
+        item(ui, t("Create pull request…").into(), Action::Dialog(pr));
+    }
+    ui.separator();
+    item(ui, t("Copy name").into(), Action::Copy(name.clone()));
+    if is_local && !b.is_head && ui.button(t("Delete…")).clicked() {
+        actions.push(delete_dialog(snap, &[b]));
+        ui.close();
+    }
+}
+
+/// Silme onayı; kaybolacak (hiçbir remote'ta olmayan) commit sayısı tıklanınca bir kez hesaplanır.
+fn delete_dialog(snap: &RepoSnapshot, branches: &[&Branch]) -> Action {
+    let ids: Vec<_> = branches.iter().map(|b| b.target).collect();
+    let unpushed = gc_git::unpushed_count(&snap.workdir, &ids).unwrap_or(0);
+    Action::Dialog(Dialog::ConfirmDeleteBranches { names: branches.iter().map(|b| b.name.clone()).collect(), unpushed })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::share_height;
+
+    #[test]
+    fn small_sections_take_what_they_need() {
+        assert_eq!(share_height(&[50.0, f32::INFINITY], 300.0), vec![50.0, 250.0]);
+        assert_eq!(share_height(&[f32::INFINITY, f32::INFINITY], 300.0), vec![150.0, 150.0]);
+        assert_eq!(share_height(&[500.0, 100.0], 300.0), vec![200.0, 100.0]);
+    }
+}

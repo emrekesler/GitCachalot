@@ -1,0 +1,2096 @@
+//! Uygulama durumu: profiller, repo sekmeleri, arka plan işleri ve diyaloglar.
+//!
+//! Git işleri UI thread'ini bloklamaz: her iş bir thread'de çalışır, sonucu kanal ile
+//! döner ve her karede işlenir. Sekme başına aynı anda tek yazma işi.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Arc;
+
+use eframe::egui::{self, vec2, Align, Color32, Frame, Layout, Margin, RichText, Sense, TextEdit};
+use gc_git::{short, CommitDetails, DiffSource, FileDiff, GitEnv, Oid, Op, OpError, RepoOp, RepoSnapshot, TodoAction, TodoItem};
+
+use crate::conflict_view::{self, ConflictView};
+use crate::diff_view::{self, DiffView};
+use crate::dialog::{self, Foot, Kind};
+use crate::github::{self, PrRequest};
+use crate::gk_import::{self, GkProfile};
+use crate::profile::{self, Config, Profile, UiState, Workspace};
+use crate::avatar::Avatars;
+use crate::settings::{self, Section, SettingsAction, SettingsPage};
+use crate::start_page::{self, StartAction, StartCtx, WsView};
+use crate::workspace::{self, RepoInfo};
+use crate::i18n::{self, t as tr, Lang};
+use crate::tf;
+use crate::theme::icons;
+use crate::{graph_view, panel, sidebar, theme};
+
+const INITIAL_COMMITS: usize = 2000;
+const PAGE_COMMITS: usize = 200;
+
+/// UI'dan gelen istekler; kare sonunda uygulanır.
+pub enum Action {
+    Select(Oid),
+    /// Seç ve graph'ı o satıra kaydır (sol panelden).
+    Reveal(Oid),
+    Op(Op),
+    PushCurrent,
+    Undo,
+    Redo,
+    OpenDiff { source: DiffSource, path: String },
+    OpenConflict(String),
+    CloseConflict,
+    /// Çözülmüş içeriği yaz ve stage'le.
+    SaveResolved { path: String, content: String },
+    ReloadDiff,
+    CloseDiff,
+    /// Açık diff'in dosyası için geçmiş / blame yükle.
+    LoadHistory,
+    OpenUrl(String),
+    LoadBlame,
+    LoadMore,
+    StartInteractive(String),
+    Dialog(Dialog),
+    Copy(String),
+    OpenFile(String),
+}
+
+/// Sürüklenen (veya üstüne bırakılan) branch.
+#[derive(Debug, Clone)]
+pub struct DragBranch {
+    pub name: String,
+    pub remote: bool,
+}
+
+/// Branch sürükle-bırak: `can_start` ise sürükleme başlatır; başka branch bırakılınca seçenek penceresi.
+pub fn branch_dnd(ui: &egui::Ui, resp: &egui::Response, me: &DragBranch, can_start: bool, actions: &mut Vec<Action>) {
+    if can_start && resp.drag_started() {
+        resp.dnd_set_drag_payload(me.clone());
+    }
+    let other = |s: &DragBranch| s.name != me.name;
+    if resp.dnd_hover_payload::<DragBranch>().is_some_and(|s| other(&s)) {
+        ui.painter().rect_stroke(resp.rect, 3.0, egui::Stroke::new(2.0, theme::ACCENT), egui::StrokeKind::Inside);
+    }
+    if let Some(src) = resp.dnd_release_payload::<DragBranch>()
+        && other(&src)
+    {
+        actions.push(Action::Dialog(Dialog::DropBranch { source: (*src).clone(), target: me.clone() }));
+    }
+}
+
+pub enum Dialog {
+    /// Bir branch başka bir branch'in üstüne bırakıldı.
+    DropBranch { source: DragBranch, target: DragBranch },
+    CreateBranch { at: String, at_label: String, name: String, checkout: bool },
+    ForcePush { set_upstream: Option<(String, String)> },
+    ConfirmDropStash(usize, Oid),
+    /// Geri alınamayan discard; `what` kullanıcıya gösterilir.
+    ConfirmDiscard { what: String, op: Op },
+    /// `unpushed`: hiçbir remote'ta olmayan commit sayısı; silme her durumda tek adımda yapılır.
+    ConfirmDeleteBranches { names: Vec<String>, unpushed: usize },
+    InteractiveRebase { onto: String, items: Vec<TodoItem> },
+    CreatePr { head: String, base: String, title: String, body: String, sending: bool },
+    /// Yeni (`edit: None`) ya da var olan workspace; `all_profiles` değilse yalnız aktif profilde görünür.
+    Workspace { edit: Option<usize>, name: String, folder: String, all_profiles: bool },
+    Clone { url: String, parent: String, sending: bool },
+    ImportGitKraken(Vec<(GkProfile, ImportTarget)>),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum ImportTarget {
+    Skip,
+    Existing(usize),
+    New,
+}
+
+#[derive(Default)]
+pub struct TabUi {
+    pub filter: String,
+    pub summary: String,
+    pub body: String,
+    pub amend: bool,
+    /// Amend açılmadan önce yazılmış (özet, açıklama); amend kapanınca geri gelir.
+    pub pre_amend: Option<(String, String)>,
+    /// Dosya listesi düz yol görünümünde mi (varsayılan GitKraken gibi ağaç).
+    pub path_view: bool,
+    /// Kapalı bölüm ve klasörlerin anahtarları; varsayılan her şey açık.
+    pub collapsed: HashSet<String>,
+    /// Sol paneldeki bölümlerin bir önceki karedeki içerik yüksekliği (alan paylaştırma için).
+    pub section_h: [Option<f32>; 4],
+    /// Ayraç sürüklenerek kullanıcının verdiği bölüm yükseklikleri.
+    pub section_user_h: [Option<f32>; 4],
+}
+
+impl TabUi {
+    pub fn is_open(&self, key: &str) -> bool {
+        !self.collapsed.contains(key)
+    }
+
+    pub fn toggle(&mut self, key: &str) {
+        if !self.collapsed.remove(key) {
+            self.collapsed.insert(key.to_owned());
+        }
+    }
+}
+
+pub struct RepoTab {
+    pub id: u64,
+    pub path: PathBuf,
+    pub snap: Option<Arc<RepoSnapshot>>,
+    pub error: Option<String>,
+    pub loading: bool,
+    pub reload_pending: bool,
+    pub limit: usize,
+    pub busy: Option<String>,
+    /// Çalışma dizinini değiştiren iş sürerken repo görünümünü kapatan yükleniyor ekranının metni.
+    pub overlay: Option<(&'static str, std::time::Instant)>,
+    pub selected: Option<Oid>,
+    pub details: Option<Arc<CommitDetails>>,
+    pub diff: Option<DiffView>,
+    pub conflict: Option<ConflictView>,
+    pub scroll_to: Option<usize>,
+    /// Repo değişince yenileme bildirir; sekme kapanınca düşer ve izleme durur.
+    watcher: Option<gc_git::RepoWatcher>,
+    /// Arka plandayken repo değişti; sekme açılınca yenilenir.
+    stale: bool,
+    pub ui: TabUi,
+    /// Ref değiştiren işlemin başlamadan önceki durumu; başarılı bitince undo'ya girer.
+    before: Option<gc_git::RefState>,
+    pub undo: Vec<UndoEntry>,
+    pub redo: Vec<UndoEntry>,
+    /// origin GitHub ise açık PR'lar; alınamadıysa sebebi.
+    pub prs: Arc<Vec<github::PullRequest>>,
+    pub prs_error: Option<String>,
+}
+
+/// Geri alınabilir bir işlem: öncesi/sonrası ref durumu.
+pub struct UndoEntry {
+    label: String,
+    before: gc_git::RefState,
+    after: gc_git::RefState,
+    soft: bool,
+}
+
+impl RepoTab {
+    fn workdir(&self) -> PathBuf {
+        self.snap.as_ref().map_or_else(|| self.path.clone(), |s| s.workdir.clone())
+    }
+
+    fn name(&self) -> String {
+        match &self.snap {
+            Some(s) => s.name.clone(),
+            None => self.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+        }
+    }
+}
+
+enum Msg {
+    Loaded { tab: u64, result: Result<Arc<RepoSnapshot>, String> },
+    Details { tab: u64, id: Oid, result: Result<CommitDetails, String> },
+    Diff { tab: u64, key: (DiffSource, String, bool), result: Result<(FileDiff, crate::highlight::Highlight), String> },
+    OpDone { tab: u64, op: Op, result: Result<String, OpError> },
+    RebaseList { tab: u64, onto: String, result: Result<Vec<(Oid, String, String)>, String> },
+    Pr(Result<String, String>),
+    Prs { tab: u64, result: Result<Vec<github::PullRequest>, String> },
+    History { tab: u64, file: String, result: Result<Vec<gc_git::HistoryEntry>, String> },
+    Blame { tab: u64, file: String, result: Result<(Vec<gc_git::BlameLine>, Vec<crate::highlight::Spans>), String> },
+    /// Clone veya init bitti; başarılıysa repo sekmede açılır.
+    RepoReady { path: PathBuf, result: Result<(), String> },
+    /// Dosya izleyicisi: repoda değişiklik oldu.
+    Changed { tab: u64 },
+    /// Workspace klasörü tarandı.
+    Scanned { folder: PathBuf, repos: Vec<RepoInfo> },
+    /// GitHub token'ı doğrulandı (ya da reddedildi).
+    GithubAccount { profile_id: String, token: String, result: Result<github::Account, String> },
+}
+
+pub struct GcApp {
+    config: Config,
+    tabs: Vec<RepoTab>,
+    active: usize,
+    next_id: u64,
+    tx: Sender<Msg>,
+    rx: Receiver<Msg>,
+    dialog: Option<(u64, Dialog)>,
+    status: Option<(String, bool)>,
+    /// Gösterilen bildirimin metni ve ilk görüldüğü an (başarı bildirimleri kendiliğinden kapanır).
+    status_seen: Option<(String, f64)>,
+    tokens: HashMap<String, Option<String>>,
+    exe: PathBuf,
+    was_focused: bool,
+    /// "New Tab" (giriş sayfası) sekmesi açık mı / önde mi.
+    start_open: bool,
+    start_active: bool,
+    start_search: String,
+    start_focus: bool,
+    avatars: Avatars,
+    /// Açıksa sekme içeriğinin yerine ayarlar ekranı çizilir.
+    settings: Option<SettingsPage>,
+    /// Workspace klasörlerinin son tarama sonucu ve taranmakta olanlar.
+    ws_repos: HashMap<PathBuf, Vec<RepoInfo>>,
+    ws_scanning: HashSet<PathBuf>,
+}
+
+impl GcApp {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        theme::apply(&cc.egui_ctx);
+        egui_extras::install_image_loaders(&cc.egui_ctx);
+        let (tx, rx) = channel();
+        // Ayar dosyası okunurken çıkan uyarılar ve ilk kurulumdaki profil adları sistem dilinde olsun;
+        // sonra kullanıcının seçtiği dile geçilir.
+        i18n::set(Lang::system());
+        let (config, warning) = Config::load();
+        i18n::set(config.language.unwrap_or_else(Lang::system));
+        let mut app = Self {
+            config,
+            tabs: Vec::new(),
+            active: 0,
+            next_id: 0,
+            tx,
+            rx,
+            dialog: None,
+            status: None,
+            status_seen: None,
+            tokens: HashMap::new(),
+            exe: std::env::current_exe().unwrap_or_default(),
+            was_focused: true,
+            start_open: false,
+            start_active: false,
+            start_search: String::new(),
+            start_focus: true,
+            avatars: Avatars::new(),
+            settings: None,
+            ws_repos: HashMap::new(),
+            ws_scanning: HashSet::new(),
+        };
+        app.open_profile_tabs();
+        if let Some(w) = warning {
+            app.status = Some((w, true));
+        }
+        app
+    }
+
+    // ---- sekmeler ve profiller -------------------------------------------------
+
+    fn open_profile_tabs(&mut self) {
+        self.tabs.clear();
+        let p = self.config.profile().clone();
+        for path in p.open_repos {
+            self.add_tab(path);
+        }
+        self.active = p.active_tab.min(self.tabs.len().saturating_sub(1));
+    }
+
+    fn add_tab(&mut self, path: PathBuf) -> usize {
+        self.next_id += 1;
+        self.tabs.push(RepoTab {
+            id: self.next_id,
+            path,
+            snap: None,
+            error: None,
+            loading: false,
+            reload_pending: false,
+            limit: INITIAL_COMMITS,
+            busy: None,
+            overlay: None,
+            selected: None,
+            details: None,
+            diff: None,
+            conflict: None,
+            scroll_to: None,
+            watcher: None,
+            stale: false,
+            before: None,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            prs: Arc::default(),
+            prs_error: None,
+            ui: TabUi::default(),
+        });
+        let i = self.tabs.len() - 1;
+        self.restore_tab_ui(i);
+        i
+    }
+
+    /// Kayıtlı bölüm/klasör durumunu ve Tree/Path seçimini sekmeye uygular.
+    fn restore_tab_ui(&mut self, i: usize) {
+        let ui = &self.config.ui;
+        let key = self.tabs[i].path.to_string_lossy().into_owned();
+        let folders = ui.collapsed_folders.get(&key).into_iter().flatten();
+        let t = &mut self.tabs[i].ui;
+        t.collapsed = ui.collapsed_sections.iter().chain(folders).cloned().collect();
+        t.path_view = ui.path_view;
+    }
+
+    /// Aktif sekmedeki açma/kapama ve görünüm seçimlerini kalıcı tercihlere yazar; bölümler ve
+    /// Tree/Path tüm repolarda ortak olduğundan diğer sekmelere de uygulanır. Değişiklik varsa kaydeder.
+    fn sync_ui_state(&mut self) {
+        let mut next = self.config.ui.clone();
+        if let Some(t) = self.tabs.get_mut(self.active) {
+            let mut sections: Vec<String> = t.ui.collapsed.iter().filter(|k| UiState::is_section(k)).cloned().collect();
+            let mut folders: Vec<String> = t.ui.collapsed.iter().filter(|k| UiState::is_folder(k)).cloned().collect();
+            sections.sort();
+            folders.sort();
+            next.collapsed_sections = sections;
+            let key = t.path.to_string_lossy().into_owned();
+            if folders.is_empty() {
+                next.collapsed_folders.remove(&key);
+            } else {
+                next.collapsed_folders.insert(key, folders);
+            }
+            next.path_view = t.ui.path_view;
+            // Yalnız kullanıcı seçince: başka sekmede açık kalmış eski bir diff tercihi ezmesin.
+            if let Some(dv) = &mut t.diff
+                && std::mem::take(&mut dv.view_changed)
+            {
+                (next.diff_full_file, next.diff_split) = (dv.full_file, dv.split_view);
+            }
+        }
+        if next == self.config.ui {
+            return;
+        }
+        let sections_changed = next.collapsed_sections != self.config.ui.collapsed_sections;
+        self.config.ui = next;
+        for (n, t) in self.tabs.iter_mut().enumerate() {
+            if n != self.active {
+                t.ui.path_view = self.config.ui.path_view;
+                if sections_changed {
+                    t.ui.collapsed.retain(|k| !UiState::is_section(k));
+                    t.ui.collapsed.extend(self.config.ui.collapsed_sections.iter().cloned());
+                }
+            }
+        }
+        self.save_config();
+    }
+
+    fn save_tabs(&mut self) {
+        let repos = self.tabs.iter().map(RepoTab::workdir).collect();
+        let p = self.config.profile_mut();
+        p.open_repos = repos;
+        p.active_tab = self.active;
+        if let Err(e) = self.config.save() {
+            self.status = Some((tf!("Couldn't save the settings: {e}", e), true));
+        }
+    }
+
+    fn open_repo_dialog(&mut self, ctx: &egui::Context) {
+        if let Some(dir) = rfd::FileDialog::new().set_title(tr("Choose a repo folder")).pick_folder() {
+            self.open_repo(ctx, dir);
+        }
+    }
+
+    /// Repo zaten açıksa sekmesine geçer, değilse yeni sekme açar; "Recent"e ekler.
+    fn open_repo(&mut self, ctx: &egui::Context, dir: PathBuf) {
+        match self.tabs.iter().position(|t| t.workdir() == dir) {
+            Some(i) => self.active = i,
+            None => {
+                self.active = self.add_tab(dir.clone());
+                self.reload(ctx, self.active);
+            }
+        }
+        self.config.profile_mut().remember(dir);
+        (self.start_open, self.start_active) = (false, false);
+        self.save_tabs();
+    }
+
+    fn start_gitkraken_import(&mut self) {
+        let Some(dir) = gk_import::data_dir() else {
+            self.status = Some((tr("GitKraken data not found").into(), true));
+            return;
+        };
+        match gk_import::load(&dir) {
+            Ok(list) => {
+                let items = list
+                    .into_iter()
+                    .map(|gk| {
+                        let target = gk_import::guess_target(&gk.name, &self.config.profiles).map_or(ImportTarget::Skip, ImportTarget::Existing);
+                        (gk, target)
+                    })
+                    .collect();
+                self.dialog = Some((0, Dialog::ImportGitKraken(items)));
+            }
+            Err(e) => self.status = Some((e, true)),
+        }
+    }
+
+    fn finish_gitkraken_import(&mut self, items: Vec<(GkProfile, ImportTarget)>) {
+        let mut names = Vec::new();
+        for (gk, target) in items {
+            let i = match target {
+                ImportTarget::Skip => continue,
+                ImportTarget::Existing(i) => i,
+                ImportTarget::New => {
+                    let id = self.config.new_profile_id();
+                    self.config.profiles.push(Profile { id, name: gk.name.clone(), ..Default::default() });
+                    self.config.profiles.len() - 1
+                }
+            };
+            gk_import::apply(&gk, &mut self.config.profiles[i]);
+            names.push(self.config.profiles[i].name.clone());
+        }
+        if names.is_empty() {
+            return;
+        }
+        (self.start_open, self.start_active) = (false, false);
+        self.open_profile_tabs();
+        match self.config.save() {
+            Ok(()) => self.status = Some((tf!("Imported from GitKraken: {names}", names = names.join(", ")), false)),
+            Err(e) => self.status = Some((tf!("Couldn't save the settings: {e}", e), true)),
+        }
+    }
+
+    fn start_action(&mut self, ctx: &egui::Context, action: StartAction) {
+        match action {
+            StartAction::Open(dir) => self.open_repo(ctx, dir),
+            StartAction::Browse => self.open_repo_dialog(ctx),
+            StartAction::Clone => {
+                // Varsayılan hedef: en son açılan reponun bulunduğu klasör.
+                let parent = self.config.profile().recent_repos.first().and_then(|p| p.parent().map(Path::to_path_buf));
+                let parent = parent.or_else(dirs::home_dir).unwrap_or_default();
+                let parent = parent.to_string_lossy().into_owned();
+                self.dialog = Some((0, Dialog::Clone { url: String::new(), parent, sending: false }));
+            }
+            StartAction::Create => {
+                let Some(dir) = rfd::FileDialog::new().set_title(tr("New repo folder")).pick_folder() else { return };
+                let env = self.git_env();
+                self.spawn(ctx, move || {
+                    let result = gc_git::init_repo(&dir, &env).map(|_| ()).map_err(|e| e.message);
+                    Msg::RepoReady { path: dir, result }
+                });
+            }
+            StartAction::ImportGitKraken => self.start_gitkraken_import(),
+            StartAction::Forget(dir) => {
+                self.config.profile_mut().recent_repos.retain(|p| *p != dir);
+                self.save_tabs();
+            }
+            StartAction::NewWorkspace => {
+                let Some(dir) = rfd::FileDialog::new().set_title(tr("Choose a workspace folder")).pick_folder() else { return };
+                let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let folder = dir.to_string_lossy().into_owned();
+                self.dialog = Some((0, Dialog::Workspace { edit: None, name, folder, all_profiles: false }));
+            }
+            StartAction::EditWorkspace(i) => {
+                let Some(w) = self.config.workspaces.get(i) else { return };
+                let (name, folder, all_profiles) = (w.name.clone(), w.folder.to_string_lossy().into_owned(), w.profile.is_none());
+                self.dialog = Some((0, Dialog::Workspace { edit: Some(i), name, folder, all_profiles }));
+            }
+            StartAction::RemoveWorkspace(i) => {
+                if i < self.config.workspaces.len() {
+                    let w = self.config.workspaces.remove(i);
+                    self.status = Some((tf!("Removed the '{name}' workspace (the folder wasn't touched)", name = w.name), false));
+                    self.save_config();
+                }
+            }
+            StartAction::ToggleWorkspace(i) => {
+                if let Some(w) = self.config.workspaces.get_mut(i) {
+                    w.collapsed = !w.collapsed;
+                    self.save_config();
+                }
+            }
+            StartAction::RescanWorkspace(i) => {
+                if let Some(folder) = self.config.workspaces.get(i).map(|w| w.folder.clone()) {
+                    self.scan_folder(ctx, folder);
+                }
+            }
+            StartAction::RevealFolder(dir) => open_external(&dir.to_string_lossy()),
+        }
+    }
+
+    fn save_config(&mut self) {
+        if let Err(e) = self.config.save() {
+            self.status = Some((tf!("Couldn't save the settings: {e}", e), true));
+        }
+    }
+
+    fn visible_workspaces(&self) -> impl Iterator<Item = (usize, &Workspace)> {
+        let id = self.config.profile().id.clone();
+        self.config.workspaces.iter().enumerate().filter(move |(_, w)| w.visible_in(&id))
+    }
+
+    fn scan_folder(&mut self, ctx: &egui::Context, folder: PathBuf) {
+        if self.ws_scanning.insert(folder.clone()) {
+            self.spawn(ctx, move || Msg::Scanned { repos: workspace::scan(&folder), folder });
+        }
+    }
+
+    /// Görünen workspace'leri tarar: `all` ise hepsini (branch'ler güncellensin), değilse yalnız hiç taranmamışları.
+    fn scan_workspaces(&mut self, ctx: &egui::Context, all: bool) {
+        let folders: Vec<PathBuf> = self
+            .visible_workspaces()
+            .map(|(_, w)| w.folder.clone())
+            .filter(|f| all || !self.ws_repos.contains_key(f))
+            .collect();
+        for f in folders {
+            self.scan_folder(ctx, f);
+        }
+    }
+
+    // ---- ayarlar ---------------------------------------------------------------------
+
+    fn open_settings(&mut self, section: Section) {
+        self.settings = Some(SettingsPage::new(self.config.active, section));
+    }
+
+    fn settings_action(&mut self, ctx: &egui::Context, action: SettingsAction) {
+        match action {
+            SettingsAction::Exit => self.settings = None,
+            SettingsAction::Changed => self.save_config(),
+            SettingsAction::OpenUrl(url) => open_external(&url),
+            SettingsAction::Connect { profile_id, token } => {
+                let Some(token) = token.or_else(|| self.token_for(&profile_id)) else {
+                    self.status = Some((tr("This profile has no saved token").into(), true));
+                    if let Some(page) = &mut self.settings {
+                        page.connecting = false;
+                    }
+                    return;
+                };
+                self.spawn(ctx, move || Msg::GithubAccount { result: github::account(&token), profile_id, token });
+            }
+            SettingsAction::Disconnect(id) => {
+                if let Err(e) = profile::token_set(&id, "") {
+                    self.status = Some((tf!("Couldn't delete the token: {e}", e), true));
+                }
+                self.tokens.remove(&id);
+                if let Some(p) = self.config.profiles.iter_mut().find(|p| p.id == id) {
+                    (p.github_user, p.github_name, p.github_avatar) = Default::default();
+                    p.github_emails.clear();
+                }
+                self.save_config();
+            }
+            SettingsAction::AddProfile => {
+                let id = self.config.new_profile_id();
+                self.config.profiles.push(Profile { id, name: tr("New profile").into(), ..Default::default() });
+                if let Some(page) = &mut self.settings {
+                    (page.profile, page.section) = (self.config.profiles.len() - 1, Section::Profile);
+                }
+                self.save_config();
+            }
+            SettingsAction::DeleteProfile(i) => {
+                if i == self.config.active || self.config.profiles.len() < 2 {
+                    return;
+                }
+                let p = self.config.profiles.remove(i);
+                let _ = profile::token_set(&p.id, "");
+                self.tokens.remove(&p.id);
+                self.config.workspaces.retain(|w| w.profile.as_deref() != Some(p.id.as_str()));
+                if self.config.active > i {
+                    self.config.active -= 1;
+                }
+                if let Some(page) = &mut self.settings {
+                    page.profile = self.config.active;
+                }
+                self.status = Some((tf!("Deleted the '{name}' profile", name = p.name), false));
+                self.save_config();
+            }
+            SettingsAction::Activate(i) => self.switch_profile(i),
+        }
+    }
+
+    fn github_connected(&mut self, ctx: &egui::Context, profile_id: String, token: String, result: Result<github::Account, String>) {
+        if let Some(page) = &mut self.settings {
+            page.connecting = false;
+        }
+        let acc = match result {
+            Ok(a) => a,
+            Err(e) => {
+                self.status = Some((format!("{}\n{}", tr("Couldn't connect to GitHub"), tr(&e)), true));
+                return;
+            }
+        };
+        if let Err(e) = profile::token_set(&profile_id, &token) {
+            self.status = Some((tf!("Couldn't save the token: {e}", e), true));
+            return;
+        }
+        self.tokens.insert(profile_id.clone(), Some(token));
+        let Some(p) = self.config.profiles.iter_mut().find(|p| p.id == profile_id) else { return };
+        // Kimlik boşsa hesaptan doldur; dolu kimliğe dokunma (kullanıcı bilerek farklı e-posta seçmiş olabilir).
+        if p.git_name.trim().is_empty() {
+            p.git_name = acc.name.clone();
+        }
+        if p.git_email.trim().is_empty()
+            && let Some(e) = acc.emails.first()
+        {
+            p.git_email = e.clone();
+        }
+        (p.github_user, p.github_name, p.github_avatar, p.github_emails) = (acc.login.clone(), acc.name, acc.avatar_url, acc.emails);
+        let profile_name = p.name.clone();
+        if let Some(page) = &mut self.settings {
+            page.token.clear();
+        }
+        self.status = Some((tf!("GitHub connected: @{login} → {profile}", login = acc.login, profile = profile_name), false));
+        self.save_config();
+        // Aktif profilse PR listeleri yeni token'la yenilensin.
+        if self.config.profile().id == profile_id {
+            for i in 0..self.tabs.len() {
+                self.load_prs(ctx, i);
+            }
+        }
+    }
+
+    fn close_tab(&mut self, i: usize) {
+        self.tabs.remove(i);
+        if self.active >= i && self.active > 0 {
+            self.active -= 1;
+        }
+        self.save_tabs();
+    }
+
+    fn switch_profile(&mut self, i: usize) {
+        self.save_tabs();
+        self.config.active = i;
+        self.dialog = None;
+        self.open_profile_tabs();
+        self.save_tabs();
+    }
+
+    fn token(&mut self) -> Option<String> {
+        let id = self.config.profile().id.clone();
+        self.token_for(&id)
+    }
+
+    /// Profilin token'ı; anahtar deposu bir kez okunup önbelleğe alınır.
+    fn token_for(&mut self, id: &str) -> Option<String> {
+        self.tokens.entry(id.to_owned()).or_insert_with(|| profile::token_get(id)).clone()
+    }
+
+    fn git_env(&mut self) -> GitEnv {
+        let token = self.token();
+        let p = self.config.profile();
+        let set = |s: &str| (!s.trim().is_empty()).then(|| s.trim().to_owned());
+        GitEnv {
+            identity: set(&p.git_name).zip(set(&p.git_email)),
+            https: token.map(|t| (set(&p.github_user).unwrap_or_else(|| "x-access-token".into()), t)),
+            ssh_key: set(&p.ssh_key).map(PathBuf::from),
+            helper_exe: self.exe.clone(),
+        }
+    }
+
+    // ---- arka plan işleri ---------------------------------------------------------
+
+    fn spawn(&self, ctx: &egui::Context, job: impl FnOnce() -> Msg + Send + 'static) {
+        let (tx, ctx) = (self.tx.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(job());
+            ctx.request_repaint();
+        });
+    }
+
+    fn tab_index(&self, id: u64) -> Option<usize> {
+        self.tabs.iter().position(|t| t.id == id)
+    }
+
+    fn reload(&mut self, ctx: &egui::Context, i: usize) {
+        let t = &mut self.tabs[i];
+        if t.loading {
+            t.reload_pending = true;
+            return;
+        }
+        t.loading = true;
+        t.stale = false;
+        let (tab, path, limit) = (t.id, t.workdir(), t.limit);
+        self.spawn(ctx, move || Msg::Loaded { tab, result: gc_git::load(&path, limit).map(Arc::new).map_err(|e| e.message().to_owned()) });
+    }
+
+    fn load_details(&self, ctx: &egui::Context, i: usize, id: Oid) {
+        let (tab, path) = (self.tabs[i].id, self.tabs[i].workdir());
+        self.spawn(ctx, move || Msg::Details {
+            tab,
+            id,
+            result: gc_git::commit_details(&path, id).map_err(|e| e.message().to_owned()),
+        });
+    }
+
+    fn load_diff(&self, ctx: &egui::Context, i: usize) {
+        let t = &self.tabs[i];
+        let Some(dv) = &t.diff else { return };
+        let key = (dv.source, dv.path.clone(), dv.full_file);
+        let (tab, path) = (t.id, t.workdir());
+        self.spawn(ctx, move || {
+            let result = gc_git::file_diff(&path, key.0, &key.1, key.2)
+                .map(|fd| {
+                    let hl = crate::highlight::highlight(&fd, &key.1);
+                    (fd, hl)
+                })
+                .map_err(|e| e.message().to_owned());
+            Msg::Diff { tab, key, result }
+        });
+    }
+
+    fn start_op(&mut self, ctx: &egui::Context, i: usize, op: Op) {
+        if let Some(b) = &self.tabs[i].busy {
+            self.status = Some((tf!("Wait for the running operation to finish: {op}", op = b), true));
+            return;
+        }
+        let env = self.git_env();
+        let t = &mut self.tabs[i];
+        t.busy = Some(op_label(&op));
+        t.overlay = overlay_text(&op).map(|s| (s, std::time::Instant::now()));
+        let (tab, path) = (t.id, t.workdir());
+        t.before = if op.undoable() { gc_git::ref_state(&path) } else { None };
+        self.spawn(ctx, move || {
+            let result = gc_git::run_op(&path, &env, &op);
+            Msg::OpDone { tab, op, result }
+        });
+    }
+
+    fn handle_messages(&mut self, ctx: &egui::Context) {
+        while let Ok(msg) = self.rx.try_recv() {
+            match msg {
+                Msg::Loaded { tab, result } => {
+                    let Some(i) = self.tab_index(tab) else { continue };
+                    let mut details_for = None;
+                    let tx = self.tx.clone();
+                    let t = &mut self.tabs[i];
+                    t.loading = false;
+                    let first_load = t.snap.is_none();
+                    match result {
+                        Ok(s) => {
+                            if t.selected.is_some_and(|id| !s.index_of.contains_key(&id)) {
+                                (t.selected, t.details) = (None, None);
+                            }
+                            if t.selected.is_none() {
+                                // GitKraken gibi: WIP varsa o, yoksa HEAD seçili gelir; sağ panel boş kalmaz.
+                                t.selected = if s.has_wip() { Some(Oid::ZERO_SHA1) } else { s.head_id };
+                                details_for = t.selected.filter(|id| !id.is_zero());
+                            }
+                            if t.watcher.is_none() {
+                                let ctx = ctx.clone();
+                                let notify = move || {
+                                    let _ = tx.send(Msg::Changed { tab });
+                                    ctx.request_repaint();
+                                };
+                                // shortcut: izlenemeyen dosya sistemlerinde (bazı ağ sürücüleri) yalnızca odak/F5 ile yenilenir.
+                                t.watcher = gc_git::watch(&s.workdir, &s.git_dir, notify).ok();
+                            }
+                            t.snap = Some(s);
+                            t.error = None;
+                        }
+                        Err(e) => t.error = Some(e),
+                    }
+                    let working_diff = matches!(t.diff.as_ref().map(|d| d.source), Some(DiffSource::WorkTree | DiffSource::Index));
+                    let pending = std::mem::take(&mut t.reload_pending);
+                    if working_diff {
+                        self.load_diff(ctx, i);
+                    }
+                    if let Some(id) = details_for {
+                        self.load_details(ctx, i, id);
+                    }
+                    if first_load && self.tabs[i].snap.is_some() {
+                        self.load_prs(ctx, i);
+                    }
+                    if pending {
+                        self.reload(ctx, i);
+                    }
+                }
+                Msg::Details { tab, id, result } => {
+                    let Some(i) = self.tab_index(tab) else { continue };
+                    match result {
+                        Ok(d) if self.tabs[i].selected == Some(id) => self.tabs[i].details = Some(Arc::new(d)),
+                        Ok(_) => {}
+                        Err(e) => self.status = Some((e, true)),
+                    }
+                }
+                Msg::Diff { tab, key, result } => {
+                    let Some(i) = self.tab_index(tab) else { continue };
+                    if let Some(dv) = self.tabs[i].diff.as_mut()
+                        && (dv.source, &dv.path, dv.full_file) == (key.0, &key.1, key.2)
+                    {
+                        dv.set_data(result);
+                    }
+                }
+                Msg::OpDone { tab, op, result } => {
+                    let Some(i) = self.tab_index(tab) else { continue };
+                    self.tabs[i].busy = None;
+                    self.tabs[i].overlay = None;
+                    let before = self.tabs[i].before.take();
+                    match result {
+                        Ok(_) => {
+                            let t = &mut self.tabs[i];
+                            if let Op::Restore { undo, .. } = &op {
+                                let (from, to) = if *undo { (&mut t.undo, &mut t.redo) } else { (&mut t.redo, &mut t.undo) };
+                                to.extend(from.pop());
+                            } else if let Some(before) = before
+                                && let Some(after) = gc_git::ref_state(&t.workdir())
+                                && before != after
+                            {
+                                t.undo.push(UndoEntry { label: op_label(&op), before, after, soft: matches!(op, Op::Commit { .. }) });
+                                t.redo.clear();
+                            }
+                            self.status = Some((tf!("{op} done", op = op_label(&op)), false));
+                            if matches!(op, Op::Commit { .. }) {
+                                self.tabs[i].ui = TabUi { path_view: self.tabs[i].ui.path_view, collapsed: std::mem::take(&mut self.tabs[i].ui.collapsed), ..TabUi::default() };
+                            }
+                        }
+                        Err(e) => {
+                            if let (true, Op::Push { force: false, set_upstream }) = (e.rejected, &op) {
+                                self.dialog = Some((tab, Dialog::ForcePush { set_upstream: set_upstream.clone() }));
+                            }
+                            self.status = Some((format!("{}\n{}", tf!("{op} failed", op = op_label(&op)), tr(&e.message)), true));
+                        }
+                    }
+                    if matches!(op, Op::Fetch | Op::Pull { .. } | Op::Push { .. }) {
+                        self.load_prs(ctx, i);
+                    }
+                    self.reload(ctx, i);
+                }
+                Msg::RebaseList { tab, onto, result } => match result {
+                    Ok(list) if list.is_empty() => self.status = Some((tr("No commits to rebase").into(), true)),
+                    Ok(list) => {
+                        let items = list
+                            .into_iter()
+                            .map(|(id, summary, message)| TodoItem { action: TodoAction::Pick, id, summary, message })
+                            .collect();
+                        self.dialog = Some((tab, Dialog::InteractiveRebase { onto, items }));
+                    }
+                    Err(e) => self.status = Some((e, true)),
+                },
+                Msg::Changed { tab } => {
+                    let Some(i) = self.tab_index(tab) else { continue };
+                    if i == self.active && !self.start_active {
+                        self.reload(ctx, i);
+                    } else {
+                        self.tabs[i].stale = true;
+                    }
+                }
+                Msg::RepoReady { path, result } => match result {
+                    Ok(()) => {
+                        if matches!(self.dialog, Some((_, Dialog::Clone { .. }))) {
+                            self.dialog = None;
+                        }
+                        self.open_repo(ctx, path);
+                    }
+                    Err(e) => {
+                        if let Some((_, Dialog::Clone { sending, .. })) = &mut self.dialog {
+                            *sending = false;
+                        }
+                        self.status = Some((e, true));
+                    }
+                },
+                Msg::History { tab, file, result } => {
+                    let Some(i) = self.tab_index(tab) else { continue };
+                    if let Some(dv) = self.tabs[i].diff.as_mut().filter(|d| d.origin().1 == file) {
+                        match result {
+                            Ok(h) => dv.history = Some(h),
+                            Err(e) => self.status = Some((format!("{}\n{e}", tr("Couldn't load the file history")), true)),
+                        }
+                    }
+                }
+                Msg::Blame { tab, file, result } => {
+                    let Some(i) = self.tab_index(tab) else { continue };
+                    if let Some(dv) = self.tabs[i].diff.as_mut().filter(|d| d.origin().1 == file) {
+                        match result {
+                            Ok(b) => dv.set_blame(b),
+                            Err(e) => self.status = Some((format!("{}\n{e}", tr("Couldn't load blame")), true)),
+                        }
+                    }
+                }
+                Msg::Prs { tab, result } => {
+                    let Some(i) = self.tab_index(tab) else { continue };
+                    let t = &mut self.tabs[i];
+                    match result {
+                        Ok(prs) => (t.prs, t.prs_error) = (Arc::new(prs), None),
+                        Err(e) => t.prs_error = Some(e),
+                    }
+                }
+                Msg::Scanned { folder, repos } => {
+                    self.ws_scanning.remove(&folder);
+                    self.ws_repos.insert(folder, repos);
+                }
+                Msg::GithubAccount { profile_id, token, result } => self.github_connected(ctx, profile_id, token, result),
+                Msg::Pr(result) => match result {
+                    Ok(url) => {
+                        open_external(&url);
+                        self.dialog = None;
+                        self.status = Some((tf!("Pull request opened: {url}", url), false));
+                        if !self.tabs.is_empty() {
+                            self.load_prs(ctx, self.active);
+                        }
+                    }
+                    Err(e) => {
+                        if let Some((_, Dialog::CreatePr { sending, .. })) = &mut self.dialog {
+                            *sending = false;
+                        }
+                        self.status = Some((e, true));
+                    }
+                },
+            }
+        }
+    }
+
+    fn apply(&mut self, ctx: &egui::Context, action: Action) {
+        let i = self.active;
+        let Some(t) = self.tabs.get_mut(i) else { return };
+        match action {
+            Action::Select(id) | Action::Reveal(id) => {
+                if let Action::Reveal(_) = action {
+                    match t.snap.as_ref().and_then(|s| s.index_of.get(&id)) {
+                        Some(&row) => t.scroll_to = Some(row),
+                        None => {
+                            self.status = Some((tr("This commit isn't loaded yet (scroll down to load more)").into(), true));
+                            return;
+                        }
+                    }
+                }
+                (t.selected, t.details, t.diff, t.conflict) = (Some(id), None, None, None);
+                if !id.is_zero() {
+                    self.load_details(ctx, i, id);
+                }
+            }
+            Action::Op(op) => self.start_op(ctx, i, op),
+            Action::Undo | Action::Redo => {
+                let undo = matches!(action, Action::Undo);
+                let entry = if undo { t.undo.last() } else { t.redo.last() };
+                let Some(e) = entry else { return };
+                // Repo dışarıdan (terminal vb.) değiştiyse eski duruma zorla dönmek iş kaybettirebilir.
+                let expected = if undo { &e.after } else { &e.before };
+                if gc_git::ref_state(&t.workdir()).as_ref() != Some(expected) {
+                    t.undo.clear();
+                    t.redo.clear();
+                    self.status = Some((tr("Can't undo: the repo changed after this operation").into(), true));
+                    return;
+                }
+                let (label, to) = if undo { (tf!("Undo: {op}", op = e.label), e.before.clone()) } else { (tf!("Redo: {op}", op = e.label), e.after.clone()) };
+                let op = Op::Restore { label, to, soft: e.soft, undo };
+                self.start_op(ctx, i, op);
+            }
+            Action::PushCurrent => match t.snap.as_deref().and_then(push_op) {
+                Some(op) => self.start_op(ctx, i, op),
+                None => self.status = Some((tr("Push needs a checked-out branch and a remote").into(), true)),
+            },
+            Action::OpenDiff { source, path } => {
+                let (full, split) = (self.config.ui.diff_full_file, self.config.ui.diff_split);
+                t.diff = Some(DiffView::new(source, path, full, split));
+                self.load_diff(ctx, i);
+            }
+            Action::ReloadDiff => {
+                if let Some(dv) = t.diff.as_mut() {
+                    dv.loading = true;
+                }
+                self.load_diff(ctx, i);
+            }
+            Action::CloseDiff => t.diff = None,
+            Action::OpenUrl(url) => open_external(&url),
+            Action::LoadHistory | Action::LoadBlame => {
+                let Some((source, file)) = t.diff.as_ref().map(DiffView::origin) else { return };
+                let (tab, path, blame) = (t.id, t.workdir(), matches!(action, Action::LoadBlame));
+                self.spawn(ctx, move || {
+                    if blame {
+                        let at = match source {
+                            DiffSource::Commit(id) => Some(id),
+                            _ => None,
+                        };
+                        let result = gc_git::blame(&path, &file, at)
+                            .map(|lines| {
+                                let hl = crate::highlight::highlight_lines(&file, lines.iter().map(|l| l.text.as_str()));
+                                (lines, hl)
+                            })
+                            .map_err(|e| e.message().to_owned());
+                        Msg::Blame { tab, file, result }
+                    } else {
+                        let result = gc_git::file_history(&path, &file, 500);
+                        Msg::History { tab, file, result }
+                    }
+                });
+            }
+            Action::OpenConflict(path) => match std::fs::read_to_string(t.workdir().join(&path)) {
+                Ok(content) => (t.diff, t.conflict) = (None, Some(ConflictView::new(path, &content))),
+                Err(e) => self.status = Some((tf!("Couldn't read {path}: {e}", path, e), true)),
+            },
+            Action::CloseConflict => t.conflict = None,
+            Action::SaveResolved { path, content } => match std::fs::write(t.workdir().join(&path), content) {
+                Ok(()) => {
+                    t.conflict = None;
+                    self.start_op(ctx, i, Op::Stage(vec![path]));
+                }
+                Err(e) => self.status = Some((tf!("Couldn't write {path}: {e}", path, e), true)),
+            },
+            Action::LoadMore => {
+                if !t.loading {
+                    t.limit += PAGE_COMMITS;
+                    self.reload(ctx, i);
+                }
+            }
+            Action::StartInteractive(onto) => {
+                let (tab, path) = (t.id, t.workdir());
+                self.spawn(ctx, move || Msg::RebaseList {
+                    tab,
+                    result: gc_git::rebase_commits(&path, &onto).map_err(|e| e.message().to_owned()),
+                    onto,
+                });
+            }
+            Action::Dialog(d) => self.dialog = Some((t.id, d)),
+            Action::Copy(text) => ctx.copy_text(text),
+            Action::OpenFile(rel) => open_external(&t.workdir().join(rel).to_string_lossy()),
+        }
+    }
+
+    // ---- çizim ---------------------------------------------------------------------
+
+    fn tab_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let (mut open, mut close, mut activate, mut switch, mut settings) = (false, None, None, None, false);
+        let (mut new_tab, mut show_start, mut close_start, mut import_gk, mut manage) = (false, false, false, false, false);
+        let in_settings = self.settings.is_some();
+        egui::Panel::top("tabs")
+            .frame(Frame::NONE.fill(theme::TOOLBAR).inner_margin(Margin { left: 6, right: 8, top: 4, bottom: 0 }))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    if icon_button(ui, icons::FOLDER_OPEN, tr("Open repo")) {
+                        open = true;
+                    }
+                    ui.add_space(6.0);
+                    // Sekmeler sığmazsa GitKraken gibi eşit daralır.
+                    let count = self.tabs.len() + usize::from(self.start_open || self.tabs.is_empty());
+                    let max_w = ((ui.available_width() - 230.0) / count.max(1) as f32).clamp(70.0, 280.0);
+                    for (i, t) in self.tabs.iter().enumerate() {
+                        let current = i == self.active && !self.start_active && !in_settings;
+                        let (r, x) = tab_widget(ui, &t.name(), icons::GIT_BRANCH, current, max_w, true);
+                        if r.clicked() {
+                            activate = Some(i);
+                        }
+                        if x || r.middle_clicked() {
+                            close = Some(i);
+                        }
+                    }
+                    if self.start_open || self.tabs.is_empty() {
+                        let current = (self.start_active || self.tabs.is_empty()) && !in_settings;
+                        let (r, x) = tab_widget(ui, tr("New Tab"), "", current, max_w, !self.tabs.is_empty());
+                        if r.clicked() {
+                            show_start = true;
+                        }
+                        if x && !self.tabs.is_empty() {
+                            close_start = true;
+                        }
+                    }
+                    ui.add_space(4.0);
+                    if icon_button(ui, icons::PLUS, tr("New tab")) {
+                        new_tab = true;
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if icon_button(ui, icons::GEAR, tr("Settings")) {
+                            settings = true;
+                        }
+                        ui.add_space(6.0);
+                        let label = RichText::new(format!("{}  {}", icons::USER, self.config.profile().name)).size(14.0);
+                        ui.menu_button(label, |ui| {
+                            for (i, p) in self.config.profiles.iter().enumerate() {
+                                if ui.selectable_label(i == self.config.active, &p.name).clicked() {
+                                    switch = Some(i);
+                                    ui.close();
+                                }
+                            }
+                            ui.separator();
+                            if ui.button(tr("Manage profiles…")).clicked() {
+                                manage = true;
+                                ui.close();
+                            }
+                            if ui.button(tr("Import from GitKraken…")).clicked() {
+                                import_gk = true;
+                                ui.close();
+                            }
+                        });
+                    });
+                });
+            });
+        if activate.is_some() || show_start || new_tab {
+            self.settings = None;
+        }
+        if let Some(i) = activate {
+            self.active = i;
+            self.start_active = false;
+            if self.tabs[i].stale {
+                self.reload(ctx, i);
+            }
+            self.save_tabs();
+        }
+        if show_start {
+            self.start_active = true;
+        }
+        if close_start {
+            (self.start_open, self.start_active) = (false, false);
+        }
+        if new_tab {
+            (self.start_open, self.start_active, self.start_focus) = (true, true, true);
+            self.scan_workspaces(ctx, true);
+        }
+        if manage {
+            self.open_settings(Section::Profiles);
+        }
+        if import_gk {
+            self.start_gitkraken_import();
+        }
+        if let Some(i) = close {
+            self.close_tab(i);
+        }
+        if let Some(i) = switch {
+            self.switch_profile(i);
+        }
+        if open {
+            self.open_repo_dialog(ctx);
+        }
+        if settings {
+            if in_settings {
+                self.settings = None;
+            } else {
+                self.open_settings(Section::Profile);
+            }
+        }
+    }
+
+    fn toolbar(&self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        let t = &self.tabs[self.active];
+        let snap = t.snap.as_deref();
+        egui::Panel::top("toolbar").frame(Frame::NONE.fill(theme::TOOLBAR_HI).inner_margin(Margin::symmetric(14, 6))).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                caption(ui, tr("repository"), &t.name());
+                ui.add_space(10.0);
+                ui.label(RichText::new(icons::CARET_RIGHT).size(14.0).color(theme::TEXT_DIM));
+                ui.add_space(6.0);
+                caption(ui, tr("branch"), snap.and_then(|s| s.head_branch.as_deref()).unwrap_or(tr("(detached)")));
+                // Düğmeleri GitKraken gibi ortaya yakın konumla.
+                let buttons_w = 8.0 * 58.0 + 24.0;
+                ui.add_space(((ui.available_width() - buttons_w) / 2.0 - 80.0).max(24.0));
+
+                let ok = t.busy.is_none() && snap.is_some();
+                if tool_button(ui, icons::ARROW_COUNTER_CLOCKWISE, tr("Undo"), ok && !t.undo.is_empty()) {
+                    actions.push(Action::Undo);
+                }
+                if tool_button(ui, icons::ARROW_CLOCKWISE, tr("Redo"), ok && !t.redo.is_empty()) {
+                    actions.push(Action::Redo);
+                }
+                if tool_button(ui, icons::ARROW_LINE_DOWN, tr("Pull"), ok) {
+                    actions.push(Action::Op(Op::Pull { rebase: false }));
+                }
+                ui.add_enabled_ui(ok, |ui| {
+                    ui.menu_button(RichText::new(icons::CARET_DOWN).size(12.0), |ui| {
+                        for (label, op) in [
+                            (tr("Fetch (all remotes)"), Op::Fetch),
+                            (tr("Pull (fast-forward)"), Op::Pull { rebase: false }),
+                            (tr("Pull (rebase)"), Op::Pull { rebase: true }),
+                        ] {
+                            if ui.button(label).clicked() {
+                                actions.push(Action::Op(op));
+                                ui.close();
+                            }
+                        }
+                    });
+                });
+                if tool_button(ui, icons::ARROW_LINE_UP, tr("Push"), ok) {
+                    actions.push(Action::PushCurrent);
+                }
+                if tool_button(ui, icons::GIT_BRANCH, tr("Branch"), ok) {
+                    let s = snap.expect("ok => snap var");
+                    let at = t.selected.filter(|id| !id.is_zero()).or(s.head_id);
+                    if let Some(at) = at {
+                        let summary = s.index_of.get(&at).map(|&r| s.commits[r].summary.as_str()).unwrap_or("");
+                        actions.push(Action::Dialog(Dialog::CreateBranch {
+                            at: at.to_string(),
+                            at_label: format!("{} {summary}", short(at)),
+                            name: String::new(),
+                            checkout: true,
+                        }));
+                    }
+                }
+                if tool_button(ui, icons::TRAY_ARROW_DOWN, tr("Stash"), ok && snap.is_some_and(RepoSnapshot::has_wip)) {
+                    actions.push(Action::Op(Op::StashPush(None)));
+                }
+                let top = snap.and_then(|s| s.stashes.first()).map(|s| (s.index, s.id));
+                if tool_button(ui, icons::TRAY_ARROW_UP, tr("Pop"), ok && top.is_some())
+                    && let Some((i, id)) = top
+                {
+                    actions.push(Action::Op(Op::StashPop(i, id)));
+                }
+                if tool_button(ui, icons::TERMINAL_WINDOW, tr("Terminal"), true) {
+                    open_terminal(&t.workdir());
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if let Some(b) = &t.busy {
+                        ui.label(RichText::new(b).color(theme::TEXT_DIM));
+                        ui.spinner();
+                    } else if t.loading {
+                        ui.spinner();
+                    }
+                });
+            });
+        });
+    }
+
+    /// Devam eden merge/rebase için uyarı şeridi.
+    fn banner(&self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        let t = &self.tabs[self.active];
+        let Some(snap) = t.snap.as_deref() else { return };
+        if snap.op == RepoOp::None {
+            return;
+        }
+        let conflicts = snap.conflicts();
+        let fill = Color32::from_rgb(92, 72, 20);
+        egui::Panel::top("banner").frame(Frame::NONE.fill(fill).inner_margin(Margin::symmetric(12, 6))).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let what = match snap.op {
+                    RepoOp::Rebase { step, total } => tf!("Rebase in progress ({step}/{total})", step, total),
+                    RepoOp::Merge => tr("Merge in progress").into(),
+                    RepoOp::CherryPick => tr("Cherry-pick in progress").into(),
+                    RepoOp::Revert => tr("Revert in progress").into(),
+                    _ => tr("A git operation is in progress").into(),
+                };
+                ui.label(RichText::new(format!("⚠ {what}")).strong());
+                if conflicts > 0 {
+                    ui.label(format!("· {}", tf!("{n} conflicts — resolve the files and stage them", n = conflicts)));
+                }
+                let free = t.busy.is_none();
+                let mut btn = |ui: &mut egui::Ui, label: &str, enabled: bool, op: Op| {
+                    if ui.add_enabled(free && enabled, egui::Button::new(label)).clicked() {
+                        actions.push(Action::Op(op));
+                    }
+                };
+                match snap.op {
+                    RepoOp::Rebase { .. } => {
+                        btn(ui, tr("Continue"), conflicts == 0, Op::RebaseContinue);
+                        btn(ui, tr("Skip"), true, Op::RebaseSkip);
+                        btn(ui, tr("Abort"), true, Op::RebaseAbort);
+                    }
+                    RepoOp::Merge => {
+                        btn(ui, tr("Commit merge"), conflicts == 0, Op::MergeContinue);
+                        btn(ui, tr("Abort"), true, Op::MergeAbort);
+                    }
+                    _ => {}
+                }
+            });
+        });
+    }
+
+    fn status_bar(&mut self, ui: &mut egui::Ui) {
+        egui::Panel::bottom("status").frame(Frame::NONE.fill(theme::BG).inner_margin(Margin::symmetric(10, 3))).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(RichText::new(tf!("Profile: {name}", name = self.config.profile().name)).small().color(theme::TEXT_DIM));
+                });
+            });
+        });
+        self.toast(ui.ctx());
+    }
+
+    /// GitKraken gibi sol altta bildirim: başarı yeşil ve 4 sn sonra kapanır; hata kırmızı,
+    /// tam metniyle kapatılana kadar kalır.
+    fn toast(&mut self, ctx: &egui::Context) {
+        const SUCCESS_SECS: f64 = 4.0;
+        let Some((msg, err)) = self.status.clone() else {
+            self.status_seen = None;
+            return;
+        };
+        let now = ctx.input(|i| i.time);
+        if self.status_seen.as_ref().is_none_or(|(m, _)| *m != msg) {
+            self.status_seen = Some((msg.clone(), now));
+        }
+        let age = now - self.status_seen.as_ref().map_or(now, |(_, t)| *t);
+        if !err && age > SUCCESS_SECS {
+            self.status = None;
+            return;
+        }
+        if !err {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(SUCCESS_SECS - age + 0.05));
+        }
+        let (accent, icon) = if err { (theme::RED, icons::WARNING_CIRCLE) } else { (theme::GREEN, icons::CHECK_CIRCLE) };
+        let mut lines = msg.lines().filter(|l| !l.trim().is_empty());
+        let title = lines.next().unwrap_or_default().to_owned();
+        // Ayrıntı kesilmez: uzun git çıktısı kaydırılır, seçilip kopyalanabilir.
+        let detail = lines.collect::<Vec<_>>().join("\n");
+        let (mut close, mut copy) = (false, false);
+        egui::Area::new(egui::Id::unique("toast"))
+            .anchor(egui::Align2::LEFT_BOTTOM, vec2(12.0, -34.0))
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                let frame = Frame::NONE
+                    .fill(theme::PANEL_HI)
+                    .corner_radius(6)
+                    .stroke(egui::Stroke::new(1.0, theme::BORDER))
+                    .inner_margin(Margin { left: 56, right: 10, top: 10, bottom: 10 });
+                let rect = frame
+                    .show(ui, |ui| {
+                        ui.set_max_width(480.0);
+                        ui.horizontal(|ui| {
+                            ui.add(egui::Label::new(RichText::new(&title).font(theme::semibold(15.0)).color(Color32::WHITE)).wrap());
+                            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                                close = ui.add(egui::Button::new(RichText::new(icons::X).size(14.0)).frame(false)).clicked();
+                                if err {
+                                    copy = ui.add(egui::Button::new(RichText::new(icons::COPY).size(14.0)).frame(false)).on_hover_text(tr("Copy error")).clicked();
+                                }
+                            });
+                        });
+                        if !detail.is_empty() {
+                            egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+                                ui.add(egui::Label::new(RichText::new(&detail).size(13.0).color(theme::TEXT_DIM)).wrap().selectable(true));
+                            });
+                        }
+                    })
+                    .response
+                    .rect;
+                // Solda renkli şerit ve ikon, içeriğin gerçek yüksekliğinde.
+                let bar = egui::Rect::from_min_max(rect.min, egui::pos2(rect.min.x + 44.0, rect.max.y));
+                ui.painter().rect_filled(bar, egui::CornerRadius { nw: 6, sw: 6, ne: 0, se: 0 }, accent);
+                ui.painter().text(bar.center(), egui::Align2::CENTER_CENTER, icon, egui::FontId::proportional(22.0), Color32::WHITE);
+            });
+        if copy {
+            ctx.copy_text(msg);
+        }
+        if close {
+            self.status = None;
+        }
+    }
+
+    fn dialogs(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
+        let Some((tab_id, mut dialog)) = self.dialog.take() else { return };
+        let mut keep = true;
+        let mut submit_pr = None;
+        let mut save_ws = None;
+        let mut submit_clone = None;
+        let mut finish_import = None;
+        let profile_names: Vec<String> = self.config.profiles.iter().map(|p| p.name.clone()).collect();
+        let modal = egui::Modal::new(egui::Id::unique("gc_dialog")).show(ctx, |ui| {
+            ui.set_width(520.0);
+            match &mut dialog {
+                Dialog::CreateBranch { at, at_label, name, checkout } => {
+                    dialog::head(ui, icons::GIT_BRANCH, tr("New branch"), Some(&tf!("Starting at: {at}", at = at_label)));
+                    ui.add(TextEdit::singleline(name).hint_text(tr("branch name, e.g. feature/PVF-1234")).desired_width(f32::INFINITY))
+                        .request_focus();
+                    ui.add_space(4.0);
+                    ui.checkbox(checkout, tr("Check out after creating"));
+                    let valid = !name.trim().is_empty() && !name.contains(char::is_whitespace);
+                    match dialog::foot(ui, &[(tr("Create"), Kind::Primary, valid)], true) {
+                        Foot::Pick(_) => {
+                            actions.push(Action::Op(Op::CreateBranch { name: name.trim().into(), at: at.clone(), checkout: *checkout }));
+                            keep = false;
+                        }
+                        Foot::Cancel => keep = false,
+                        Foot::None => {}
+                    }
+                }
+                Dialog::ForcePush { set_upstream } => {
+                    dialog::head(ui, icons::WARNING, tr("Push rejected"), Some(tr("The remote has commits you don't have.")));
+                    ui.label(tr("If you rebased, you can force push (--force-with-lease); it's still rejected if someone else pushed in the meantime. If unsure, pull (rebase) first."));
+                    match dialog::foot(ui, &[(tr("Force push"), Kind::Danger, true), (tr("Pull (rebase) first"), Kind::Primary, true)], false) {
+                        Foot::Pick(0) => {
+                            actions.push(Action::Op(Op::Push { force: true, set_upstream: set_upstream.clone() }));
+                            keep = false;
+                        }
+                        Foot::Pick(_) => {
+                            actions.push(Action::Op(Op::Pull { rebase: true }));
+                            keep = false;
+                        }
+                        Foot::Cancel => keep = false,
+                        Foot::None => {}
+                    }
+                }
+                Dialog::ConfirmDropStash(i, id) => {
+                    dialog::head(ui, icons::TRASH, &tf!("Delete {stash}?", stash = format!("stash@{{{i}}}")), None);
+                    dialog::warning(ui, tr("The changes in the stash are deleted permanently; this can't be undone."));
+                    match dialog::foot(ui, &[(tr("Delete"), Kind::Danger, true)], false) {
+                        Foot::Pick(_) => {
+                            actions.push(Action::Op(Op::StashDrop(*i, *id)));
+                            keep = false;
+                        }
+                        Foot::Cancel => keep = false,
+                        Foot::None => {}
+                    }
+                }
+                Dialog::DropBranch { source, target } => {
+                    let cur = self.tabs.iter().find(|t| t.id == tab_id).and_then(|t| t.snap.as_ref()).and_then(|s| s.head_branch.clone());
+                    dialog::head(ui, icons::GIT_BRANCH, &format!("{} → {}", source.name, target.name), Some(tr("What should happen?")));
+                    let (s, t) = (&source.name, &target.name);
+                    let is_cur = |b: &DragBranch| !b.remote && cur.as_deref() == Some(b.name.as_str());
+                    let mut options: Vec<(&str, String, Action)> = Vec::new();
+                    if is_cur(target) {
+                        options.push((icons::GIT_MERGE, tf!("Merge {from} into {into}", from = s, into = t), Action::Op(Op::Merge(s.clone()))));
+                        options.push((icons::GIT_BRANCH, tf!("Rebase {branch} onto {onto}", branch = t, onto = s), Action::Op(Op::Rebase(s.clone()))));
+                        options.push((icons::LIST, tf!("Interactive rebase {branch} onto {onto}…", branch = t, onto = s), Action::StartInteractive(s.clone())));
+                    } else if is_cur(source) {
+                        options.push((icons::GIT_BRANCH, tf!("Rebase {branch} onto {onto}", branch = s, onto = t), Action::Op(Op::Rebase(t.clone()))));
+                        options.push((icons::LIST, tf!("Interactive rebase {branch} onto {onto}…", branch = s, onto = t), Action::StartInteractive(t.clone())));
+                        options.push((icons::GIT_MERGE, tf!("Merge {from} into {into}", from = t, into = s), Action::Op(Op::Merge(t.clone()))));
+                    } else {
+                        if !target.remote {
+                            let op = Op::CheckoutAndMerge { target: t.clone(), source: s.clone() };
+                            options.push((icons::GIT_MERGE, tf!("Check out {into} and merge {from} into it", into = t, from = s), Action::Op(op)));
+                        }
+                        if !source.remote {
+                            let op = Op::RebaseBranch { branch: s.clone(), onto: t.clone() };
+                            options.push((icons::GIT_BRANCH, tf!("Rebase {branch} onto {onto}", branch = s, onto = t), Action::Op(op)));
+                        }
+                    }
+                    for (icon, label, action) in options {
+                        let button = egui::Button::new(RichText::new(format!("{icon}   {label}")).size(14.0))
+                            .min_size(vec2(ui.available_width(), 34.0))
+                            .corner_radius(4);
+                        if ui.add(button).clicked() {
+                            actions.push(action);
+                            keep = false;
+                        }
+                    }
+                    keep &= !matches!(dialog::foot(ui, &[], false), Foot::Cancel);
+                }
+                Dialog::ConfirmDiscard { what, op } => {
+                    dialog::head(ui, icons::ARROW_COUNTER_CLOCKWISE, tr("Discard the changes?"), None);
+                    dialog::warning(ui, &tf!("{what} will be discarded permanently; this can't be undone.", what));
+                    match dialog::foot(ui, &[(tr("Discard"), Kind::Danger, true)], false) {
+                        Foot::Pick(_) => {
+                            actions.push(Action::Op(op.clone()));
+                            keep = false;
+                        }
+                        Foot::Cancel => keep = false,
+                        Foot::None => {}
+                    }
+                }
+                Dialog::ConfirmDeleteBranches { names, unpushed } => {
+                    // Program karar verir: commit'ler bir remote'ta varsa kayıp yok; yoksa uyarıp yine siler (Undo ile geri gelir).
+                    let title = match names.as_slice() {
+                        [one] => tf!("Delete '{name}'?", name = one),
+                        _ => tf!("Delete {n} branches?", n = names.len()),
+                    };
+                    dialog::head(ui, icons::TRASH, &title, None);
+                    if names.len() > 1 {
+                        egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
+                            for n in names.iter() {
+                                ui.label(RichText::new(format!("{}  {n}", icons::GIT_BRANCH)).color(theme::TEXT_DIM));
+                            }
+                        });
+                        ui.add_space(6.0);
+                    }
+                    if *unpushed > 0 {
+                        dialog::warning(ui, &tf!("{n} commits that aren't on any remote will be lost.", n = unpushed));
+                    } else {
+                        ui.label(RichText::new(tr("Every commit is on a remote; nothing will be lost.")).color(theme::TEXT_DIM));
+                    }
+                    let kind = if *unpushed > 0 { Kind::Danger } else { Kind::Primary };
+                    match dialog::foot(ui, &[(tr("Delete"), kind, true)], false) {
+                        Foot::Pick(_) => {
+                            actions.push(Action::Op(Op::DeleteBranches(names.clone())));
+                            keep = false;
+                        }
+                        Foot::Cancel => keep = false,
+                        Foot::None => {}
+                    }
+                }
+                Dialog::InteractiveRebase { onto, items } => {
+                    keep = interactive_rebase_dialog(ui, onto, items, actions);
+                }
+                Dialog::CreatePr { head, base, title, body, sending } => {
+                    dialog::head(ui, icons::GIT_PULL_REQUEST, tr("Create pull request"), Some(&format!("{head}  →  {base}")));
+                    let bases: Vec<String> = self
+                        .tabs
+                        .iter()
+                        .find(|t| t.id == tab_id)
+                        .and_then(|t| t.snap.as_ref())
+                        .map(|s| s.branches.iter().filter_map(|b| b.name.strip_prefix("origin/").map(str::to_owned)).collect())
+                        .unwrap_or_default();
+                    egui::Grid::new("pr_dialog").num_columns(2).spacing(vec2(10.0, 8.0)).show(ui, |ui| {
+                        ui.label(tr("Base"));
+                        egui::ComboBox::from_id_salt("pr_base").width(240.0).selected_text(base.as_str()).show_ui(ui, |ui| {
+                            for b in &bases {
+                                ui.selectable_value(base, b.clone(), b);
+                            }
+                        });
+                        ui.end_row();
+                        ui.label(tr("Title"));
+                        ui.add(TextEdit::singleline(title).desired_width(400.0));
+                        ui.end_row();
+                        ui.label(tr("Description"));
+                        ui.add(TextEdit::multiline(body).desired_rows(6).desired_width(400.0));
+                        ui.end_row();
+                    });
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(tr("The branch must be pushed first.")).small().color(theme::TEXT_DIM));
+                    if *sending {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(tr("Sending…"));
+                        });
+                    }
+                    match dialog::foot(ui, &[(tr("Create PR"), Kind::Primary, !*sending && !title.trim().is_empty())], false) {
+                        Foot::Pick(_) => {
+                            *sending = true;
+                            submit_pr = Some((head.clone(), base.clone(), title.clone(), body.clone()));
+                        }
+                        Foot::Cancel => keep = false,
+                        Foot::None => {}
+                    }
+                }
+                Dialog::Clone { url, parent, sending } => {
+                    dialog::head(ui, icons::CLOUD_ARROW_DOWN, tr("Clone repo"), Some(tr("Private repos use the active profile's token or SSH key.")));
+                    egui::Grid::new("clone_dialog").num_columns(2).spacing(vec2(10.0, 8.0)).show(ui, |ui| {
+                        ui.label(tr("URL"));
+                        ui.add(TextEdit::singleline(url).hint_text("https://github.com/org/repo.git").desired_width(400.0));
+                        ui.end_row();
+                        ui.label(tr("Folder"));
+                        ui.horizontal(|ui| {
+                            ui.add(TextEdit::singleline(parent).desired_width(330.0));
+                            if ui.button(tr("Choose…")).clicked()
+                                && let Some(d) = rfd::FileDialog::new().set_title(tr("Target folder")).pick_folder()
+                            {
+                                *parent = d.to_string_lossy().into_owned();
+                            }
+                        });
+                        ui.end_row();
+                    });
+                    let name = gc_git::repo_dir_name(url.trim());
+                    let dest = Path::new(parent.as_str()).join(&name);
+                    let exists = !name.is_empty() && dest.exists();
+                    let note = if exists { tf!("{path} already exists", path = dest.display()) } else { tf!("Target: {path}", path = dest.display()) };
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(note).small().color(if exists { theme::RED } else { theme::TEXT_DIM }));
+                    if *sending {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(tr("Cloning…"));
+                        });
+                    }
+                    let ok = !name.is_empty() && !exists && !*sending && Path::new(parent.as_str()).is_dir();
+                    match dialog::foot(ui, &[(tr("Clone"), Kind::Primary, ok)], true) {
+                        Foot::Pick(_) => {
+                            *sending = true;
+                            submit_clone = Some((PathBuf::from(parent.as_str()), url.trim().to_owned(), name));
+                        }
+                        Foot::Cancel => keep = false,
+                        Foot::None => {}
+                    }
+                }
+                Dialog::ImportGitKraken(items) => {
+                    dialog::head(
+                        ui,
+                        icons::ARROW_SQUARE_OUT,
+                        tr("Import from GitKraken"),
+                        Some(tr("The chosen profile's open tabs and Recent list are replaced with GitKraken's; its git name/email is taken too if empty. Tokens aren't imported.")),
+                    );
+                    ui.set_min_width(560.0);
+                    egui::Grid::new("gk_import").num_columns(2).min_col_width(240.0).spacing(vec2(16.0, 8.0)).show(ui, |ui| {
+                        for (n, (gk, target)) in items.iter_mut().enumerate() {
+                            ui.vertical(|ui| {
+                                ui.label(RichText::new(&gk.name).strong());
+                                ui.label(RichText::new(tf!("{tabs} tabs · {repos} repos", tabs = gk.tabs.len(), repos = gk.recent.len())).small().color(theme::TEXT_DIM));
+                            });
+                            let label = |t: ImportTarget| match t {
+                                ImportTarget::Skip => tr("Skip").to_owned(),
+                                ImportTarget::Existing(i) => format!("→ {}", profile_names[i]),
+                                ImportTarget::New => format!("→ {}", tr("New profile")),
+                            };
+                            egui::ComboBox::from_id_salt(("gk_target", n)).width(180.0).selected_text(label(*target)).show_ui(ui, |ui| {
+                                let options = std::iter::once(ImportTarget::Skip)
+                                    .chain((0..profile_names.len()).map(ImportTarget::Existing))
+                                    .chain(std::iter::once(ImportTarget::New));
+                                for t in options {
+                                    ui.selectable_value(target, t, label(t));
+                                }
+                            });
+                            ui.end_row();
+                        }
+                    });
+                    let any = items.iter().any(|(_, t)| *t != ImportTarget::Skip);
+                    match dialog::foot(ui, &[(tr("Import"), Kind::Primary, any)], false) {
+                        Foot::Pick(_) => {
+                            finish_import = Some(items.clone());
+                            keep = false;
+                        }
+                        Foot::Cancel => keep = false,
+                        Foot::None => {}
+                    }
+                }
+                Dialog::Workspace { edit, name, folder, all_profiles } => {
+                    let title = if edit.is_some() { tr("Edit workspace") } else { tr("New workspace") };
+                    dialog::head(ui, icons::FOLDER, title, Some(tr("The repos inside the folder (up to two levels deep) are listed on the start page automatically.")));
+                    egui::Grid::new("ws_dialog").num_columns(2).spacing(vec2(10.0, 8.0)).show(ui, |ui| {
+                        ui.label(tr("Name"));
+                        ui.add(TextEdit::singleline(name).hint_text(tr("e.g. Work, OpenSource")).desired_width(360.0));
+                        ui.end_row();
+                        ui.label(tr("Folder"));
+                        ui.horizontal(|ui| {
+                            ui.add(TextEdit::singleline(folder).desired_width(290.0));
+                            if ui.button(tr("Choose…")).clicked()
+                                && let Some(d) = rfd::FileDialog::new().set_title(tr("Workspace folder")).pick_folder()
+                            {
+                                *folder = d.to_string_lossy().into_owned();
+                            }
+                        });
+                        ui.end_row();
+                        ui.label(tr("Visible in"));
+                        ui.vertical(|ui| {
+                            let active = self.config.profile().name.clone();
+                            ui.radio_value(all_profiles, false, tf!("Only this profile ({profile})", profile = active));
+                            ui.radio_value(all_profiles, true, tr("All profiles"));
+                        });
+                        ui.end_row();
+                    });
+                    let dir_ok = Path::new(folder.trim()).is_dir();
+                    if !folder.trim().is_empty() && !dir_ok {
+                        ui.label(RichText::new(tr("Folder not found")).small().color(theme::RED));
+                    }
+                    let ok = dir_ok && !name.trim().is_empty();
+                    match dialog::foot(ui, &[(if edit.is_some() { tr("Save") } else { tr("Create") }, Kind::Primary, ok)], true) {
+                        Foot::Pick(_) => {
+                            save_ws = Some((*edit, name.trim().to_owned(), PathBuf::from(folder.trim()), *all_profiles));
+                            keep = false;
+                        }
+                        Foot::Cancel => keep = false,
+                        Foot::None => {}
+                    }
+                }
+            }
+        });
+        if modal.should_close() {
+            keep = false;
+        }
+        if keep {
+            self.dialog = Some((tab_id, dialog));
+        }
+        if let Some(items) = finish_import {
+            self.finish_gitkraken_import(items);
+        }
+        if let Some((parent, url, name)) = submit_clone {
+            let env = self.git_env();
+            self.spawn(ctx, move || {
+                let result = gc_git::clone_repo(&parent, &env, &url, &name).map(|_| ()).map_err(|e| e.message);
+                Msg::RepoReady { path: parent.join(name), result }
+            });
+        }
+        if let Some((head, base, title, body)) = submit_pr {
+            self.submit_pr(ctx, tab_id, head, base, title, body);
+        }
+        if let Some((edit, name, folder, all)) = save_ws {
+            let profile = (!all).then(|| self.config.profile().id.clone());
+            match edit.and_then(|i| self.config.workspaces.get_mut(i)) {
+                Some(w) => {
+                    let rescan = w.folder != folder;
+                    (w.name, w.folder, w.profile) = (name, folder.clone(), profile);
+                    if rescan {
+                        self.scan_folder(ctx, folder);
+                    }
+                }
+                None => {
+                    self.config.workspaces.push(Workspace { name, folder: folder.clone(), profile, collapsed: false });
+                    self.scan_folder(ctx, folder);
+                }
+            }
+            self.save_config();
+        }
+    }
+
+    /// origin (yoksa ilk remote) GitHub ise açık PR'ları arka planda çeker.
+    fn load_prs(&mut self, ctx: &egui::Context, i: usize) {
+        let token = self.token();
+        let t = &self.tabs[i];
+        let Some(snap) = &t.snap else { return };
+        let remote = snap.remotes.iter().find(|(n, _)| n == "origin").or(snap.remotes.first());
+        let Some((owner, repo)) = remote.and_then(|(_, url)| github::parse_github(url)) else { return };
+        let tab = t.id;
+        self.spawn(ctx, move || Msg::Prs { tab, result: github::list_prs(token.as_deref(), &owner, &repo) });
+    }
+
+    fn submit_pr(&mut self, ctx: &egui::Context, tab_id: u64, head: String, base: String, title: String, body: String) {
+        let remote = self.tab_index(tab_id).and_then(|i| self.tabs[i].snap.clone()).and_then(|s| {
+            let (_, url) = s.remotes.iter().find(|(n, _)| n == "origin").or(s.remotes.first())?;
+            github::parse_github(url)
+        });
+        let fail = |app: &mut Self, msg: &str| {
+            app.status = Some((msg.into(), true));
+            if let Some((_, Dialog::CreatePr { sending, .. })) = &mut app.dialog {
+                *sending = false;
+            }
+        };
+        let Some((owner, repo)) = remote else { return fail(self, tr("origin isn't a GitHub repo")) };
+        let Some(token) = self.token() else { return fail(self, tr("Enter a GitHub token in the profile settings")) };
+        let req = PrRequest { token, owner, repo, head, base, title, body };
+        self.spawn(ctx, move || Msg::Pr(github::create_pr(&req)));
+    }
+}
+
+impl eframe::App for GcApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.handle_messages(&ctx);
+
+        // Asıl yenileme dosya izleyicisinden gelir; pencereye dönünce ve F5 yedek olarak kalır.
+        let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
+        let refresh = (focused && !self.was_focused) || ctx.input(|i| i.key_pressed(egui::Key::F5));
+        self.was_focused = focused;
+        if refresh && !self.tabs.is_empty() && !self.start_active {
+            self.reload(&ctx, self.active);
+        }
+
+        let mut actions = Vec::new();
+        self.tab_bar(ui, &ctx);
+        if let Some(mut page) = self.settings.take() {
+            self.status_bar(ui);
+            let id = self.config.profiles[page.profile.min(self.config.profiles.len() - 1)].id.clone();
+            let has_token = self.token_for(&id).is_some();
+            let out = settings::show(ui, &mut page, &mut self.config, has_token);
+            self.settings = Some(page);
+            for a in out {
+                self.settings_action(&ctx, a);
+            }
+            self.dialogs(&ctx, &mut actions);
+            return;
+        }
+        if self.tabs.is_empty() || self.start_active {
+            self.status_bar(ui);
+            if ctx.input(|i| i.modifiers.command && i.modifiers.alt && i.key_pressed(egui::Key::F)) {
+                self.start_focus = true;
+            }
+            self.scan_workspaces(&ctx, false);
+            let (mut search, mut focus) = (std::mem::take(&mut self.start_search), self.start_focus);
+            let open_tabs: Vec<PathBuf> = self.tabs.iter().map(RepoTab::workdir).collect();
+            let workspaces = self
+                .visible_workspaces()
+                .map(|(index, ws)| WsView {
+                    index,
+                    ws,
+                    repos: if self.ws_scanning.contains(&ws.folder) && !self.ws_repos.contains_key(&ws.folder) {
+                        None
+                    } else {
+                        Some(self.ws_repos.get(&ws.folder).map_or(&[][..], Vec::as_slice))
+                    },
+                    scope: match &ws.profile {
+                        None => tr("All profiles").into(),
+                        Some(_) => self.config.profile().name.clone(),
+                    },
+                })
+                .collect();
+            let cx = StartCtx {
+                recent: &self.config.profile().recent_repos,
+                workspaces,
+                open_tabs: &open_tabs,
+                gitkraken_found: gk_import::data_dir().is_some(),
+            };
+            let mut start = None;
+            egui::CentralPanel::default().frame(Frame::NONE.fill(theme::BG)).show(ui, |ui| {
+                start = start_page::show(ui, &cx, &mut search, &mut focus);
+            });
+            (self.start_search, self.start_focus) = (search, focus);
+            if let Some(a) = start {
+                self.start_action(&ctx, a);
+            }
+            self.dialogs(&ctx, &mut actions);
+            return;
+        }
+        let i = self.active;
+        // Ctrl+Z / Ctrl+Y (Ctrl+Shift+Z): metin kutusu odaktayken metnin kendi geri alması çalışsın.
+        if ctx.memory(|m| m.focused().is_none()) {
+            let (z, y) = ctx.input(|i| (i.modifiers.command && i.key_pressed(egui::Key::Z), i.modifiers.command && i.key_pressed(egui::Key::Y)));
+            let shift = ctx.input(|i| i.modifiers.shift);
+            if z || y {
+                actions.push(if z && !shift { Action::Undo } else { Action::Redo });
+            }
+        }
+        if self.tabs[i].snap.is_none() && !self.tabs[i].loading && self.tabs[i].error.is_none() {
+            self.reload(&ctx, i);
+        }
+
+        self.toolbar(ui, &mut actions);
+        self.banner(ui, &mut actions);
+        self.status_bar(ui);
+
+        let token = self.token();
+        let github = self.tabs[i].snap.as_ref().and_then(|s| {
+            let (_, url) = s.remotes.iter().find(|(n, _)| n == "origin").or(s.remotes.first())?;
+            github::parse_github(url)
+        });
+        self.avatars.set_context(github, token);
+        self.avatars.poll();
+        let win_w = ui.available_width();
+        let content = ui.available_rect_before_wrap();
+        if let Some((text, since)) = self.tabs[i].overlay {
+            loading_overlay(&ctx, content, text, since);
+        }
+        let tab = &mut self.tabs[i];
+        match tab.snap.clone() {
+            None => {
+                egui::CentralPanel::default().show(ui, |ui| match &tab.error {
+                    Some(e) => ui.label(RichText::new(tf!("Couldn't open the repo: {e}", e)).color(theme::RED)),
+                    None => ui.centered_and_justified(|ui| ui.spinner()).response,
+                });
+            }
+            Some(snap) => {
+                // Panel genişlikleri pencereye oranlı üst sınırla (GitKraken gibi).
+                // Diff veya çakışma ekranı açıkken sol panel gizlenir; kod için daha çok yer kalır.
+                let code_open = tab.diff.is_some() || tab.conflict.is_some();
+                egui::Panel::left("sidebar")
+                    .resizable(true)
+                    .default_size(260.0)
+                    .size_range(180.0..=(win_w * 0.3).max(200.0))
+                    .frame(Frame::NONE.fill(theme::PANEL))
+                    .show_collapsible(ui, &mut !code_open, |ui| sidebar::show(ui, &snap, &tab.prs, tab.prs_error.as_deref(), &mut tab.ui, &mut actions));
+                egui::Panel::right("details")
+                    .resizable(true)
+                    .default_size(460.0)
+                    .size_range(320.0..=(win_w * 0.5).max(340.0))
+                    .frame(Frame::NONE.fill(theme::PANEL).inner_margin(Margin::symmetric(10, 0)))
+                    .show(ui, |ui| panel::show(ui, tab, &snap, &mut self.avatars, &mut actions));
+                egui::CentralPanel::default().frame(Frame::NONE.fill(theme::BG)).show(ui, |ui| {
+                    if let Some(cv) = tab.conflict.as_mut() {
+                        conflict_view::show(ui, cv, &mut actions);
+                    } else if let Some(dv) = tab.diff.as_mut() {
+                        diff_view::show(ui, dv, &mut actions);
+                    } else {
+                        graph_view::show(ui, &snap, tab.selected, &tab.ui.summary, &mut tab.scroll_to, &mut self.avatars, &mut actions);
+                    }
+                });
+            }
+        }
+
+        // Sürüklenen branch imlecin yanında etiket olarak görünür.
+        if let Some(drag) = egui::DragAndDrop::payload::<DragBranch>(&ctx)
+            && let Some(pos) = ctx.pointer_latest_pos()
+        {
+            let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("drag_branch")));
+            let galley = painter.layout_no_wrap(format!("{}  {}", icons::GIT_BRANCH, drag.name), egui::FontId::proportional(13.0), Color32::WHITE);
+            let rect = egui::Rect::from_min_size(pos + vec2(16.0, 6.0), galley.size()).expand2(vec2(8.0, 4.0));
+            painter.rect_filled(rect, 4.0, theme::ACCENT.gamma_multiply(0.9));
+            painter.galley(rect.min + vec2(8.0, 4.0), galley, Color32::WHITE);
+            ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+        }
+        self.dialogs(&ctx, &mut actions);
+        for a in actions {
+            self.apply(&ctx, a);
+        }
+        self.sync_ui_state();
+    }
+}
+
+/// Çalışma dizinini değiştiren işlemler için yükleniyor ekranı metni (GitKraken'deki "Checking out branch").
+/// İşlemin arayüzde görünen adı (durum çubuğu, bildirim, Undo listesi).
+fn op_label(op: &Op) -> String {
+    match op {
+        Op::Fetch => tr("Fetch").into(),
+        Op::Pull { rebase: true } => tr("Pull (rebase)").into(),
+        Op::Pull { .. } => tr("Pull").into(),
+        Op::Push { force: true, .. } => tr("Force push").into(),
+        Op::Push { .. } => tr("Push").into(),
+        Op::Checkout(b) | Op::CheckoutRemote(b) => tf!("Checkout {branch}", branch = b),
+        Op::CheckoutDetached(id) => tf!("Checkout {branch}", branch = short(*id)),
+        Op::CreateBranch { name, .. } => tf!("Create branch: {name}", name),
+        Op::DeleteBranches(names) => match names.as_slice() {
+            [one] => tf!("Delete branch: {name}", name = one),
+            _ => tf!("Delete {n} branches", n = names.len()),
+        },
+        Op::Merge(b) => tf!("Merge {branch}", branch = b),
+        Op::Rebase(b) => tf!("Rebase onto {branch}", branch = b),
+        Op::CheckoutAndMerge { target, source } => tf!("Merge {from} into {into}", from = source, into = target),
+        Op::RebaseBranch { branch, onto } => tf!("Rebase {branch} onto {onto}", branch, onto),
+        Op::InteractiveRebase { onto, .. } => tf!("Interactive rebase onto {onto}", onto),
+        Op::RebaseContinue => tr("Rebase continue").into(),
+        Op::RebaseSkip => tr("Rebase skip").into(),
+        Op::RebaseAbort => tr("Rebase abort").into(),
+        Op::MergeContinue => tr("Commit merge").into(),
+        Op::MergeAbort => tr("Merge abort").into(),
+        Op::Stage(_) | Op::StageAll | Op::ApplyPatch { cached: true, reverse: false, .. } => tr("Stage").into(),
+        Op::Unstage(_) | Op::UnstageAll | Op::ApplyPatch { cached: true, .. } => tr("Unstage").into(),
+        Op::TakeSide { ours: true, .. } => tr("Took ours").into(),
+        Op::TakeSide { .. } => tr("Took theirs").into(),
+        Op::ApplyPatch { .. } | Op::Discard { .. } => tr("Discard").into(),
+        Op::Commit { amend: true, .. } => tr("Amend").into(),
+        Op::Commit { .. } => tr("Commit").into(),
+        Op::StashPush(_) => tr("Stash").into(),
+        Op::StashApply(i, _) => tf!("Stash apply #{i}", i),
+        Op::StashPop(i, _) => tf!("Stash pop #{i}", i),
+        Op::StashDrop(i, _) => tf!("Stash drop #{i}", i),
+        Op::Restore { label, .. } => label.clone(),
+    }
+}
+
+fn overlay_text(op: &Op) -> Option<&'static str> {
+    Some(match op {
+        Op::Checkout(_) | Op::CheckoutRemote(_) | Op::CheckoutDetached(_) | Op::CreateBranch { checkout: true, .. } => tr("Checking out branch"),
+        Op::CheckoutAndMerge { .. } | Op::Merge(_) | Op::MergeContinue => tr("Merging"),
+        Op::Rebase(_) | Op::RebaseBranch { .. } | Op::InteractiveRebase { .. } | Op::RebaseContinue | Op::RebaseSkip => tr("Rebasing"),
+        Op::RebaseAbort | Op::MergeAbort => tr("Aborting"),
+        Op::Pull { .. } => tr("Pulling"),
+        Op::Restore { undo: true, .. } => tr("Undoing"),
+        Op::Restore { undo: false, .. } => tr("Redoing"),
+        Op::StashPop(..) | Op::StashApply(..) => tr("Applying stash"),
+        _ => return None,
+    })
+}
+
+/// Repo görünümünü kapatan yarı saydam katman: nabız gibi atan logo ve işin adı; altındaki tıklamaları yutar.
+/// Hızlı biten işlerde yanıp sönmesin diye kısa bir gecikmeyle görünür.
+fn loading_overlay(ctx: &egui::Context, rect: egui::Rect, text: &str, since: std::time::Instant) {
+    const DELAY: f32 = 0.15;
+    let age = since.elapsed().as_secs_f32();
+    ctx.request_repaint();
+    egui::Area::new(egui::Id::unique("loading_overlay"))
+        .fixed_pos(rect.min)
+        .order(egui::Order::Middle)
+        .show(ctx, |ui| {
+            let (r, _) = ui.allocate_exact_size(rect.size(), Sense::click_and_drag());
+            if age < DELAY {
+                return;
+            }
+            let fade = ((age - DELAY) / 0.2).min(1.0);
+            let p = ui.painter();
+            p.rect_filled(r, 0.0, Color32::from_rgba_unmultiplied(28, 30, 35, (225.0 * fade) as u8));
+            let pulse = 0.6 + 0.4 * ((age * 3.0).sin() * 0.5 + 0.5);
+            let logo = egui::Rect::from_center_size(r.center() - vec2(0.0, 30.0), vec2(96.0, 96.0));
+            egui::Image::new(egui::include_image!("../../../logo/Logo.svg"))
+                .tint(Color32::WHITE.gamma_multiply(pulse * fade))
+                .paint_at(ui, logo);
+            p.text(logo.center_bottom() + vec2(0.0, 26.0), egui::Align2::CENTER_CENTER, text, theme::semibold(17.0), Color32::WHITE.gamma_multiply(fade));
+        });
+}
+
+fn push_op(s: &RepoSnapshot) -> Option<Op> {
+    let b = s.current_branch()?;
+    let set_upstream = match &b.upstream {
+        Some(_) => None,
+        None => {
+            let (remote, _) = s.remotes.iter().find(|(n, _)| n == "origin").or(s.remotes.first())?;
+            Some((remote.clone(), b.name.clone()))
+        }
+    };
+    Some(Op::Push { force: false, set_upstream })
+}
+
+/// Sıralama, eylem seçimi ve reword mesajı. `false` dönerse diyalog kapanır.
+fn interactive_rebase_dialog(ui: &mut egui::Ui, onto: &str, items: &mut [TodoItem], actions: &mut Vec<Action>) -> bool {
+    dialog::head(ui, icons::LIST, "Interactive rebase", Some(&tf!("onto {onto} · oldest to newest", onto)));
+    let mut swap = None;
+    egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+        let n = items.len();
+        for (i, it) in items.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                if ui.add_enabled(i > 0, egui::Button::new("⬆").small()).clicked() {
+                    swap = Some((i, i - 1));
+                }
+                if ui.add_enabled(i + 1 < n, egui::Button::new("⬇").small()).clicked() {
+                    swap = Some((i, i + 1));
+                }
+                egui::ComboBox::from_id_salt(("todo", i)).width(80.0).selected_text(it.action.label()).show_ui(ui, |ui| {
+                    for a in TodoAction::ALL {
+                        ui.selectable_value(&mut it.action, a, a.label());
+                    }
+                });
+                ui.label(RichText::new(short(it.id)).monospace().color(theme::TEXT_DIM));
+                let text = RichText::new(&it.summary);
+                ui.label(if it.action == TodoAction::Drop { text.strikethrough().color(theme::TEXT_DIM) } else { text });
+            });
+            if it.action == TodoAction::Reword {
+                ui.add(TextEdit::multiline(&mut it.message).desired_rows(3).desired_width(f32::INFINITY));
+            }
+        }
+    });
+    if let Some((a, b)) = swap {
+        items.swap(a, b);
+    }
+    // İlk kalan commit squash/fixup olamaz: birleşeceği önceki commit yok.
+    let first = items.iter().find(|it| it.action != TodoAction::Drop);
+    let valid = first.is_some_and(|it| !matches!(it.action, TodoAction::Squash | TodoAction::Fixup));
+    if !valid {
+        ui.label(RichText::new(tr("The first commit can't be squash/fixup, and at least one commit must remain.")).color(theme::RED));
+    }
+    match dialog::foot(ui, &[(tr("Start rebase"), Kind::Primary, valid)], false) {
+        Foot::Pick(_) => {
+            actions.push(Action::Op(Op::InteractiveRebase { onto: onto.to_owned(), items: items.to_vec() }));
+            false
+        }
+        Foot::Cancel => false,
+        Foot::None => true,
+    }
+}
+
+fn caption(ui: &mut egui::Ui, title: &str, value: &str) {
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        ui.label(RichText::new(title).size(11.0).color(theme::TEXT_DIM));
+        ui.label(RichText::new(value).font(theme::semibold(16.0)).color(Color32::WHITE));
+    });
+}
+
+/// GitKraken'deki gibi etiket üstte, ikon altta araç düğmesi.
+fn tool_button(ui: &mut egui::Ui, icon: &str, label: &str, enabled: bool) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(vec2(58.0, 48.0), if enabled { Sense::click() } else { Sense::hover() });
+    let p = ui.painter_at(rect);
+    if enabled && resp.hovered() {
+        p.rect_filled(rect, 4.0, theme::TOOLBAR_HOVER);
+    }
+    let resp = if enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
+    let (label_color, icon_color) = if enabled { (theme::TEXT, Color32::WHITE) } else { (theme::TEXT_DISABLED, theme::TEXT_DISABLED) };
+    p.text(rect.center_top() + vec2(0.0, 11.0), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(12.0), label_color);
+    p.text(rect.center_bottom() - vec2(0.0, 15.0), egui::Align2::CENTER_CENTER, icon, egui::FontId::proportional(22.0), icon_color);
+    enabled && resp.clicked()
+}
+
+fn icon_button(ui: &mut egui::Ui, icon: &str, tip: &str) -> bool {
+    // Çerçeve yalnızca üzerine gelince görünür.
+    let btn = egui::Button::new(RichText::new(icon).size(17.0)).frame_when_inactive(false).min_size(vec2(30.0, 30.0));
+    ui.add(btn).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked()
+}
+
+/// GitKraken sekmesi: 34 px yükseklik, üst köşeleri yuvarlak, seçili/üzerindeyken kapat düğmesi.
+fn tab_widget(ui: &mut egui::Ui, label: &str, icon: &str, selected: bool, max_w: f32, closable: bool) -> (egui::Response, bool) {
+    let icon_w = if icon.is_empty() { 0.0 } else { 20.0 };
+    let pad = icon_w + 52.0;
+    let color = if selected { Color32::WHITE } else { theme::TEXT_DIM };
+    let font = if selected { theme::semibold(14.0) } else { egui::FontId::proportional(14.0) };
+    let mut job = egui::text::LayoutJob::simple_singleline(label.to_owned(), font, color);
+    job.wrap = egui::text::TextWrapping { max_width: max_w - pad, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+    let galley = ui.painter().layout_job(job);
+    let width = (galley.size().x + pad).clamp(110.0_f32.min(max_w), max_w);
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, 34.0), Sense::click());
+    let p = ui.painter_at(rect);
+    let hovered = ui.rect_contains_pointer(rect);
+    if selected || hovered {
+        p.rect_filled(rect, egui::CornerRadius { nw: 5, ne: 5, sw: 0, se: 0 }, theme::TOOLBAR_HI);
+    } else {
+        p.vline(rect.right() - 0.5, rect.y_range().shrink(8.0), egui::Stroke::new(1.0, theme::BORDER));
+    }
+    let y = rect.center().y;
+    let mut x = rect.left() + 16.0;
+    if !icon.is_empty() {
+        p.text(egui::pos2(x, y), egui::Align2::LEFT_CENTER, icon, egui::FontId::proportional(13.0), color);
+        x += icon_w;
+    }
+    p.galley(egui::pos2(x, y - galley.size().y / 2.0), galley, color);
+    let mut close = false;
+    if closable && (selected || hovered) {
+        let close_rect = egui::Rect::from_center_size(egui::pos2(rect.right() - 16.0, y), vec2(20.0, 20.0));
+        let cr = ui.interact(close_rect, resp.id.with("close"), Sense::click());
+        if cr.hovered() {
+            p.rect_filled(close_rect, 3.0, theme::TOOLBAR_HOVER);
+        }
+        p.text(close_rect.center(), egui::Align2::CENTER_CENTER, icons::X, egui::FontId::proportional(12.0), color);
+        close = cr.clicked();
+    }
+    (resp, close)
+}
+
+/// URL veya dosyayı varsayılan uygulamayla açar (kabuk ayrıştırması olmadan).
+fn open_external(target: &str) {
+    #[cfg(windows)]
+    let cmd = std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", target]).spawn();
+    #[cfg(target_os = "macos")]
+    let cmd = std::process::Command::new("open").arg(target).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let cmd = std::process::Command::new("xdg-open").arg(target).spawn();
+    let _ = cmd;
+}
+
+fn open_terminal(dir: &Path) {
+    #[cfg(windows)]
+    {
+        if std::process::Command::new("wt").arg("-d").arg(dir).spawn().is_err() {
+            let _ = std::process::Command::new("cmd").args(["/C", "start", "cmd"]).current_dir(dir).spawn();
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open").args(["-a", "Terminal"]).arg(dir).spawn();
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        // $TERMINAL önce; yoksa yaygın terminallerden ilk bulunan.
+        let preferred = std::env::var("TERMINAL").ok();
+        let candidates = preferred.iter().map(String::as_str).chain(["x-terminal-emulator", "gnome-terminal", "konsole", "xfce4-terminal", "kitty", "alacritty", "xterm"]);
+        for t in candidates {
+            if std::process::Command::new(t).current_dir(dir).spawn().is_ok() {
+                break;
+            }
+        }
+    }
+}

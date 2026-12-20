@@ -1,0 +1,4 @@
+[package]
+name = "gc-graph"
+version.workspace = true
+edition.workspace = true

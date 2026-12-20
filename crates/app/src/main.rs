@@ -1,0 +1,80 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod app;
+mod avatar;
+mod conflict_view;
+mod dialog;
+mod highlight;
+mod i18n;
+mod diff_view;
+mod github;
+mod gk_import;
+mod graph_view;
+mod panel;
+mod profile;
+mod rows;
+mod settings;
+mod sidebar;
+mod start_page;
+mod theme;
+mod workspace;
+
+use eframe::egui;
+
+fn main() {
+    // Aynı exe git'in yardımcısı olarak da çağrılır (askpass, rebase todo editörü).
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some(gc_git::SEQ_EDITOR_ARG) {
+        std::process::exit(gc_git::sequence_editor_main(&args));
+    }
+    if std::env::var_os(gc_git::ASKPASS_TOKEN_ENV).is_some() {
+        std::process::exit(gc_git::askpass_main(&args));
+    }
+
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("GitCachalot")
+            .with_inner_size([1600.0, 950.0])
+            .with_min_inner_size([1000.0, 600.0])
+            // İlk açılışta ekranı kaplar (1600×950 ölçekli ekranlarda taşıyordu); sonra kayıtlı durum geçerli.
+            .with_maximized(true)
+            .with_icon(app_icon().unwrap_or_default()),
+        // Son konum, boyut ve maksimize durumu hatırlanır. Belgesi "klasör" dese de eframe bu yolu
+        // dosya olarak açar; klasör verilince hiçbir şey kaydedilmiyordu.
+        centered: true,
+        persist_window: true,
+        persistence_path: dirs::config_dir().map(|d| d.join("GitCachalot").join("window.ron")),
+        ..Default::default()
+    };
+    if let Err(e) = eframe::run_native("GitCachalot", options, Box::new(|cc| Ok(Box::new(app::GcApp::new(cc))))) {
+        eprintln!("Couldn't start GitCachalot: {e}");
+    }
+}
+
+/// Pencere ve görev çubuğu ikonu: `logo/Logo.svg`, 256 px kareye ortalanarak çizilir.
+fn app_icon() -> Option<egui::IconData> {
+    const S: usize = 256;
+    let hint = egui::load::SizeHint::Size { width: S as u32, height: S as u32, maintain_aspect_ratio: true };
+    let img = egui_extras::image::load_svg_bytes_with_size(include_bytes!("../../../logo/Logo.svg"), hint, &Default::default()).ok()?;
+    let size = img.resolution();
+    let [w, h] = [size[0].min(S), size[1].min(S)];
+    let (ox, oy) = ((S - w) / 2, (S - h) / 2);
+    let mut rgba = vec![0u8; S * S * 4];
+    for y in 0..h {
+        for x in 0..w {
+            let i = ((y + oy) * S + x + ox) * 4;
+            rgba[i..i + 4].copy_from_slice(&img.pixels()[y * size[0] + x].to_srgba_unmultiplied());
+        }
+    }
+    Some(egui::IconData { rgba, width: S as u32, height: S as u32 })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn logo_renders_to_square_icon() {
+        let icon = super::app_icon().expect("Logo.svg render edilemedi");
+        assert_eq!((icon.width, icon.height, icon.rgba.len()), (256, 256, 256 * 256 * 4));
+        assert!(icon.rgba.chunks(4).any(|p| p[3] > 0), "ikon tamamen saydam");
+    }
+}
