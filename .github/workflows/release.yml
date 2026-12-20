@@ -76,7 +76,17 @@ jobs:
           exit 1
 
       - name: Package
-        run: cargo packager --release -p gitcachalot -f ${{ matrix.formats }}
+        shell: bash
+        run: |
+          # On failure, put the end of the output in a public annotation: job logs need admin rights to read.
+          set +e
+          cargo packager --release -p gitcachalot -f ${{ matrix.formats }} 2>&1 | tee package.log
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            tail -n 40 package.log | sed -e 's/%/%25/g' -e 's/\r/%0D/g' | awk 'BEGIN{ORS="%0A"} {print}' | sed 's/^/::error title=Package failed::/'
+            echo
+            exit "$status"
+          fi
 
       - name: Linux tar.gz
         if: runner.os == 'Linux'
@@ -121,7 +131,8 @@ jobs:
   # Combines the per-platform entries into latest.json, the file the app checks for updates.
   manifest:
     needs: package
-    if: startsWith(github.ref, 'refs/tags/v')
+    # Runs even if a platform failed, so the platforms that did build still get updates.
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
