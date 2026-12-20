@@ -46,6 +46,28 @@ before-packaging-command = "cargo build --release -p gitcachalot"
 path = "gitcachalot"
 main = true
 
+# In-app update: the app launches the installer (/P) and exits, but exiting can take a moment.
+# KillProcess on a process that is already shutting down fails ("Failed to kill GitCachalot"),
+# so in passive/silent mode give it up to 10 s to exit on its own first.
+[package.metadata.packager.nsis]
+preinstall-section = """
+Section "-WaitForAppExit"
+  StrCpy $R1 0
+  ${If} $PassiveMode = 1
+  ${OrIf} ${Silent}
+    wait_app_exit:
+      nsis_tauri_utils::FindProcess "${MAINBINARYNAME}.exe"
+      Pop $R0
+      ${If} $R0 = 0
+      ${AndIf} $R1 < 20
+        Sleep 500
+        IntOp $R1 $R1 + 1
+        Goto wait_app_exit
+      ${EndIf}
+  ${EndIf}
+SectionEnd
+"""
+
 # The app needs the git CLI; let apt install it.
 [package.metadata.packager.deb]
 depends = ["git"]
