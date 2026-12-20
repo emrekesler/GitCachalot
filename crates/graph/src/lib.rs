@@ -4,7 +4,8 @@
 //! sıralı gelir. Her lane "beklediği" commit'i tutar. İlk ebeveyn commit'in
 //! kolonunu devralır, diğer ebeveynler (merge) boş bir kolona yerleşir ya da o
 //! ebeveyni zaten bekleyen lane'e bağlanır. Lane'ler kaymaz; boşalan kolonlar
-//! sonradan yeniden kullanılır.
+//! sonradan yeniden kullanılır, ama hemen alttaki satırda değil: orada başka bir hat
+//! başlarsa (örn. ilişkisiz ikinci bir geçmiş) biten hatla aynı çizgide duruyor gibi görünür.
 
 /// Bir satırın çizim bilgisi. Tüm değerler kolon indeksidir.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -31,6 +32,8 @@ pub fn layout<'a, T: PartialEq + Copy + 'a>(
 ) -> Layout {
     let mut lanes: Vec<Option<T>> = Vec::new();
     let mut out = Layout::default();
+    // Bir önceki satırda biten kolonlar; bu satırda yeni bir hatta verilmez.
+    let mut ended: Vec<usize> = Vec::new();
 
     for (id, parents) in commits {
         let incoming: Vec<usize> = positions(&lanes, id);
@@ -45,7 +48,7 @@ pub fn layout<'a, T: PartialEq + Copy + 'a>(
         }
         let col = match incoming.first() {
             Some(&c) => c,
-            None => free_slot(&mut lanes),
+            None => free_slot(&mut lanes, &ended),
         };
 
         let mut outgoing = Vec::with_capacity(parents.len());
@@ -56,7 +59,7 @@ pub fn layout<'a, T: PartialEq + Copy + 'a>(
                 let k = match lanes.iter().position(|l| *l == Some(*p)) {
                     Some(k) => k,
                     None => {
-                        let k = free_slot(&mut lanes);
+                        let k = free_slot(&mut lanes, &ended);
                         lanes[k] = Some(*p);
                         k
                     }
@@ -65,6 +68,7 @@ pub fn layout<'a, T: PartialEq + Copy + 'a>(
             }
         }
 
+        ended = incoming.iter().copied().filter(|&i| lanes.get(i).is_none_or(Option::is_none)).collect();
         out.max_cols = out.max_cols.max(lanes.len()).max(col + 1);
         while lanes.last() == Some(&None) {
             lanes.pop();
@@ -83,13 +87,17 @@ fn positions<T: PartialEq + Copy>(lanes: &[Option<T>], id: T) -> Vec<usize> {
         .collect()
 }
 
-fn free_slot<T>(lanes: &mut Vec<Option<T>>) -> usize {
-    match lanes.iter().position(Option::is_none) {
-        Some(i) => i,
-        None => {
+/// İlk boş kolon; `blocked` içindekiler atlanır, gerekirse sağa yeni kolon açılır.
+fn free_slot<T>(lanes: &mut Vec<Option<T>>, blocked: &[usize]) -> usize {
+    let mut i = 0;
+    loop {
+        if i == lanes.len() {
             lanes.push(None);
-            lanes.len() - 1
         }
+        if lanes[i].is_none() && !blocked.contains(&i) {
+            return i;
+        }
+        i += 1;
     }
 }
 
@@ -130,9 +138,19 @@ mod tests {
     }
 
     #[test]
-    fn freed_column_is_reused() {
-        // 3'ün lane'i (kolon 1) 2'de kapanır; sonra gelen uç 7 kolon 1'i alır.
-        let l = run(&[(5, &[4, 3]), (3, &[2]), (4, &[2]), (2, &[1]), (7, &[1]), (1, &[])]);
-        assert_eq!(l.rows[4].col, 1);
+    fn freed_column_is_reused_after_a_row() {
+        // 3'ün lane'i (kolon 1) 2'de kapanır. Hemen alttaki uç 7 kolon 1'i almaz (kolon 2);
+        // bir satır sonra gelen uç 8 alır.
+        let l = run(&[(5, &[4, 3]), (3, &[2]), (4, &[2]), (2, &[1]), (7, &[1]), (8, &[1]), (1, &[])]);
+        assert_eq!(l.rows[4].col, 2);
+        assert_eq!(l.rows[5].col, 1);
+    }
+
+    #[test]
+    fn unrelated_history_after_root_gets_its_own_column() {
+        // 2 kök commit (ebeveyni yok); hemen altındaki 9 ilişkisiz bir geçmişin ucu.
+        let l = run(&[(3, &[2]), (2, &[]), (9, &[8]), (8, &[])]);
+        assert_eq!((l.rows[1].col, l.rows[2].col, l.rows[3].col), (0, 1, 1));
+        assert_eq!(l.max_cols, 2);
     }
 }

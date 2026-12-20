@@ -59,6 +59,7 @@ pub enum SettingsAction {
     DeleteProfile(usize),
     Activate(usize),
     OpenUrl(String),
+    CheckUpdates,
 }
 
 /// `has_token`: düzenlenen profilin anahtar deposunda token'ı var mı.
@@ -154,6 +155,14 @@ fn general_section(ui: &mut egui::Ui, config: &mut Config, out: &mut Vec<Setting
     title(ui, t("General"), t("Settings that apply to the whole app."));
     card(ui, |ui| {
         egui::Grid::new("general_grid").num_columns(2).spacing(vec2(14.0, 10.0)).show(ui, |ui| {
+            ui.label(t("Version"));
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(theme::VERSION).color(theme::BRAND));
+                if ui.button(t("Check for updates")).clicked() {
+                    out.push(SettingsAction::CheckUpdates);
+                }
+            });
+            ui.end_row();
             ui.label(t("Language"));
             let system = Lang::system();
             let label = |l: Option<Lang>| match l {

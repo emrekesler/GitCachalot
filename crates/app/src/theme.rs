@@ -31,6 +31,10 @@ pub const GREEN: Color32 = Color32::from_rgb(92, 184, 92);
 pub const RED: Color32 = Color32::from_rgb(217, 65, 61);
 pub const ORANGE: Color32 = Color32::from_rgb(222, 155, 67);
 pub const YELLOW: Color32 = Color32::from_rgb(242, 202, 51);
+/// Logodaki dişli çarkın turuncusu (#f15a19).
+pub const BRAND: Color32 = Color32::from_rgb(241, 90, 25);
+/// Uygulama sürümü: kök Cargo.toml'daki `[workspace.package] version`.
+pub const VERSION: &str = concat!("v", env!("CARGO_PKG_VERSION"));
 pub const ADD_BG: Color32 = Color32::from_rgb(33, 74, 44);
 pub const DEL_BG: Color32 = Color32::from_rgb(92, 34, 38);
 

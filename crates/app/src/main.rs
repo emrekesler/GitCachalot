@@ -17,6 +17,7 @@ mod settings;
 mod sidebar;
 mod start_page;
 mod theme;
+mod update;
 mod workspace;
 
 use eframe::egui;

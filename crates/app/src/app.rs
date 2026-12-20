@@ -20,6 +20,7 @@ use crate::profile::{self, Config, Profile, UiState, Workspace};
 use crate::avatar::Avatars;
 use crate::settings::{self, Section, SettingsAction, SettingsPage};
 use crate::start_page::{self, StartAction, StartCtx, WsView};
+use crate::update;
 use crate::workspace::{self, RepoInfo};
 use crate::i18n::{self, t as tr, Lang};
 use crate::tf;
@@ -93,6 +94,8 @@ pub enum Dialog {
     CreatePr { head: String, base: String, title: String, body: String, sending: bool },
     /// Yeni (`edit: None`) ya da var olan workspace; `all_profiles` değilse yalnız aktif profilde görünür.
     Workspace { edit: Option<usize>, name: String, folder: String, all_profiles: bool },
+    /// Yeni sürümü kurma onayı; güncellemenin kendisi `GcApp::update`'te durur.
+    Update { version: String, notes: String },
     Clone { url: String, parent: String, sending: bool },
     ImportGitKraken(Vec<(GkProfile, ImportTarget)>),
 }
@@ -203,6 +206,10 @@ enum Msg {
     Scanned { folder: PathBuf, repos: Vec<RepoInfo> },
     /// GitHub token'ı doğrulandı (ya da reddedildi).
     GithubAccount { profile_id: String, token: String, result: Result<github::Account, String> },
+    /// Güncelleme kontrolü bitti; `manual`: kullanıcı istedi (sonuç her durumda bildirilir).
+    UpdateChecked { manual: bool, result: Result<Option<update::Available>, String> },
+    /// macOS'ta kurulum bitti (Windows'ta kurulum başlayınca süreç zaten kapanır).
+    UpdateInstalled(Result<(), String>),
 }
 
 pub struct GcApp {
@@ -230,6 +237,17 @@ pub struct GcApp {
     /// Workspace klasörlerinin son tarama sonucu ve taranmakta olanlar.
     ws_repos: HashMap<PathBuf, Vec<RepoInfo>>,
     ws_scanning: HashSet<PathBuf>,
+    update: UpdateState,
+}
+
+/// Otomatik güncellemenin durumu (sağ altta gösterilir).
+enum UpdateState {
+    None,
+    Checking,
+    Available(update::Available),
+    Installing,
+    /// macOS: yeni paket yerinde, yeniden başlatılmayı bekliyor.
+    Restart,
 }
 
 impl GcApp {
@@ -263,8 +281,12 @@ impl GcApp {
             settings: None,
             ws_repos: HashMap::new(),
             ws_scanning: HashSet::new(),
+            update: UpdateState::None,
         };
         app.open_profile_tabs();
+        if update::enabled() {
+            app.check_updates(&cc.egui_ctx, false);
+        }
         if let Some(w) = warning {
             app.status = Some((w, true));
         }
@@ -584,6 +606,7 @@ impl GcApp {
                 self.save_config();
             }
             SettingsAction::Activate(i) => self.switch_profile(i),
+            SettingsAction::CheckUpdates => self.check_updates(ctx, true),
         }
     }
 
@@ -898,6 +921,30 @@ impl GcApp {
                     self.ws_repos.insert(folder, repos);
                 }
                 Msg::GithubAccount { profile_id, token, result } => self.github_connected(ctx, profile_id, token, result),
+                Msg::UpdateChecked { manual, result } => {
+                    self.update = match result {
+                        Ok(Some(a)) => UpdateState::Available(a),
+                        Ok(None) => {
+                            if manual {
+                                self.status = Some((tf!("You're on the latest version ({version})", version = theme::VERSION), false));
+                            }
+                            UpdateState::None
+                        }
+                        Err(e) => {
+                            if manual {
+                                self.status = Some((format!("{}\n{e}", tr("Couldn't check for updates")), true));
+                            }
+                            UpdateState::None
+                        }
+                    };
+                }
+                Msg::UpdateInstalled(result) => match result {
+                    Ok(()) => self.update = UpdateState::Restart,
+                    Err(e) => {
+                        self.update = UpdateState::None;
+                        self.status = Some((format!("{}\n{e}", tr("Couldn't install the update")), true));
+                    }
+                },
                 Msg::Pr(result) => match result {
                     Ok(url) => {
                         open_external(&url);
@@ -1261,14 +1308,56 @@ impl GcApp {
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
+        let mut update_clicked = false;
         egui::Panel::bottom("status").frame(Frame::NONE.fill(theme::BG).inner_margin(Margin::symmetric(10, 3))).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(RichText::new(theme::VERSION).small().color(theme::BRAND));
+                    let label = match &self.update {
+                        UpdateState::Available(a) => Some(tf!("v{version} available — Update", version = a.version())),
+                        UpdateState::Restart => Some(tr("Restart to finish updating").to_owned()),
+                        UpdateState::Installing => {
+                            ui.label(RichText::new(tr("Updating…")).small().color(theme::BRAND));
+                            ui.spinner();
+                            None
+                        }
+                        UpdateState::None | UpdateState::Checking => None,
+                    };
+                    if let Some(label) = label {
+                        let b = egui::Button::new(RichText::new(format!("{}  {label}", icons::ARROW_CIRCLE_UP)).small().color(Color32::WHITE)).fill(theme::BRAND);
+                        update_clicked = ui.add(b).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+                    }
                     ui.label(RichText::new(tf!("Profile: {name}", name = self.config.profile().name)).small().color(theme::TEXT_DIM));
                 });
             });
         });
+        if update_clicked {
+            match &self.update {
+                UpdateState::Available(update::Available::Download { .. }) => open_external(update::RELEASES_URL),
+                UpdateState::Available(a) => {
+                    let (version, notes) = (a.version().to_owned(), a.notes().unwrap_or_default().to_owned());
+                    self.dialog = Some((0, Dialog::Update { version, notes }));
+                }
+                UpdateState::Restart => update::relaunch(),
+                _ => {}
+            }
+        }
         self.toast(ui.ctx());
+    }
+
+    /// Arka planda yeni sürüme bakar; `manual` ise sonuç (güncelse de) bildirilir.
+    fn check_updates(&mut self, ctx: &egui::Context, manual: bool) {
+        if matches!(self.update, UpdateState::Checking | UpdateState::Installing) {
+            return;
+        }
+        self.update = UpdateState::Checking;
+        self.spawn(ctx, move || Msg::UpdateChecked { manual, result: update::check() });
+    }
+
+    /// Onaylanan güncellemeyi indirip kurar.
+    fn install_update(&mut self, ctx: &egui::Context) {
+        let UpdateState::Available(update::Available::Install(u)) = std::mem::replace(&mut self.update, UpdateState::Installing) else { return };
+        self.spawn(ctx, move || Msg::UpdateInstalled(update::install(&u)));
     }
 
     /// GitKraken gibi sol altta bildirim: başarı yeşil ve 4 sn sonra kapanır; hata kırmızı,
@@ -1346,6 +1435,8 @@ impl GcApp {
         let mut save_ws = None;
         let mut submit_clone = None;
         let mut finish_import = None;
+        let mut start_update = false;
+        let busy = self.tabs.iter().any(|t| t.busy.is_some());
         let profile_names: Vec<String> = self.config.profiles.iter().map(|p| p.name.clone()).collect();
         let modal = egui::Modal::new(egui::Id::unique("gc_dialog")).show(ctx, |ui| {
             ui.set_width(520.0);
@@ -1594,6 +1685,30 @@ impl GcApp {
                         Foot::None => {}
                     }
                 }
+                Dialog::Update { version, notes } => {
+                    dialog::head(
+                        ui,
+                        icons::ARROW_CIRCLE_UP,
+                        &tf!("Update to v{version}?", version),
+                        Some(tr("The update is downloaded, its signature verified, then installed; GitCachalot restarts.")),
+                    );
+                    if !notes.trim().is_empty() {
+                        egui::ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
+                            ui.label(RichText::new(notes.as_str()).color(theme::TEXT_DIM));
+                        });
+                    }
+                    if busy {
+                        dialog::warning(ui, tr("Wait for the running git operation to finish."));
+                    }
+                    match dialog::foot(ui, &[(tr("Update now"), Kind::Primary, !busy)], false) {
+                        Foot::Pick(_) => {
+                            start_update = true;
+                            keep = false;
+                        }
+                        Foot::Cancel => keep = false,
+                        Foot::None => {}
+                    }
+                }
                 Dialog::Workspace { edit, name, folder, all_profiles } => {
                     let title = if edit.is_some() { tr("Edit workspace") } else { tr("New workspace") };
                     dialog::head(ui, icons::FOLDER, title, Some(tr("The repos inside the folder (up to two levels deep) are listed on the start page automatically.")));
@@ -1640,6 +1755,9 @@ impl GcApp {
         }
         if keep {
             self.dialog = Some((tab_id, dialog));
+        }
+        if start_update {
+            self.install_update(ctx);
         }
         if let Some(items) = finish_import {
             self.finish_gitkraken_import(items);

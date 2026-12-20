@@ -1,8 +1,14 @@
 # Pushing a tag such as `v0.1.0` builds an installer for every platform and attaches it to
 # that tag's GitHub release:
 #   Windows: gitcachalot_<version>_x64-setup.exe
-#   macOS (Apple Silicon): .dmg
+#   macOS (Apple Silicon): .dmg, plus GitCachalot.app.tar.gz for in-app updates
 #   Linux: .deb (Debian/Ubuntu) and .tar.gz (other distributions, single binary)
+#
+# Automatic updates: with the UPDATER_PRIVATE_KEY and UPDATER_PRIVATE_KEY_PASSWORD secrets set
+# (the key must have a password, or signing waits for one), the packages are signed and a `latest.json` manifest is
+# attached to the release. The app checks
+# https://github.com/<owner>/<repo>/releases/latest/download/latest.json and verifies the
+# signature with the public key in crates/app/src/update.rs.
 name: Release
 
 on:
@@ -21,15 +27,35 @@ jobs:
         include:
           - os: windows-latest
             formats: nsis
+            update_key: windows-x86_64
+            update_format: nsis
+            update_file: "*-setup.exe"
           - os: macos-latest
-            formats: dmg
+            formats: app,dmg
+            update_key: macos-aarch64
+            update_format: app
+            update_file: "*.app.tar.gz"
           # shortcut: no AppImage; cargo-packager 0.11.8 writes AppRun with mode 0744, which current
           # appimagetool rejects. Once that's fixed, add appimage to formats and drop the tar.gz step.
+          # Without an AppImage, Linux builds only get notified of new versions.
           - os: ubuntu-22.04 # older glibc: the binary runs on more distributions
             formats: deb
     runs-on: ${{ matrix.os }}
+    env:
+      CARGO_PACKAGER_SIGN_PRIVATE_KEY: ${{ secrets.UPDATER_PRIVATE_KEY }}
+      CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD: ${{ secrets.UPDATER_PRIVATE_KEY_PASSWORD }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: Check that the tag matches Cargo.toml
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          if [ "${GITHUB_REF_NAME#v}" != "$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME doesn't match version $version in Cargo.toml"
+            exit 1
+          fi
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -42,6 +68,13 @@ jobs:
       - name: Install cargo-packager
         run: cargo install cargo-packager --locked
 
+      - name: Check signing secrets
+        if: env.CARGO_PACKAGER_SIGN_PRIVATE_KEY != '' && env.CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD == ''
+        shell: bash
+        run: |
+          echo "::error::UPDATER_PRIVATE_KEY is set but UPDATER_PRIVATE_KEY_PASSWORD is empty; signing would wait for a password"
+          exit 1
+
       - name: Package
         run: cargo packager --release -p gitcachalot -f ${{ matrix.formats }}
 
@@ -49,14 +82,29 @@ jobs:
         if: runner.os == 'Linux'
         run: tar -czf "dist/gitcachalot_${GITHUB_REF_NAME#v}_x86_64-linux.tar.gz" -C target/release gitcachalot
 
+      - name: Updater manifest entry
+        if: matrix.update_key != '' && env.CARGO_PACKAGER_SIGN_PRIVATE_KEY != ''
+        shell: bash
+        run: |
+          file=$(ls dist/${{ matrix.update_file }} | head -1)
+          name=$(basename "$file")
+          jq -n \
+            --arg key "${{ matrix.update_key }}" \
+            --arg url "https://github.com/${{ github.repository }}/releases/download/${GITHUB_REF_NAME}/${name}" \
+            --arg signature "$(cat "$file.sig")" \
+            --arg format "${{ matrix.update_format }}" \
+            '{($key): {url: $url, signature: $signature, format: $format}}' > "dist/update-${{ matrix.update_key }}.json"
+
       - uses: actions/upload-artifact@v4
         with:
           name: gitcachalot-${{ runner.os }}
           path: |
             dist/*.exe
             dist/*.dmg
+            dist/*.app.tar.gz
             dist/*.deb
             dist/*.tar.gz
+            dist/update-*.json
           if-no-files-found: error
 
       - name: Attach to release
@@ -66,5 +114,38 @@ jobs:
           files: |
             dist/*.exe
             dist/*.dmg
+            dist/*.app.tar.gz
             dist/*.deb
             dist/*.tar.gz
+
+  # Combines the per-platform entries into latest.json, the file the app checks for updates.
+  manifest:
+    needs: package
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: gitcachalot-*
+          merge-multiple: true
+          path: dist
+
+      - name: Build latest.json
+        run: |
+          if ! ls dist/update-*.json >/dev/null 2>&1; then
+            echo "::warning::No signed update entries (UPDATER_PRIVATE_KEY secret missing); skipping latest.json"
+            exit 0
+          fi
+          version="${GITHUB_REF_NAME#v}"
+          jq -s \
+            --arg version "$version" \
+            --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --arg notes "GitCachalot $version — https://github.com/${{ github.repository }}/releases/tag/${GITHUB_REF_NAME}" \
+            '{version: $version, pub_date: $date, notes: $notes, platforms: add}' dist/update-*.json > latest.json
+          cat latest.json
+
+      - name: Attach latest.json to release
+        if: hashFiles('latest.json') != ''
+        uses: softprops/action-gh-release@v2
+        with:
+          files: latest.json

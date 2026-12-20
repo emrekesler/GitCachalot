@@ -7,5 +7,5 @@ repository.workspace = true
 
 [dependencies]
 git2 = { version = "0.21.0", default-features = false }
-gc-graph = { version = "0.1.0", path = "../graph" }
+gc-graph = { path = "../graph" }
 notify = "9.0.0"

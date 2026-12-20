@@ -33,6 +33,7 @@ GitCachalot is a desktop Git client for developers who juggle many repositories 
 - **Workspaces** — point at a folder and every repository inside it is listed on the start page.
 - **Live updates** — the working tree is watched; changes show up without refreshing.
 - **Import from GitKraken** — bring over open tabs, recent repositories and git identity.
+- **Automatic updates** — new versions are downloaded, signature-checked and installed from inside the app.
 - **Translations** — English and Turkish; easy to add more.
 
 ## Install
@@ -45,6 +46,10 @@ Download the file for your system from the [latest release](https://github.com/e
 | macOS (Apple Silicon) | `.dmg` | Open it and drag GitCachalot to Applications. The app isn't notarized yet: if macOS blocks it, right-click the app → **Open**; if it says the app is damaged, run `xattr -cr /Applications/GitCachalot.app`. |
 | Debian / Ubuntu | `.deb` | `sudo apt install ./gitcachalot_<version>_amd64.deb` (installs `git` too). |
 | Other Linux | `.tar.gz` | `tar -xzf gitcachalot_<version>_x86_64-linux.tar.gz` and run `./gitcachalot`. |
+
+### Updates
+
+GitCachalot checks for a new version at startup (or from **Settings → General → Check for updates**). On Windows and macOS, click the update button in the bottom-right corner: the update is downloaded, its signature is verified and it is installed, then the app restarts. On Linux the button opens the download page.
 
 ## Build from source
 
@@ -73,7 +78,9 @@ English is the base language: strings are written in English in the code and use
 
 1. Bump `version` under `[workspace.package]` in `Cargo.toml` and commit.
 2. Push a matching tag: `git tag v0.2.0 && git push origin v0.2.0`
-3. GitHub Actions (`.github/workflows/release.yml`) builds the Windows, macOS and Linux packages and attaches them to the release.
+3. GitHub Actions (`.github/workflows/release.yml`) builds the Windows, macOS and Linux packages, signs them and attaches them to the release together with `latest.json`, which installed apps use to update themselves.
+
+Signing needs two repository secrets: `UPDATER_PRIVATE_KEY` and `UPDATER_PRIVATE_KEY_PASSWORD`. Create a key pair with `cargo packager signer generate --path updater.key --password <password>`, store the private key and password as those secrets, and put the public key (`updater.key.pub`) in `PUBKEY` in `crates/app/src/update.rs`. Never commit the private key.
 
 To package locally: `cargo install cargo-packager --locked`, then `cargo packager --release -p gitcachalot` (output in `dist/`).
 

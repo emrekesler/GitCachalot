@@ -6,13 +6,14 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+cargo-packager-updater = "0.2.3"
 chrono = { version = "0.4.46", default-features = false, features = ["clock", "std"] }
 dirs = "7.0.0"
 eframe = { version = "0.38.1", features = ["persistence"] }
 egui-phosphor = "0.15.0"
 egui_extras = { version = "0.38.1", features = ["http", "image", "svg"] }
-gc-git = { version = "0.1.0", path = "../git" }
-gc-graph = { version = "0.1.0", path = "../graph" }
+gc-git = { path = "../git" }
+gc-graph = { path = "../graph" }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 keyring = "4.2.0"
 rfd = "0.18.0"
