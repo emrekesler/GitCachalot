@@ -75,12 +75,15 @@ pub struct UiState {
     /// Son seçilen diff görünümü: File View mi, yan yana mı.
     pub diff_full_file: bool,
     pub diff_split: bool,
+    /// Sol paneldeki bölümlerin ayraç sürüklenerek verilen yükseklikleri (LOCAL, REMOTE, STASHES,
+    /// PULL REQUESTS); 0 = ayarlanmadı (TOML dizide boş değer tutamıyor).
+    pub section_heights: [f32; 4],
 }
 
 impl Default for UiState {
     fn default() -> Self {
         // STASHES varsayılan kapalı; GitKraken gibi alttaki yığında durur.
-        Self { collapsed_sections: vec!["sec:stash".into()], collapsed_folders: Default::default(), path_view: false, diff_full_file: false, diff_split: true }
+        Self { collapsed_sections: vec!["sec:stash".into()], collapsed_folders: Default::default(), path_view: false, diff_full_file: false, diff_split: true, section_heights: [0.0; 4] }
     }
 }
 

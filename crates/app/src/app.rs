@@ -238,6 +238,8 @@ pub struct GcApp {
     ws_repos: HashMap<PathBuf, Vec<RepoInfo>>,
     ws_scanning: HashSet<PathBuf>,
     update: UpdateState,
+    /// Sürükleme sırasında değişen, henüz diske yazılmamış arayüz tercihleri.
+    ui_unsaved: bool,
 }
 
 /// Otomatik güncellemenin durumu (sağ altta gösterilir).
@@ -282,6 +284,7 @@ impl GcApp {
             ws_repos: HashMap::new(),
             ws_scanning: HashSet::new(),
             update: UpdateState::None,
+            ui_unsaved: false,
         };
         app.open_profile_tabs();
         if update::enabled() {
@@ -343,11 +346,16 @@ impl GcApp {
         let t = &mut self.tabs[i].ui;
         t.collapsed = ui.collapsed_sections.iter().chain(folders).cloned().collect();
         t.path_view = ui.path_view;
+        t.section_user_h = ui.section_heights.map(|h| (h > 0.0).then_some(h));
     }
 
     /// Aktif sekmedeki açma/kapama ve görünüm seçimlerini kalıcı tercihlere yazar; bölümler ve
     /// Tree/Path tüm repolarda ortak olduğundan diğer sekmelere de uygulanır. Değişiklik varsa kaydeder.
-    fn sync_ui_state(&mut self) {
+    /// `dragging`: fare basılıyken (ayraç sürükleme) değişiklik bellekte tutulur, bırakınca bir kez kaydedilir.
+    fn sync_ui_state(&mut self, dragging: bool) {
+        if !dragging && std::mem::take(&mut self.ui_unsaved) {
+            self.save_config();
+        }
         let mut next = self.config.ui.clone();
         if let Some(t) = self.tabs.get_mut(self.active) {
             let mut sections: Vec<String> = t.ui.collapsed.iter().filter(|k| UiState::is_section(k)).cloned().collect();
@@ -362,6 +370,7 @@ impl GcApp {
                 next.collapsed_folders.insert(key, folders);
             }
             next.path_view = t.ui.path_view;
+            next.section_heights = t.ui.section_user_h.map(|h| h.unwrap_or(0.0));
             // Yalnız kullanıcı seçince: başka sekmede açık kalmış eski bir diff tercihi ezmesin.
             if let Some(dv) = &mut t.diff
                 && std::mem::take(&mut dv.view_changed)
@@ -377,13 +386,18 @@ impl GcApp {
         for (n, t) in self.tabs.iter_mut().enumerate() {
             if n != self.active {
                 t.ui.path_view = self.config.ui.path_view;
+                t.ui.section_user_h = self.config.ui.section_heights.map(|h| (h > 0.0).then_some(h));
                 if sections_changed {
                     t.ui.collapsed.retain(|k| !UiState::is_section(k));
                     t.ui.collapsed.extend(self.config.ui.collapsed_sections.iter().cloned());
                 }
             }
         }
-        self.save_config();
+        if dragging {
+            self.ui_unsaved = true;
+        } else {
+            self.save_config();
+        }
     }
 
     fn save_tabs(&mut self) {
@@ -1968,7 +1982,7 @@ impl eframe::App for GcApp {
         for a in actions {
             self.apply(&ctx, a);
         }
-        self.sync_ui_state();
+        self.sync_ui_state(ctx.input(|i| i.pointer.any_down()));
     }
 }
 

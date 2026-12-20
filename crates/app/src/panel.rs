@@ -205,6 +205,7 @@ fn commit(ui: &mut egui::Ui, st: &mut TabUi, d: &CommitDetails, avatars: &mut Av
     ui.add_space(6.0);
 
     let (summary, body) = split_message(&d.message);
+    let (body, co_authors) = co_authors(body);
     Frame::NONE
         .fill(theme::INPUT)
         .stroke(Stroke::new(1.0, theme::BORDER))
@@ -218,7 +219,7 @@ fn commit(ui: &mut egui::Ui, st: &mut TabUi, d: &CommitDetails, avatars: &mut Av
                 ui.label(RichText::new(summary).size(16.0).color(theme::TEXT));
                 if !body.is_empty() {
                     ui.add_space(8.0);
-                    ui.label(RichText::new(body).size(14.0).color(theme::TEXT_DIM));
+                    ui.label(RichText::new(&body).size(14.0).color(theme::TEXT_DIM));
                 }
             });
         });
@@ -239,6 +240,19 @@ fn commit(ui: &mut egui::Ui, st: &mut TabUi, d: &CommitDetails, avatars: &mut Av
             ui.label(RichText::new(format!("{}:", t("parent"))).size(13.0).color(theme::TEXT_DIM));
         });
     });
+    if !co_authors.is_empty() {
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("{}:", t("Co-authors"))).size(13.0).color(theme::TEXT_DIM));
+            for (name, email) in &co_authors {
+                let (rect, resp) = ui.allocate_exact_size(vec2(22.0, 22.0), egui::Sense::hover());
+                // Sıfır SHA: commit üzerinden değil, e-postayla aranır (commit yalnız ana yazarı bilir).
+                let url = avatars.url(ui.ctx(), email, gc_git::Oid::ZERO_SHA1);
+                avatar::paint(ui, rect, url.as_deref(), name, theme::ACCENT);
+                resp.on_hover_text(format!("{name} <{email}>"));
+            }
+        });
+    }
     ui.add_space(10.0);
 
     let count = |c: Change| d.files.iter().filter(|f| f.change == c).count();
@@ -434,11 +448,41 @@ fn render_dir(
     }
 }
 
+/// Gövdeden `Co-authored-by: Ad <e-posta>` satırlarını (git trailer'ı, büyük/küçük harf fark etmez)
+/// ayırır: (kalan gövde, [(ad, e-posta)]).
+fn co_authors(body: &str) -> (String, Vec<(String, String)>) {
+    const KEY: &str = "co-authored-by:";
+    let (mut rest, mut found) = (Vec::new(), Vec::new());
+    for line in body.lines() {
+        let l = line.trim();
+        let parsed = l.get(..KEY.len()).filter(|p| p.eq_ignore_ascii_case(KEY)).and_then(|_| {
+            let (name, email) = l[KEY.len()..].rsplit_once('<')?;
+            Some((name.trim().to_owned(), email.trim_end_matches('>').trim().to_owned()))
+        });
+        match parsed {
+            Some(c) => found.push(c),
+            None => rest.push(line),
+        }
+    }
+    (rest.join("\n").trim_end().to_owned(), found)
+}
+
 /// İlk satır özet, boş satırdan sonrası gövde.
 fn split_message(msg: &str) -> (&str, &str) {
     let msg = msg.trim();
     match msg.split_once('\n') {
         Some((s, b)) => (s.trim(), b.trim()),
         None => (msg, ""),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn co_author_trailers_are_split_off() {
+        let (body, found) = super::co_authors("Detay\n\nCo-Authored-By: Claude <noreply@anthropic.com>\nco-authored-by: Ali Veli <ali@x.com>");
+        assert_eq!(body, "Detay");
+        assert_eq!(found, vec![("Claude".into(), "noreply@anthropic.com".into()), ("Ali Veli".into(), "ali@x.com".into())]);
+        assert_eq!(super::co_authors("Sadece metin").1, Vec::<(String, String)>::new());
     }
 }

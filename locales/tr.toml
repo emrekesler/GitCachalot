@@ -247,6 +247,7 @@
 "Stage Changes to Commit" = "Stage Changes to Commit"
 "Commit changes to {staged} files" = "{staged} dosyayı commit'le"
 "authored" = "authored"
+"Co-authors" = "Ortak yazarlar"
 "parent" = "parent"
 "modified" = "değişti"
 "added" = "eklendi"

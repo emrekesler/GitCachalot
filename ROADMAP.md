@@ -24,5 +24,5 @@
 - [ ] Large repositories: incremental graph and reading through `gix` (11k commits load in ~250 ms, 87k in ~730 ms today)
 - [ ] Verify the Linux UI on a desktop and the macOS build on a Mac
 - [ ] AppImage package (would also enable automatic updates on Linux)
-- [ ] Code signing (Windows SmartScreen, macOS notarization)
+- [ ] Code signing: Windows via SignPath Foundation (free for OSI-licensed projects) or an OV certificate; macOS notarization (Apple Developer Program)
 - [ ] Visual polish pass

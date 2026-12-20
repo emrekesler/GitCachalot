@@ -1,5 +1,6 @@
 //! Commit yazarı avatarları. Sıra: GitHub noreply adresi → GitHub commit API'si (aktif profilin
-//! token'ı, böylece şirket e-postasının GitHub fotoğrafı da bulunur) → Gravatar → baş harfler.
+//! token'ı varsa onunla, yoksa token'sız; böylece şirket e-postasının GitHub fotoğrafı da bulunur)
+//! → Gravatar → baş harfler.
 //! E-posta → URL eşlemesi diskte önbelleklenir; resimleri `egui_extras` http yükleyicisi indirir.
 
 use std::collections::{HashMap, HashSet};
@@ -83,7 +84,8 @@ impl Avatars {
 }
 
 fn cache_file() -> Option<PathBuf> {
-    Some(dirs::cache_dir()?.join("GitCachalot").join("avatars.json"))
+    // v2: eski önbellek, token yokken kalıcı yazılmış Gravatar sonuçları yüzünden GitHub'ı hiç denemiyordu.
+    Some(dirs::cache_dir()?.join("GitCachalot").join("avatars-v2.json"))
 }
 
 fn start_workers(ctx: &egui::Context) -> (Sender<Request>, Receiver<Resolved>) {
@@ -113,14 +115,20 @@ fn resolve(req: &Request) -> (Option<String>, bool) {
     if let Some(url) = noreply_url(&req.email) {
         return (Some(url), true);
     }
-    if let (Some((owner, repo)), Some(token)) = (&req.github, &req.token) {
-        match github_avatar(owner, repo, req.sha, token) {
-            Ok(Some(url)) => return (Some(url), true),
-            Ok(None) => {}
-            Err(()) => return (Some(gravatar_url(&req.email)), false),
-        }
+    // Gravatar yalnız GitHub "bu e-posta bir hesaba bağlı değil" dediyse kalıcı yazılır; GitHub'a
+    // sorulamadıysa (GitHub dışı repo, ağ hatası, token'sız istek sınırı) sonraki açılışta yeniden denenir.
+    // Sıfır SHA: commit'i olmayan kişi (co-author); commit API'si yalnız ana yazarı döndürdüğü için
+    // e-postayla GitHub'daki herkese açık commit'lerden aranır.
+    let lookup = if req.sha.is_zero() {
+        Some(github_avatar_by_email(&req.email, req.token.as_deref()))
+    } else {
+        req.github.as_ref().map(|(owner, repo)| github_avatar(owner, repo, req.sha, req.token.as_deref()))
+    };
+    match lookup {
+        Some(Ok(Some(url))) => (Some(url), true),
+        Some(Ok(None)) => (Some(gravatar_url(&req.email)), true),
+        _ => (Some(gravatar_url(&req.email)), false),
     }
-    (Some(gravatar_url(&req.email)), true)
 }
 
 /// `123+kullanici@users.noreply.github.com` → GitHub avatarı.
@@ -139,15 +147,27 @@ fn gravatar_url(email: &str) -> String {
 }
 
 /// Commit'in GitHub kullanıcısının avatarı; e-posta bir hesaba bağlı değilse `Ok(None)`.
-fn github_avatar(owner: &str, repo: &str, sha: Oid, token: &str) -> Result<Option<String>, ()> {
+/// Token'sız istek yalnız herkese açık repolarda ve saatte 60 istekle çalışır.
+fn github_avatar(owner: &str, repo: &str, sha: Oid, token: Option<&str>) -> Result<Option<String>, ()> {
     let url = format!("https://api.github.com/repos/{owner}/{repo}/commits/{sha}");
-    let mut resp = crate::github::headers(crate::github::api().get(&url), Some(token)).call().map_err(drop)?;
+    let mut resp = crate::github::headers(crate::github::api().get(&url), token).call().map_err(drop)?;
     // Erişim yok/geçici hata: kalıcı sonuç sayma, sonraki açılışta yeniden dene.
     if resp.status() != 200 {
         return Err(());
     }
     let json: serde_json::Value = resp.body_mut().read_json().map_err(drop)?;
     Ok(json["author"]["avatar_url"].as_str().map(|u| format!("{u}&s=64")))
+}
+
+/// Bu e-postayla yazılmış herkese açık bir GitHub commit'inin yazar avatarı; hiç yoksa `Ok(None)`.
+fn github_avatar_by_email(email: &str, token: Option<&str>) -> Result<Option<String>, ()> {
+    let url = format!("https://api.github.com/search/commits?q=author-email:{}&per_page=1", email.replace('+', "%2B"));
+    let mut resp = crate::github::headers(crate::github::api().get(&url), token).call().map_err(drop)?;
+    if resp.status() != 200 {
+        return Err(());
+    }
+    let json: serde_json::Value = resp.body_mut().read_json().map_err(drop)?;
+    Ok(json["items"][0]["author"]["avatar_url"].as_str().map(|u| format!("{u}&s=64")))
 }
 
 /// Daire avatar; resim hazır değilse veya yoksa renkli daire üzerinde baş harfler.
