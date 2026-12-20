@@ -2,6 +2,8 @@
 name = "gc-git"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+repository.workspace = true
 
 [dependencies]
 git2 = { version = "0.21.0", default-features = false }

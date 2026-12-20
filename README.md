@@ -14,6 +14,7 @@
   <a href="https://github.com/emrekesler/GitCachalot/actions/workflows/release.yml"><img src="https://github.com/emrekesler/GitCachalot/actions/workflows/release.yml/badge.svg" alt="Release build"></a>
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-blue" alt="Windows, macOS and Linux">
   <img src="https://img.shields.io/badge/built%20with-Rust-orange" alt="Built with Rust">
+  <a href="#license"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-green" alt="License: MIT OR Apache-2.0"></a>
 </p>
 
 GitCachalot is a desktop Git client for developers who juggle many repositories and more than one identity. It starts instantly, stays responsive on large histories, and keeps work and personal accounts strictly apart.
@@ -79,3 +80,14 @@ To package locally: `cargo install cargo-packager --locked`, then `cargo package
 ## Roadmap
 
 See [ROADMAP.md](ROADMAP.md).
+
+## License
+
+Licensed under either of
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE) or <https://www.apache.org/licenses/LICENSE-2.0>)
+- MIT license ([LICENSE-MIT](LICENSE-MIT) or <https://opensource.org/licenses/MIT>)
+
+at your option.
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in the work by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.
