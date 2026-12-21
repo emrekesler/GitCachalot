@@ -78,12 +78,15 @@ pub struct UiState {
     /// Sol paneldeki bölümlerin ayraç sürüklenerek verilen yükseklikleri (LOCAL, REMOTE, STASHES,
     /// PULL REQUESTS); 0 = ayarlanmadı (TOML dizide boş değer tutamıyor).
     pub section_heights: [f32; 4],
+    /// Commit listesinde elle ayarlanan kolon genişlikleri (refs, graph, author, date, sha); 0 = otomatik.
+    #[serde(default)]
+    pub graph_columns: [f32; 5],
 }
 
 impl Default for UiState {
     fn default() -> Self {
         // STASHES varsayılan kapalı; GitKraken gibi alttaki yığında durur.
-        Self { collapsed_sections: vec!["sec:stash".into()], collapsed_folders: Default::default(), path_view: false, diff_full_file: false, diff_split: true, section_heights: [0.0; 4] }
+        Self { collapsed_sections: vec!["sec:stash".into()], collapsed_folders: Default::default(), path_view: false, diff_full_file: false, diff_split: true, section_heights: [0.0; 4], graph_columns: [0.0; 5] }
     }
 }
 

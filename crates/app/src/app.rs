@@ -1976,7 +1976,13 @@ impl eframe::App for GcApp {
                     } else if let Some(dv) = tab.diff.as_mut() {
                         diff_view::show(ui, dv, &mut actions);
                     } else {
-                        graph_view::show(ui, &snap, tab.selected, &tab.ui.summary, &mut tab.scroll_to, &mut self.avatars, &mut actions);
+                        let before = self.config.ui.graph_columns;
+                        let widths = &mut self.config.ui.graph_columns;
+                        graph_view::show(ui, &snap, tab.selected, &tab.ui.summary, &mut tab.scroll_to, widths, &mut self.avatars, &mut actions);
+                        // Sürükleme bitince kaydedilir (sync_ui_state).
+                        if self.config.ui.graph_columns != before {
+                            self.ui_unsaved = true;
+                        }
                     }
                 });
             }

@@ -22,7 +22,14 @@ const LANE_W: f32 = 24.0;
 const NODE_R: f32 = 11.0;
 const FONT: f32 = 14.0;
 
-/// Kolonların x aralıkları. Dar pencerede GitKraken gibi önce yazar, tarih, ref ve sha kolonları
+/// Kullanıcının başlıktaki ayraçları sürükleyerek verdiği genişlikler: refs, graph, author, date, sha
+/// (0 = otomatik). Mesaj kolonu kalan alanı alır.
+pub type ColWidths = [f32; 5];
+
+/// Bir kolonun sürüklenerek inebileceği en küçük genişlik; altında içerik kesilir.
+const COL_MIN: f32 = 16.0;
+
+/// Kolonların x aralıkları. Dar pencerede önce yazar, tarih, ref ve sha kolonları
 /// en küçük genişliklerine iner; mesaj kolonu her zaman en az `MSG_MIN` kalır.
 struct Cols {
     refs: (f32, f32),
@@ -36,9 +43,10 @@ struct Cols {
 const MSG_MIN: f32 = 140.0;
 
 impl Cols {
-    fn new(rect: Rect, graph_w: f32) -> Self {
-        // (istenen, en küçük): refs, author, date, sha, graph
-        let mut w = [(210.0, 70.0), (160.0, 34.0), (150.0, 60.0), (76.0, 0.0), (graph_w, graph_w.min(80.0))];
+    fn new(rect: Rect, graph_w: f32, user: &ColWidths) -> Self {
+        // (istenen, en küçük): refs, author, date, sha, graph; elle verilen genişlik varsayılanın yerine geçer.
+        let pick = |i: usize, def: f32, min: f32| if user[i] > 0.0 { (user[i], min.min(user[i])) } else { (def, min) };
+        let mut w = [pick(0, 210.0, 70.0), pick(2, 160.0, 34.0), pick(3, 150.0, 60.0), pick(4, 76.0, 0.0), pick(1, graph_w, graph_w.min(80.0))];
         let mut deficit = w.iter().map(|c| c.0).sum::<f32>() + MSG_MIN - rect.width();
         for c in &mut w {
             if deficit <= 0.0 {
@@ -63,6 +71,7 @@ impl Cols {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn show(
     ui: &mut egui::Ui,
     snap: &RepoSnapshot,
@@ -70,11 +79,13 @@ pub fn show(
     // Sağ panelde yazılmakta olan commit özeti; WIP satırında gösterilir.
     wip_summary: &str,
     scroll_to: &mut Option<usize>,
+    widths: &mut ColWidths,
     avatars: &mut Avatars,
     actions: &mut Vec<Action>,
 ) {
     let graph_w = (snap.graph.max_cols as f32 * LANE_W + 12.0).clamp(64.0, 320.0);
-    header(ui, graph_w);
+    header(ui, graph_w, widths);
+    let widths = &*widths;
 
     let n = snap.commits.len();
     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
@@ -84,7 +95,7 @@ pub fn show(
     }
     area.show_rows(ui, ROW_H, n, |ui, range| {
         for i in range.clone() {
-            row(ui, snap, i, graph_w, selected, wip_summary, avatars, actions);
+            row(ui, snap, i, graph_w, widths, selected, wip_summary, avatars, actions);
         }
         if range.end >= n && snap.has_more {
             actions.push(Action::LoadMore);
@@ -92,11 +103,32 @@ pub fn show(
     });
 }
 
-fn header(ui: &mut egui::Ui, graph_w: f32) {
+fn header(ui: &mut egui::Ui, graph_w: f32, widths: &mut ColWidths) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEADER_H), Sense::hover());
     let p = ui.painter_at(rect);
     p.rect_filled(rect, 0.0, theme::c().header);
-    let c = Cols::new(rect, graph_w);
+    let c = Cols::new(rect, graph_w, widths);
+    // Kolon ayraçları: (x, hangi genişlik, sağa çekince büyür mü). Sağa dayalı kolonlar sola çekilince büyür.
+    // Çift tıklama otomatik genişliğe döndürür.
+    for (x, i, grows_right, now) in [
+        (c.refs.1, 0, true, c.refs.1 - c.refs.0),
+        (c.graph.1, 1, true, c.graph.1 - c.graph.0),
+        (c.author.0, 2, false, c.author.1 - c.author.0),
+        (c.date.0, 3, false, c.date.1 - c.date.0),
+        (c.sha.0, 4, false, c.sha.1 - c.sha.0),
+    ] {
+        let hit = Rect::from_center_size(pos2(x, rect.center().y), vec2(8.0, HEADER_H));
+        let r = ui.interact(hit, ui.scope_id().with(("col_resize", i)), Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+        if r.double_clicked() {
+            widths[i] = 0.0;
+        } else if r.dragged() {
+            let dx = r.drag_delta().x;
+            let base = if widths[i] > 0.0 { widths[i] } else { now };
+            widths[i] = (base + if grows_right { dx } else { -dx }).clamp(COL_MIN, 900.0);
+        }
+        let color = if r.hovered() || r.dragged() { theme::c().accent } else { theme::c().border };
+        p.vline(x, rect.y_range().shrink(5.0), Stroke::new(if r.hovered() || r.dragged() { 2.0 } else { 1.0 }, color));
+    }
     let y = rect.center().y;
     for ((x0, x1), title, icon) in [
         (c.refs, t("BRANCH / TAG"), icons::GIT_BRANCH),
@@ -113,7 +145,9 @@ fn header(ui: &mut egui::Ui, graph_w: f32) {
         let font = FontId::proportional(11.0);
         let fits = p.layout_no_wrap(title.to_owned(), font.clone(), theme::c().text_dim).size().x + 16.0 < x1 - x0;
         let (text, x) = if fits { (title, x0 + 8.0) } else { (icon, x0 + 8.0) };
-        p.text(pos2(x, y), Align2::LEFT_CENTER, text, font, theme::c().text_dim);
+        // Başlık yazısı kolonun dışına taşmaz.
+        let cp = p.with_clip_rect(Rect::from_x_y_ranges(x0..=x1 - 4.0, rect.y_range()));
+        cp.text(pos2(x, y), Align2::LEFT_CENTER, text, font, theme::c().text_dim);
     }
 }
 
@@ -123,6 +157,7 @@ fn row(
     snap: &RepoSnapshot,
     i: usize,
     graph_w: f32,
+    widths: &ColWidths,
     selected: Option<Oid>,
     wip_summary: &str,
     avatars: &mut Avatars,
@@ -130,7 +165,7 @@ fn row(
 ) {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click_and_drag());
     let (c, g) = (&snap.commits[i], &snap.graph.rows[i]);
-    let cols = Cols::new(rect, graph_w);
+    let cols = Cols::new(rect, graph_w, widths);
     let p = ui.painter_at(rect);
     let color = theme::lane(g.col);
     let node = pos2(cols.lane_x(g.col), rect.center().y);
@@ -149,14 +184,17 @@ fn row(
     }
     p.rect_filled(Rect::from_x_y_ranges(bar_x - 3.0..=bar_x, inner.y_range()), 0.0, color);
     if let Some(labels) = snap.refs.get(&c.id) {
-        draw_refs(&p, inner, &cols, labels, color, node.x);
+        // Etiket ve düğüme uzanan çizgi ref ve graph kolonlarının dışına taşmaz.
+        let rp = p.with_clip_rect(Rect::from_x_y_ranges(cols.refs.0..=bar_x - 3.0, rect.y_range()));
+        draw_refs(&rp, inner, &cols, labels, color, node.x);
     }
 
     // Graph kolonuna sığmayan lane'ler kesilir (mesajın üstüne taşmasın).
     let gp = p.with_clip_rect(Rect::from_x_y_ranges(cols.graph.0..=bar_x - 3.0, rect.y_range()));
     draw_edges(&gp, g, rect, &cols);
     if node.x < bar_x - 3.0 {
-        if c.is_wip() || c.parents.len() > 1 {
+        // Avatar kırpılamadığı için kolona tam sığmıyorsa yerine küçük düğüm (o da kırpılır).
+        if c.is_wip() || c.parents.len() > 1 || node.x + NODE_R > bar_x - 3.0 || node.x - NODE_R < cols.graph.0 {
             draw_node(&gp, c, node, color);
         } else {
             let url = avatars.url(ui.ctx(), &c.email, c.id);
@@ -173,7 +211,10 @@ fn row(
         wip_cell(&p, cols.msg, y, body, (text, dim), wip_summary, snap);
     } else {
         cell(&p, cols.msg, y, &c.summary, body.clone(), text);
-        if cols.author.1 - cols.author.0 < 60.0 {
+        let author_w = cols.author.1 - cols.author.0;
+        if author_w < 30.0 {
+            // Avatar sığmayacak kadar dar: boş kalır.
+        } else if author_w < 60.0 {
             // Dar kolon: yazar adı yerine avatar.
             let url = avatars.url(ui.ctx(), &c.email, c.id);
             let r = Rect::from_center_size(pos2(cols.author.0 + 16.0, y), vec2(20.0, 20.0));
@@ -255,19 +296,22 @@ fn draw_refs(p: &Painter, rect: Rect, cols: &Cols, labels: &[RefLabel], color: C
     job.wrap = TextWrapping { max_width: max_w - 12.0, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
     let galley = p.layout_job(job);
     let pill = Rect::from_min_size(pos2(cols.refs.0 + 4.0, rect.top()), vec2(galley.size().x + 12.0, rect.height()));
+    // Etiket ref kolonunda kalır; kolon daraldıkça kesilir.
+    let full = p;
+    let p = &p.with_clip_rect(Rect::from_x_y_ranges(cols.refs.0..=cols.refs.1 - 2.0, rect.y_range()).intersect(p.clip_rect()));
     p.rect_filled(pill, 3.0, color.gamma_multiply(0.5));
     if labels[0].is_head {
         p.rect_stroke(pill, 3.0, Stroke::new(1.0, color), StrokeKind::Inside);
     }
     p.galley(pos2(pill.left() + 6.0, y - galley.size().y / 2.0), galley, theme::c().text_strong);
-    let mut end = pill.right();
+    let mut end = pill.right().min(cols.refs.1 - 2.0);
     if extra > 0 {
         let r = p.text(pos2(end + 4.0, y), Align2::LEFT_CENTER, format!("+{extra}"), FontId::proportional(12.0), theme::c().text_dim);
         end = r.right();
     }
     let stop = (node_x - NODE_R).min(cols.graph.1);
     if end + 2.0 < stop {
-        p.line_segment([pos2(end + 2.0, y), pos2(stop, y)], Stroke::new(1.5, color.gamma_multiply(0.8)));
+        full.line_segment([pos2(end + 2.0, y), pos2(stop, y)], Stroke::new(1.5, color.gamma_multiply(0.8)));
     }
 }
 
