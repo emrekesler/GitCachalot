@@ -38,7 +38,7 @@
  --ease:cubic-bezier(.16,1,.3,1);--shade:light-dark(#17234026,#00000080);--k:1;
  --slab:light-dark(var(--panel),color-mix(in srgb,var(--panel-hi) 65%,var(--panel)));
 }
-/* The site's own theme, from its first design. */
+/* The site's default, NIGHT_SEA in crates/app/src/theme.rs. */
 [data-theme=sea-dark]{
  --bg:#080f19;--panel:#101b27;--panel-hi:#1b2a39;--toolbar:#0c1622;--toolbar-hi:#101b27;--toolbar-hover:#223041;--header:#060c15;--input:#0a131e;--border:#263a4a;
  --row-selected:#123737;--row-hover:#14212e;--checked-out:#123737;--warning-bg:#4a3417;--text:#dce7f0;--text-dim:#a2b3c4;--text-disabled:#6f8294;--text-strong:#f2f7fb;--selected-text:#e9fffa;--accent:#45e1c8;

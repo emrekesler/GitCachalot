@@ -163,6 +163,23 @@ pub const STUDIO_DARK: Palette = Palette {
     ..DARK
 };
 
+/// Web sitesinin renkleri; değerler `site/main.css` içindeki `sea-dark` ile aynı.
+pub const NIGHT_SEA: Palette = Palette {
+    bg: rgb(0x080f19), panel: rgb(0x101b27), panel_hi: rgb(0x1b2a39),
+    toolbar: rgb(0x0c1622), toolbar_hi: rgb(0x101b27), toolbar_hover: rgb(0x223041),
+    header: rgb(0x060c15), input: rgb(0x0a131e), border: rgb(0x263a4a),
+    row_selected: rgb(0x123737), row_hover: rgb(0x14212e), checked_out: rgb(0x123737), warning_bg: rgb(0x4a3417),
+    text: rgb(0xdce7f0), text_dim: rgb(0xa2b3c4), text_disabled: rgb(0x6f8294),
+    text_strong: rgb(0xf2f7fb), selected_text: rgb(0xe9fffa), accent: rgb(0x45e1c8),
+    green: rgb(0x6fdc9f), red: rgb(0xff9d92), orange: rgb(0xff9659), yellow: rgb(0xffd166),
+    add_bg: rgb(0x0f3a33), del_bg: rgb(0x43242a), incoming: rgb(0xff9659), outgoing: rgb(0x6fdc9f),
+    lanes: [
+        rgb(0x45e1c8), rgb(0x69b7ff), rgb(0xb79bff), rgb(0xff9659), rgb(0xff7fa8),
+        rgb(0x4fc3e8), rgb(0xffb86b), rgb(0x9fe06a), rgb(0xe08bff), rgb(0xffd166),
+    ],
+    ..DARK
+};
+
 fn color(key: &str, value: &toml::Value) -> Result<Color32, String> {
     let s = value.as_str().ok_or_else(|| format!("{key}: expected a \"#rrggbb\" string"))?;
     let hex = s.strip_prefix('#').filter(|h| h.len() == 6).and_then(|h| u32::from_str_radix(h, 16).ok());
@@ -189,8 +206,8 @@ pub fn lane_ink(color: Color32) -> Color32 {
 }
 
 /// Yerleşik temalar; ad config'te saklanır.
-pub const BUILT_IN: [(&str, &Palette); 4] = [
-    ("Studio Light", &STUDIO_LIGHT), ("Studio Dark", &STUDIO_DARK),
+pub const BUILT_IN: [(&str, &Palette); 5] = [
+    ("Studio Light", &STUDIO_LIGHT), ("Studio Dark", &STUDIO_DARK), ("Night Sea", &NIGHT_SEA),
     ("Dark", &DARK), ("Light", &LIGHT),
 ];
 

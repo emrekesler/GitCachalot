@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>GitCachalot: a free, native Git client</title>
-<meta name="description" content="A free, native Git client for Windows, macOS and Linux. Merge by dragging, stage single lines, rebase and resolve conflicts." data-tr="Windows, macOS ve Linux için ücretsiz, native Git istemcisi. Sürükleyerek merge et, satır satır stage’le, rebase yap, çakışma çöz.">
+<meta name="description" content="A free, native Git client for Windows, macOS and Linux. Merge by dragging, stage single lines, rebase and resolve conflicts." data-tr="Windows, macOS ve Linux için ücretsiz, native Git istemcisi. Sürükleyerek merge et, satır satır stage’le, rebase yap, conflict çöz.">
 <link rel="icon" href="../logo/icons/256x256.png">
 <link rel="preload" href="../crates/app/assets/fonts/OpenSans-Semibold.ttf" as="font" type="font/ttf" crossorigin>
 <link rel="stylesheet" href="./main.css">
@@ -35,7 +35,7 @@
 <div class="prefs">
 <button type="button" id="theme" aria-label="Dark theme"><svg aria-hidden="true"><use href="#moon"/></svg></button>
 <button type="button" id="language" aria-label="Türkçeye geç">TR</button>
-<a href="https://github.com/emrekesler/GitCachalot"><svg aria-hidden="true"><use href="#github"/></svg><span>GitHub</span></a>
+<a href="https://github.com/emrekesler/GitCachalot" target="_blank" rel="noopener"><svg aria-hidden="true"><use href="#github"/></svg><span>GitHub</span></a>
 </div>
 </nav></header>
 
@@ -43,9 +43,9 @@
 <section class="hero" id="top">
 <div class="wrap">
 <div class="copy">
-<h1 data-tr="Git geçmişini parçalarına ayır">Take your Git history apart</h1>
+<h1 data-tr="Git geçmişin derin. İçine dal.">Your Git history runs deep. Dive in.</h1>
 <p data-tr="GitCachalot; Windows, macOS ve Linux için ücretsiz, native bir Git istemcisi.">GitCachalot is a free, native Git client for Windows, macOS and Linux.</p>
-<a class="primary" href="https://github.com/emrekesler/GitCachalot/releases/latest"><svg aria-hidden="true"><use href="#down"/></svg><span data-tr="Son sürümü indir">Download latest release</span></a>
+<a class="primary" href="https://github.com/emrekesler/GitCachalot/releases/latest" target="_blank" rel="noopener"><svg aria-hidden="true"><use href="#down"/></svg><span data-tr="Son sürümü indir">Download latest release</span></a>
 </div>
 </div>
 <div class="pin">
@@ -66,7 +66,7 @@
 <section id="features" class="wide">
 <div class="wrap">
 <div class="copy">
-<h2 data-tr="Merge için bir dalı ötekinin üstüne bırak">Drag one branch onto another to merge</h2>
+<h2 data-tr="Merge için bir branch’i ötekinin üstüne bırak">Drag one branch onto another to merge</h2>
 <p data-tr="Rebase de aynı şekilde. Her adım geri alınabilir.">Rebase works the same way. Every step can be undone.</p>
 <div class="keys"><button type="button" class="key" data-do="undo"><svg aria-hidden="true"><use href="#undo"/></svg>Undo</button><button type="button" class="key" data-do="redo"><svg aria-hidden="true"><use href="#redo"/></svg>Redo</button><button type="button" class="key" data-do="pull"><svg aria-hidden="true"><use href="#pull"/></svg>Pull</button><button type="button" class="key" data-do="push"><svg aria-hidden="true"><use href="#push"/></svg>Push</button><button type="button" class="key" data-do="stash"><svg aria-hidden="true"><use href="#stash"/></svg>Stash</button><button type="button" class="key" data-do="pop"><svg aria-hidden="true"><use href="#pop"/></svg>Pop</button></div>
 <p class="said" role="status" data-said="features"></p>
@@ -114,7 +114,7 @@
 <div class="wrap">
 <div class="copy">
 <h2 data-tr="“wip” commit’ini kimse görmesin">Nobody has to see “wip”</h2>
-<p data-tr="Commit’leri sırala, birleştir ya da at. Katladıkların tek blok olur.">Reorder, squash or drop commits. Fold two and they become one block.</p>
+<p data-tr="Commit’leri sırala, squash et ya da at. Squash ettiklerin tek blok olur.">Reorder, squash or drop commits. Fold two and they become one block.</p>
 <button type="button" class="solid" data-do="rebase" id="start" data-tr="Rebase’i başlat">Start rebase</button>
 <p class="said" role="status" data-said="rebase"></p>
 </div>
@@ -125,8 +125,8 @@
 <section id="conflicts" class="wide band">
 <div class="wrap">
 <div class="copy">
-<h2 data-tr="İki dal aynı satırı değiştirdi">Two branches changed the same line</h2>
-<p data-tr="Her çakışmada bir taraf seç. Uygulamada sonucu elle de yazabilirsin.">Pick a side for each conflict. In the app you can also type the result.</p>
+<h2 data-tr="İki branch aynı satırı değiştirdi">Two branches changed the same line</h2>
+<p data-tr="Her conflict’te bir taraf seç. Uygulamada sonucu elle de yazabilirsin.">Pick a side for each conflict. In the app you can also type the result.</p>
 <p class="said" role="status" data-said="conflicts"></p>
 </div>
 <div class="scene"><div class="world" id="clash"></div></div>
@@ -148,8 +148,8 @@
 <section id="themes" class="flip">
 <div class="wrap">
 <div class="copy">
-<h2 data-tr="Dört hazır tema, bir de seninki">Four themes included, or your own file</h2>
-<p data-tr="Bu sayfanın teması da kendine ait. Başkasını seç, her şey değişsin. Seninki tek bir TOML dosyası.">This page wears its own theme. Pick another and everything changes. Yours is a single TOML file.</p>
+<h2 data-tr="Beş hazır tema, bir de seninki">Five themes included, or your own file</h2>
+<p data-tr="Bu sayfada Gece Denizi var. Başkasını seç, her şey değişsin. Seninki tek bir TOML dosyası.">This page wears Night Sea. Pick another and everything changes. Yours is a single TOML file.</p>
 <div class="opts" id="swatches"></div>
 <p class="said" role="status" data-said="themes"></p>
 </div>
@@ -192,7 +192,7 @@
 <tr data-os="linux"><th scope="row" data-tr="Diğer Linux">Other Linux</th><td><code>.tar.gz</code></td><td><span data-tr="Aç ve çalıştır:">Unpack, then run</span> <code>./gitcachalot</code></td></tr>
 </tbody>
 </table>
-<p class="ends"><a class="primary" href="https://github.com/emrekesler/GitCachalot/releases/latest"><svg aria-hidden="true"><use href="#down"/></svg><span data-tr="Son sürümü indir">Download latest release</span></a><a href="https://github.com/emrekesler/GitCachalot/releases" data-tr="Tüm sürümler">All releases</a></p>
+<p class="ends"><a class="primary" href="https://github.com/emrekesler/GitCachalot/releases/latest" target="_blank" rel="noopener"><svg aria-hidden="true"><use href="#down"/></svg><span data-tr="Son sürümü indir">Download latest release</span></a><a href="https://github.com/emrekesler/GitCachalot/releases" data-tr="Tüm sürümler" target="_blank" rel="noopener">All releases</a></p>
 </div>
 </section>
 </main>
@@ -202,7 +202,7 @@
 <div>
 <h2 data-tr="Neden GitCachalot?">Why GitCachalot?</h2>
 <p data-tr="Cachalot, Türkçede kaşalot ya da ispermeçet balinası olarak bilinir. Kraken efsanesine ilham verdiği düşünülen dev kalamar da kaşalotun menüsünde. Logomuzdaki balinanın küçük sırrı bu.">A cachalot is a sperm whale. The giant squid, one possible inspiration for the legend of the Kraken, is on its menu. That’s the little joke behind the whale in our logo.</p>
-<p class="legal"><span data-tr="MIT ya da Apache 2.0 ile açık kaynak.">Open source under MIT or Apache 2.0.</span> <a href="https://github.com/emrekesler/GitCachalot/issues" data-tr="Sorun bildir">Report an issue</a></p>
+<p class="legal"><span data-tr="MIT ya da Apache 2.0 ile açık kaynak.">Open source under MIT or Apache 2.0.</span> <a href="https://github.com/emrekesler/GitCachalot/issues" data-tr="Sorun bildir" target="_blank" rel="noopener">Report an issue</a></p>
 </div>
 </div></footer>
 

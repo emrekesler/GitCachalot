@@ -276,7 +276,8 @@ fn general_section(ui: &mut egui::Ui, config: &mut Config, out: &mut Vec<Setting
     ui.add_space(14.0);
     heading(ui, t("Theme"));
     let current = config.theme.clone().unwrap_or_else(|| theme::BUILT_IN[0].0.to_owned());
-    let n = if ui.available_width() < 570.0 { 2 } else { 4 };
+    // Beş tema: genişse tek sıra, değilse 3 + 2.
+    let n = if ui.available_width() < 700.0 { 3 } else { theme::BUILT_IN.len() };
     for row in theme::BUILT_IN.chunks(n) {
         ui.horizontal(|ui| {
             let width = (ui.available_width() - (n-1) as f32 * ui.spacing().item_spacing.x) / n as f32;

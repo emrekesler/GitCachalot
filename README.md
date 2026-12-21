@@ -62,7 +62,7 @@ Open a file from the selected commit to compare both versions side by side. Here
 - **Import from GitKraken** — bring over open tabs, recent repositories and git identity.
 - **Automatic updates** — new versions are downloaded, signature-checked and installed from inside the app.
 - **Translations** — English and Turkish; easy to add more.
-- **Themes** — built-in Dark and Light, plus your own themes as simple TOML files.
+- **Themes** — five built in (Studio Light, Studio Dark, Night Sea, Dark, Light), plus your own themes as simple TOML files.
 
 ## Install
 

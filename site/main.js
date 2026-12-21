@@ -23,7 +23,7 @@ const said = {};
 const say = (where, en, tr, bad) => { said[where] = { en, tr, bad }; };
 const errors = {
   current: ["Already up to date", "Zaten güncel"],
-  remote: ["This branch is not on the remote yet", "Bu dal henüz remote’ta yok"],
+  remote: ["This branch is not on the remote yet", "Bu branch henüz remote’ta yok"],
   rejected: ["Push rejected: pull first, the remote is ahead", "Push reddedildi: remote ileride, önce pull yap"],
   clean: ["Nothing to stash", "Stash’lenecek değişiklik yok"],
   empty: ["No stash to pop", "Pop edilecek stash yok"],
@@ -33,7 +33,7 @@ const errors = {
 function report(where, r, en, tr) {
   if (r?.error) say(where, ...errors[r.error], true);
   else if (r?.conflict) {
-    say(where, "Stopped at two conflicts. Solve them further down.", "İki çakışmada durdu. Aşağıda çözebilirsin.", true);
+    say(where, "Stopped at two conflicts. Solve them further down.", "İki conflict’te durdu. Aşağıda çözebilirsin.", true);
     choice = [null, null];
     $("#conflicts").scrollIntoView();
   } else say(where, en, tr);
@@ -113,7 +113,7 @@ function drawStage() {
   const left = work.map(([s, text], i) => s === " " ? `<div class="line"><b></b><code>${color(text)}</code></div>` : w?.unstaged.includes(i) ? pick(i) : "").join("");
   $("#stage").innerHTML = `<div class="slab sheet"><h3>Unstaged <code>nearby.ts</code></h3>${left}</div>
 <div class="slab sheet"><h3>Staged</h3>${w?.staged.length ? w.staged.map(pick).join("") : `<p class="hint">${w ? t("Clicked lines land here.", "Tıkladığın satırlar buraya iner.") : repo.s.stash.length ? t("Your changes are in the stash.", "Değişikliklerin stash’te.") : t("Everything is committed.", "Her şey commit’lendi.")}</p>`}
-${w ? `<button type="button" class="solid" data-do="commit" data-k="commit"${w.staged.length ? "" : " disabled"}>${t(`Commit to ${esc(repo.s.head)}`, `${esc(repo.s.head)} dalına commit’le`)}</button>` : `<button type="button" class="solid" data-do="${repo.s.stash.length ? "pop" : "undo"}" data-k="commit">${repo.s.stash.length ? "Pop" : t("Undo", "Geri al")}</button>`}</div>`;
+${w ? `<button type="button" class="solid" data-do="commit" data-k="commit"${w.staged.length ? "" : " disabled"}>${t(`Commit to ${esc(repo.s.head)}`, `${esc(repo.s.head)} branch’ine commit’le`)}</button>` : `<button type="button" class="solid" data-do="${repo.s.stash.length ? "pop" : "undo"}" data-k="commit">${repo.s.stash.length ? "Pop" : t("Undo", "Geri al")}</button>`}</div>`;
 }
 
 /* One file, four readings. [sign, text, commit] */
@@ -205,7 +205,7 @@ function drawPlan() {
   if (key !== planned) { planned = key; plan = repo.only(repo.s.local[BRANCH], repo.s.local.main).map(c => ({ id: c.id, action: "pick", msg: c.msg })); }
   const el = $("#plan"), ok = valid(plan), joins = a => a === "squash" || a === "fixup";
   $("#start").disabled = !ok || !plan.length;
-  if (!plan.length) { el.innerHTML = `<p class="hint">${t("This branch is already part of main.", "Bu dal zaten main’in içinde.")}</p>`; return; }
+  if (!plan.length) { el.innerHTML = `<p class="hint">${t("This branch is already part of main.", "Bu branch zaten main’in içinde.")}</p>`; return; }
   el.innerHTML = plan.map((p, i) => `<div class="brick slab l${1 + i % 4} ${p.action === "drop" ? "drop-it" : p.action}" data-f="p-${p.id}"><select data-act="${i}" data-k="act-${p.id}" aria-label="${t("Action for", "İşlem:")} ${esc(p.msg)}">${["pick", "squash", "drop"].map(a => `<option${a === p.action ? " selected" : ""}>${a}</option>`).join("")}</select><span>${esc(p.msg)}</span><button type="button" class="icon" data-do="shift" data-v="${i},-1" data-k="up-${p.id}" aria-label="${t("Move up", "Yukarı taşı")}: ${esc(p.msg)}"${i ? "" : " disabled"}>${icon("up")}</button><button type="button" class="icon" data-do="shift" data-v="${i},1" data-k="down-${p.id}" aria-label="${t("Move down", "Aşağı taşı")}: ${esc(p.msg)}"${i < plan.length - 1 ? "" : " disabled"}>${icon("lower")}</button></div>`).join("");
   let y = 0;
   [...el.children].forEach((b, i) => {
@@ -330,7 +330,7 @@ function render() {
 const refocus = k => { if (k && document.activeElement?.dataset?.k !== k) $(`[data-k="${CSS.escape(k)}"]`)?.focus({ preventScroll: true }); };
 
 /* Actions. */
-const merge = (a, b) => report("features", repo.merge(a, b, YOU), `Merged ${a} into ${b}`, `${a}, ${b} dalına merge edildi`);
+const merge = (a, b) => report("features", repo.merge(a, b, YOU), `Merged ${a} into ${b}`, `${a}, ${b} branch’ine merge edildi`);
 const rebase = (a, b) => report("features", repo.rebase(a, b), `Rebased ${a} onto ${b}`, `${a}, ${b} üzerine rebase edildi`);
 const does = {
   undo(v, b) { repo.undo(); choice = [null, null]; report(b.closest("section").id, null, "Undone", "Geri alındı"); },
@@ -379,7 +379,7 @@ function menu(at, items) {
   m.style.setProperty("top", (box.bottom + m.offsetHeight + 8 > innerHeight ? Math.max(8, box.top - m.offsetHeight - 4) : box.bottom + 4) + "px");
   m.firstElementChild.focus();
 }
-const joinItems = (a, b) => [[t(`Merge ${a} into ${b}`, `${a} dalını ${b} dalına merge et`), () => merge(a, b)], [t(`Rebase ${a} onto ${b}`, `${a} dalını ${b} üzerine rebase et`), () => rebase(a, b)]];
+const joinItems = (a, b) => [[t(`Merge ${a} into ${b}`, `${a} branch’ini ${b} branch’ine merge et`), () => merge(a, b)], [t(`Rebase ${a} onto ${b}`, `${a} branch’ini ${b} üzerine rebase et`), () => rebase(a, b)]];
 // Without dragging: a click offers the same two moves against the current branch.
 const branchMenu = (at, b) => menu(at, b === repo.s.head ? Object.keys(repo.s.local).filter(o => o !== b).map(o => joinItems(o, b)[0]) : joinItems(b, repo.s.head));
 $("#menu").addEventListener("keydown", e => {
@@ -501,7 +501,7 @@ function language() {
   $("#language").ariaLabel = english ? "Türkçeye geç" : "Switch to English";
   $(".brand").href = english ? "./" : "./?lang=tr";
   $("#nav").ariaLabel = t("Main", "Ana menü");
-  app.ariaLabel = t("The GitCachalot window: toolbar, branch list, commit graph and commit details", "GitCachalot penceresi: araç çubuğu, dal listesi, commit grafiği ve commit ayrıntıları");
+  app.ariaLabel = t("The GitCachalot window: toolbar, branch list, commit graph and commit details", "GitCachalot penceresi: araç çubuğu, branch listesi, commit grafiği ve commit ayrıntıları");
   $("#close").ariaLabel = t("Close", "Kapat");
   drawRead(); drawRain(); drawPeople(); drawCube(); render();
 }

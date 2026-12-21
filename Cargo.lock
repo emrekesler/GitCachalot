@@ -1717,7 +1717,7 @@ dependencies = [
 
 [[package]]
 name = "gc-git"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "gc-graph",
  "git2",
@@ -1726,7 +1726,7 @@ dependencies = [
 
 [[package]]
 name = "gc-graph"
-version = "0.5.0"
+version = "0.6.0"
 
 [[package]]
 name = "gethostname"
@@ -1779,7 +1779,7 @@ dependencies = [
 
 [[package]]
 name = "gitcachalot"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "base64 0.22.1",
  "cargo-packager-updater",
