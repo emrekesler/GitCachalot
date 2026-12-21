@@ -1,5 +1,5 @@
 // Only the public files listed here may go into the Worker's asset directory.
-import { copyFileSync, mkdirSync, readdirSync, lstatSync } from "node:fs";
+import { copyFileSync, mkdirSync, readdirSync, lstatSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 
@@ -21,4 +21,11 @@ if (lstatSync(out).isSymbolicLink()) throw Error("Unexpected asset directory lin
 for (const entry of readdirSync(out, { withFileTypes: true })) {
   if (!entry.isFile() || !Object.hasOwn(files, entry.name)) throw Error("Unexpected public asset: " + entry.name);
 }
-for (const [name, source] of Object.entries(files)) copyFileSync(join(root, source), join(out, name));
+// Live Server reads the original images from the repo. Cloudflare serves a flat directory.
+let html = readFileSync(join(root, files["index.html"]), "utf8");
+for (const [name, source] of Object.entries(files)) {
+  if (name === "index.html") continue;
+  copyFileSync(join(root, source), join(out, name));
+  if (name.endsWith(".png")) html = html.replaceAll("../" + source, "./" + name);
+}
+writeFileSync(join(out, "index.html"), html);

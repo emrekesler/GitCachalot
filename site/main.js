@@ -7,6 +7,11 @@ description.dataset.en = description.content;
 let english = new URLSearchParams(location.search).get("lang") !== "tr";
 let shot = "graph";
 let dark = true;
+const alts = {
+  graph: ["Commit graph with feature branches merging into main, release tags and the files changed in the selected commit", "Feature branch’lerin main’e merge edildiği commit grafiği, sürüm etiketleri ve seçili commit’te değişen dosyalar"],
+  diff: ["Split diff of query.ts with the old and new versions side by side and the commit details", "query.ts dosyasının eski ve yeni sürümünü yan yana gösteren diff ve commit ayrıntıları"],
+  classic: ["Classic commit graph with author initials on each branch and merge line", "Branch ve merge çizgilerinde yazar baş harflerini gösteren klasik commit grafiği"],
+};
 
 function updateShot() {
   tabs.forEach(tab => tab.setAttribute("aria-pressed", String(shot === tab.dataset.shot)));
@@ -17,8 +22,10 @@ function updateShot() {
     dark ? (english ? "Light theme" : "Açık tema") : (english ? "Dark theme" : "Koyu tema");
   $("#theme").title = $("#theme").ariaLabel;
   const img = $("#shot img");
-  img.src = "./" + (classic ? "graph-classic" : shot + (dark ? "-dark" : "-light")) + ".png";
-  img.alt = "Atlas API · " + tabs.find(tab => tab.dataset.shot === shot).textContent.trim();
+  const filename = (classic ? "graph-classic" : shot + (dark ? "-dark" : "-light")) + ".png";
+  img.src = new URL(filename, img.src).href;
+  img.alt = alts[shot][english ? 0 : 1];
+  $("#shot").ariaLabel = (english ? "Enlarge preview: " : "Büyüt: ") + img.alt;
 }
 tabs.forEach(tab => tab.onclick = () => { shot = tab.dataset.shot; updateShot(); });
 $("#theme").onclick = () => { dark = !dark; updateShot(); };
@@ -40,8 +47,8 @@ function language() {
   $("#language").textContent = english ? "TR" : "EN";
   $("#language").ariaLabel = english ? "Türkçeye geç" : "Switch to English";
   $(".brand").href = english ? "./index.html" : "./index.html?lang=tr";
-  document.title = "GitCachalot — " + $("h1").textContent;
-  $("#expand").ariaLabel = $("#shot").ariaLabel = english ? "Enlarge preview" : "Büyüt";
+  document.title = "GitCachalot: " + $("h1").textContent;
+  $("#expand").ariaLabel = english ? "Enlarge preview" : "Büyüt";
   $("#close").ariaLabel = english ? "Close" : "Kapat";
   updateShot();
 }
