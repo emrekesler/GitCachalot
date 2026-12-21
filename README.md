@@ -11,6 +11,7 @@
 
 <p align="center">
   <a href="https://github.com/emrekesler/GitCachalot/releases/latest"><img src="https://img.shields.io/github/v/release/emrekesler/GitCachalot?label=download" alt="Latest release"></a>
+  <a href="https://github.com/emrekesler/GitCachalot/actions/workflows/ci.yml"><img src="https://github.com/emrekesler/GitCachalot/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://github.com/emrekesler/GitCachalot/actions/workflows/release.yml"><img src="https://github.com/emrekesler/GitCachalot/actions/workflows/release.yml/badge.svg" alt="Release build"></a>
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-blue" alt="Windows, macOS and Linux">
   <img src="https://img.shields.io/badge/built%20with-Rust-orange" alt="Built with Rust">
@@ -106,6 +107,10 @@ To package locally: `cargo install cargo-packager --locked`, then `cargo package
 ## Roadmap
 
 See [ROADMAP.md](ROADMAP.md).
+
+## Contributing
+
+Issues and pull requests are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md). Every pull request is built and tested on Windows, macOS and Linux.
 
 ## License
 
