@@ -92,6 +92,8 @@ pub enum Op {
     Discard { path: String, untracked: bool },
     /// `all`: önce tüm değişiklikleri stage'le (GitKraken'in "Stage Changes to Commit"i).
     Commit { message: String, amend: bool, all: bool },
+    /// Son commit'in yalnız mesajını değiştirir; stage'deki değişiklikler commit'e girmez.
+    RewordHead(String),
     StashPush(Option<String>),
     /// (sıra, commit): sıra listede kaymışsa (dışarıdan stash eklendi/silindi) işlem reddedilir.
     StashApply(usize, Oid),
@@ -152,6 +154,7 @@ impl Op {
                 | Op::CherryPick(_)
                 | Op::Revert(_)
                 | Op::Reset { .. }
+                | Op::RewordHead(_)
         )
     }
 }
@@ -302,6 +305,7 @@ pub fn run_op(repo: &Path, env: &GitEnv, op: &Op) -> Result<String, OpError> {
             }
             self::git(repo, env, false, &args, &[], Some(message.as_bytes()))
         }
+        Op::RewordHead(message) => self::git(repo, env, false, &["commit", "--amend", "--only", "--allow-empty", "-F", "-"], &[], Some(message.as_bytes())),
         Op::StashPush(msg) => match msg {
             Some(m) => git(&["stash", "push", "-u", "-m", m]),
             None => git(&["stash", "push", "-u"]),
@@ -483,6 +487,13 @@ mod apply_tests {
         };
         let first = commit("1\n");
         commit("2\n");
+        // Yalnız mesaj değişir; stage'deki değişiklik commit'e girmez, stage'de kalır.
+        std::fs::write(dir.join("f.txt"), "staged\n").unwrap();
+        run(Op::StageAll);
+        run(Op::RewordHead("iki\n\nayrıntı".into()));
+        assert_eq!(out(&["log", "-1", "--format=%s"]), "iki");
+        assert_eq!(out(&["diff", "--cached", "--name-only"]), "f.txt");
+        run(Op::Reset { to: head(), mode: ResetMode::Hard });
         run(Op::Reset { to: first, mode: ResetMode::Soft });
         assert_eq!((head(), out(&["diff", "--cached", "--name-only"])), (first, "f.txt".into()));
         run(Op::Reset { to: first, mode: ResetMode::Mixed });

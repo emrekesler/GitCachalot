@@ -560,43 +560,81 @@ fn multi_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, multi: &[Oid], actions: &m
     }
 }
 
-/// Seçili commit'leri tek commit'te birleştiren rebase: (onto, todo listesi). Seçim HEAD'in ilk-ebeveyn
-/// zincirinde art arda olmalı, en eskisinden HEAD'e kadar merge bulunmamalı ve en eskisinin ebeveyni
-/// olmalı. Seçimden sonraki commit'ler aynen yeniden uygulanır; mesajlar git'in varsayılanıyla birleşir.
-fn squash_plan(snap: &RepoSnapshot, multi: &[Oid]) -> Option<(String, Vec<TodoItem>)> {
-    if multi.len() < 2 {
-        return None;
-    }
-    // HEAD'den geriye, seçimin hepsi bulunana kadar.
+/// HEAD'den geriye, `set`'in hepsini içeren en kısa ilk-ebeveyn zinciri (HEAD önce). `set` zincirde art arda
+/// olmalı ve zincirde merge bulunmamalı; geçmişi yeniden yazan işlemler (squash, reword) bunu ister.
+fn rewrite_chain<'a>(snap: &'a RepoSnapshot, set: &[Oid]) -> Option<Vec<&'a Commit>> {
     let mut chain: Vec<&Commit> = Vec::new();
     let mut cur = snap.head_id?;
     let mut found = 0;
-    while found < multi.len() {
+    while found < set.len() {
         let c = &snap.commits[*snap.index_of.get(&cur)?];
         if c.parents.len() != 1 {
             return None;
         }
         chain.push(c);
-        if multi.contains(&cur) {
+        if set.contains(&cur) {
             found += 1;
         } else if found > 0 {
             return None; // seçim art arda değil
         }
         cur = c.parents[0];
     }
+    Some(chain)
+}
+
+fn todo(c: &Commit, action: TodoAction, message: String) -> TodoItem {
+    TodoItem { action, id: c.id, summary: c.summary.clone(), message }
+}
+
+/// Seçili commit'leri tek commit'te birleştiren rebase: (onto, todo listesi). Seçimden sonraki commit'ler
+/// aynen yeniden uygulanır; mesajlar git'in varsayılanıyla birleşir.
+fn squash_plan(snap: &RepoSnapshot, multi: &[Oid]) -> Option<(String, Vec<TodoItem>)> {
+    if multi.len() < 2 {
+        return None;
+    }
+    let chain = rewrite_chain(snap, multi)?;
     let onto = chain.last()?.parents[0].to_string();
     let items = chain
         .iter()
         .rev()
         .enumerate()
-        .map(|(i, c)| TodoItem {
-            action: if i > 0 && multi.contains(&c.id) { TodoAction::Squash } else { TodoAction::Pick },
-            id: c.id,
-            summary: c.summary.clone(),
-            message: String::new(),
-        })
+        .map(|(i, c)| todo(c, if i > 0 && multi.contains(&c.id) { TodoAction::Squash } else { TodoAction::Pick }, String::new()))
         .collect();
     Some((onto, items))
+}
+
+/// Commit, checkout edilmiş branch'in upstream'inde de var mı (yeniden yazılırsa force push gerekir).
+/// HEAD'den geriye ilk `ahead` commit henüz push'lanmamıştır; upstream yoksa hiçbiri push'lanmamış sayılır.
+pub fn is_pushed(snap: &RepoSnapshot, id: Oid) -> bool {
+    let Some(b) = snap.branches.iter().find(|b| b.is_head && b.remote.is_none() && b.upstream.is_some()) else { return false };
+    let mut cur = snap.head_id;
+    for _ in 0..b.ahead {
+        if cur == Some(id) {
+            return false;
+        }
+        cur = cur.and_then(|c| snap.index_of.get(&c)).and_then(|&r| snap.commits[r].parents.first().copied());
+    }
+    true
+}
+
+/// Commit mesajını değiştiren işlem: HEAD'se yalnız mesajı amend, değilse o commit'i reword eden rebase
+/// (sonrakiler aynen yeniden uygulanır). Geçmiş yeniden yazılamıyorsa `None`.
+pub fn reword_op(snap: &RepoSnapshot, id: Oid, message: String) -> Option<Op> {
+    if snap.head_id == Some(id) {
+        return Some(Op::RewordHead(message));
+    }
+    let chain = rewrite_chain(snap, &[id])?;
+    let onto = chain.last()?.parents[0].to_string();
+    let mut message = Some(message);
+    let items = chain
+        .iter()
+        .rev()
+        .map(|c| match c.id == id {
+            true => todo(c, TodoAction::Reword, message.take().unwrap_or_default()),
+            false => todo(c, TodoAction::Pick, String::new()),
+        })
+        .collect();
+    Some(Op::InteractiveRebase { onto, items })
 }
 
 #[cfg(test)]
@@ -635,6 +673,14 @@ mod squash_tests {
         let plan: Vec<(TodoAction, &str)> = items.iter().map(|i| (i.action, i.summary.as_str())).collect();
         assert_eq!(plan, [(TodoAction::Pick, "b"), (TodoAction::Squash, "c"), (TodoAction::Pick, "d")]);
         assert!(super::squash_plan(&snap, &[id("d"), id("b")]).is_none(), "arada c var");
+
+        // Mesaj düzenleme: HEAD yalnız amend; eski commit reword edilir, sonrakiler aynen uygulanır.
+        assert!(matches!(super::reword_op(&snap, id("d"), "yeni".into()), Some(Op::RewordHead(m)) if m == "yeni"));
+        let Some(Op::InteractiveRebase { onto, items }) = super::reword_op(&snap, id("b"), "yeni b".into()) else { panic!() };
+        assert_eq!(onto, id("a").to_string());
+        let plan: Vec<(TodoAction, &str, &str)> = items.iter().map(|i| (i.action, i.summary.as_str(), i.message.as_str())).collect();
+        assert_eq!(plan, [(TodoAction::Reword, "b", "yeni b"), (TodoAction::Pick, "c", ""), (TodoAction::Pick, "d", "")]);
+        assert!(!super::is_pushed(&snap, id("b")), "upstream yok");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

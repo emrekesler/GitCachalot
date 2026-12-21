@@ -118,6 +118,8 @@ pub struct TabUi {
     pub amend: bool,
     /// Amend açılmadan önce yazılmış (özet, açıklama); amend kapanınca geri gelir.
     pub pre_amend: Option<(String, String)>,
+    /// Sağ panelde mesajı düzenlenen commit: (commit, özet, açıklama).
+    pub edit_msg: Option<(Oid, String, String)>,
     /// Dosya listesi düz yol görünümünde mi (varsayılan GitKraken gibi ağaç).
     pub path_view: bool,
     /// Kapalı bölüm ve klasörlerin anahtarları; varsayılan her şey açık.
@@ -2118,6 +2120,7 @@ fn op_label(op: &Op) -> String {
         Op::TakeSide { .. } => tr("Took theirs").into(),
         Op::ApplyPatch { .. } | Op::Discard { .. } => tr("Discard").into(),
         Op::Commit { amend: true, .. } => tr("Amend").into(),
+        Op::RewordHead(_) => tr("Edit commit message").into(),
         Op::Commit { .. } => tr("Commit").into(),
         Op::StashPush(_) => tr("Stash").into(),
         Op::StashApply(i, _) => tf!("Stash apply #{i}", i),

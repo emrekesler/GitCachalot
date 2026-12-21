@@ -24,7 +24,11 @@ pub fn show(ui: &mut egui::Ui, tab: &mut RepoTab, snap: &RepoSnapshot, avatars: 
     match tab.selected {
         Some(id) if id.is_zero() => wip(ui, &mut tab.ui, snap, open, actions),
         Some(id) => match &tab.details {
-            Some(d) if d.id == id => commit(ui, &mut tab.ui, d, avatars, open, actions),
+            Some(d) if d.id == id => {
+                // Geçmiş yeniden yazılabiliyorsa (HEAD ya da düz geçmişteki commit) mesaj düzenlenebilir.
+                let editable = crate::graph_view::reword_op(snap, id, String::new()).is_some();
+                commit(ui, &mut tab.ui, d, editable, snap, avatars, open, actions)
+            }
             _ => {
                 ui.add_space(20.0);
                 ui.vertical_centered(|ui| ui.spinner());
@@ -180,11 +184,7 @@ fn commit_box(ui: &mut egui::Ui, st: &mut TabUi, snap: &RepoSnapshot, actions: &
         (false, true) => t("Stage Changes to Commit").to_owned(),
         (false, false) => tf!("Commit changes to {staged} files", staged),
     };
-    let message = if st.body.trim().is_empty() {
-        st.summary.trim().to_owned()
-    } else {
-        format!("{}\n\n{}", st.summary.trim(), st.body.trim_end())
-    };
+    let message = join_message(&st.summary, &st.body);
     let enabled = !st.summary.trim().is_empty() && !(all && snap.unstaged.is_empty());
     let op = Op::Commit { message, amend: st.amend, all };
     let btn = Button::new(RichText::new(format!("{}  {label}", icons::GIT_COMMIT)).size(14.5))
@@ -195,7 +195,8 @@ fn commit_box(ui: &mut egui::Ui, st: &mut TabUi, snap: &RepoSnapshot, actions: &
     }
 }
 
-fn commit(ui: &mut egui::Ui, st: &mut TabUi, d: &CommitDetails, avatars: &mut Avatars, open: Open, actions: &mut Vec<Action>) {
+#[allow(clippy::too_many_arguments)]
+fn commit(ui: &mut egui::Ui, st: &mut TabUi, d: &CommitDetails, editable: bool, snap: &RepoSnapshot, avatars: &mut Avatars, open: Open, actions: &mut Vec<Action>) {
     ui.add_space(8.0);
     ui.vertical_centered(|ui| {
         ui.horizontal(|ui| {
@@ -209,8 +210,36 @@ fn commit(ui: &mut egui::Ui, st: &mut TabUi, d: &CommitDetails, avatars: &mut Av
     ui.add_space(6.0);
 
     let (summary, body) = split_message(&d.message);
+    if st.edit_msg.as_ref().is_some_and(|(id, ..)| *id != d.id) {
+        st.edit_msg = None;
+    }
+    if let Some((_, new_summary, new_body)) = &mut st.edit_msg {
+        edit_message(ui, new_summary, new_body);
+        if crate::graph_view::is_pushed(snap, d.id) {
+            ui.label(RichText::new(format!("{}  {}", icons::WARNING, t("This commit is already pushed: after changing it you'll need to force push."))).size(12.5).color(theme::c().yellow));
+        }
+        let (mut save, mut cancel) = (false, false);
+        ui.horizontal(|ui| {
+            let w = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
+            let ok = !new_summary.trim().is_empty();
+            let update = Button::new(t("Update message")).fill(theme::c().green.gamma_multiply(0.55)).min_size(vec2(w, 32.0));
+            save = ui.add_enabled(ok, update).clicked();
+            cancel = ui.add(Button::new(t("Cancel")).min_size(vec2(w, 32.0))).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape));
+        });
+        if save {
+            let message = join_message(new_summary, new_body);
+            if let Some(op) = crate::graph_view::reword_op(snap, d.id, message) {
+                actions.push(Action::Op(op));
+            }
+            st.edit_msg = None;
+        } else if cancel {
+            st.edit_msg = None;
+        }
+        ui.add_space(10.0);
+    }
     let (body, co_authors) = co_authors(body);
-    Frame::NONE
+    if st.edit_msg.is_none() {
+    let frame = Frame::NONE
         .fill(theme::c().input)
         .stroke(Stroke::new(1.0, theme::c().border))
         .corner_radius(CornerRadius::same(4))
@@ -227,7 +256,16 @@ fn commit(ui: &mut egui::Ui, st: &mut TabUi, d: &CommitDetails, avatars: &mut Av
                 }
             });
         });
+    // Mesaja tıklayınca yerinde düzenleme açılır.
+    if editable {
+        let r = ui.interact(frame.response.rect, ui.scope_id().with("edit_msg"), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::Text).on_hover_text(t("Click to edit the commit message"));
+        if r.clicked() {
+            // Co-authored-by satırları dahil tam mesaj düzenlenir; hiçbiri kaybolmaz.
+            st.edit_msg = Some((d.id, summary.to_owned(), split_message(&d.message).1.to_owned()));
+        }
+    }
     ui.add_space(10.0);
+    }
 
     ui.horizontal(|ui| {
         let (rect, _) = ui.allocate_exact_size(vec2(40.0, 40.0), egui::Sense::hover());
@@ -521,6 +559,28 @@ fn co_authors(body: &str) -> (String, Vec<(String, String)>) {
 }
 
 /// İlk satır özet, boş satırdan sonrası gövde.
+/// Özet ve açıklamadan commit mesajı: aralarında boş satır; açıklama boşsa yalnız özet.
+fn join_message(summary: &str, body: &str) -> String {
+    if body.trim().is_empty() { summary.trim().to_owned() } else { format!("{}\n\n{}", summary.trim(), body.trim_end()) }
+}
+
+/// Var olan bir commit'in mesajını düzenleme kutuları: özet ve kaydırılabilir açıklama.
+fn edit_message(ui: &mut egui::Ui, summary: &mut String, body: &mut String) {
+    Frame::NONE.fill(theme::c().input).stroke(Stroke::new(1.0, theme::c().accent)).corner_radius(CornerRadius::same(4)).inner_margin(Margin::same(8)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        let r = ui.add(TextEdit::singleline(summary).font(egui::FontId::proportional(16.0)).hint_text(t("Commit summary")).frame(Frame::NONE).desired_width(f32::INFINITY));
+        // Açılınca imleç özette; kullanıcı başka kutuya geçtiyse dokunulmaz.
+        if ui.memory(|m| m.focused().is_none()) {
+            r.request_focus();
+        }
+        ui.separator();
+        egui::ScrollArea::vertical().id_salt("edit_msg_body").max_height(140.0).show(ui, |ui| {
+            ui.add(TextEdit::multiline(body).hint_text(t("Description")).frame(Frame::NONE).desired_rows(4).desired_width(f32::INFINITY));
+        });
+    });
+    ui.add_space(6.0);
+}
+
 fn split_message(msg: &str) -> (&str, &str) {
     let msg = msg.trim();
     match msg.split_once('\n') {
