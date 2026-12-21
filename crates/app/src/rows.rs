@@ -48,13 +48,13 @@ impl<'a> Row<'a> {
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), self.height), self.sense);
         let p = ui.painter_at(rect);
         if let Some(bg) = self.bg.or_else(|| resp.hovered().then_some(theme::c().row_hover)) {
-            p.rect_filled(rect, 0.0, bg);
+            p.rect_filled(rect.shrink2(vec2(4.0, 1.0)), 4.0, bg);
         }
         let y = rect.center().y;
         let font = FontId::proportional(self.size);
         if self.checked {
-            let b = Rect::from_center_size(pos2(rect.left() + 10.0, y), vec2(14.0, 14.0));
-            p.rect_filled(b, 2.0, theme::c().green);
+            let b = Rect::from_center_size(pos2(rect.left() + 13.0, y), vec2(14.0, 14.0));
+            p.rect_filled(b, 3.0, theme::c().accent);
             p.text(b.center(), Align2::CENTER_CENTER, icons::CHECK, FontId::proportional(11.0), Color32::WHITE);
         }
         // Ok sütunu her satırda ayrılır: ok'suz satırın ikonu, aynı derinlikteki klasörün ikonuyla ve

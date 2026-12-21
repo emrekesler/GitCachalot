@@ -2,9 +2,11 @@
 //! Sanallaştırılmış: yalnızca görünen satırlar çizilir.
 //! Ölçüler GitKraken'den: satır 28, iç yükseklik 22 (üst/alt 3 px boşluk satırları ayırır), avatar 22.
 
+#[path = "graph_modern.rs"]
+pub(crate) mod modern;
+
 use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Painter, Pos2, Rect, Sense, Stroke, StrokeKind};
 use eframe::epaint::text::{LayoutJob, TextWrapping};
-use eframe::epaint::QuadraticBezierShape;
 use gc_git::{short, Commit, Oid, Op, RefKind, RefLabel, RepoSnapshot, ResetMode, TodoAction, TodoItem};
 use gc_graph::Row;
 
@@ -42,21 +44,56 @@ struct Cols {
 
 const MSG_MIN: f32 = 140.0;
 
-impl Cols {
-    fn new(rect: Rect, graph_w: f32, user: &ColWidths) -> Self {
-        // (istenen, en küçük): refs, author, date, sha, graph; elle verilen genişlik varsayılanın yerine geçer.
-        let pick = |i: usize, def: f32, min: f32| if user[i] > 0.0 { (user[i], min.min(user[i])) } else { (def, min) };
-        let mut w = [pick(0, 210.0, 70.0), pick(2, 160.0, 34.0), pick(3, 150.0, 60.0), pick(4, 76.0, 0.0), pick(1, graph_w, graph_w.min(80.0))];
-        let mut deficit = w.iter().map(|c| c.0).sum::<f32>() + MSG_MIN - rect.width();
-        for c in &mut w {
-            if deficit <= 0.0 {
-                break;
-            }
-            let cut = (c.0 - c.1).min(deficit);
-            c.0 -= cut;
+/// Otomatik değerler görünümden, elle verilen değerler ortak ayarlardan gelir.
+fn column_widths(width: f32, user: &ColWidths, defaults: ColWidths, minimums: ColWidths) -> ColWidths {
+    let mut w = std::array::from_fn(|i| {
+        if user[i].is_finite() && user[i] > 0.0 { user[i].clamp(COL_MIN, 900.0) } else { defaults[i].max(COL_MIN) }
+    });
+    let mut deficit = w.iter().sum::<f32>() + MSG_MIN - width;
+    // Dar pencerede önce otomatik kolonlar küçülür. Tercihler değişmeden kalır.
+    for manual in [false, true] {
+        for i in [0, 2, 3, 4, 1] {
+            if deficit <= 0.0 { return w; }
+            if (user[i] > 0.0) != manual { continue; }
+            let cut = (w[i] - minimums[i].max(COL_MIN)).max(0.0).min(deficit);
+            w[i] -= cut;
             deficit -= cut;
         }
-        let [refs, author, date, sha, graph] = w.map(|c| c.0);
+    }
+    // Yan paneller çok genişse ayraçlar erişilebilir kalsın.
+    for i in [2, 3, 4, 0, 1] {
+        let cut = (w[i] - COL_MIN).min((w.iter().sum::<f32>() + 26.0 - width).max(0.0));
+        w[i] -= cut;
+    }
+    w
+}
+
+fn resize_columns(ui: &mut egui::Ui, rect: Rect, widths: &mut ColWidths, spans: [(f32, f32); 5]) {
+    let p = ui.painter_at(rect);
+    // Soldaki iki sütun sağından, sağdaki üç sütun solundan boyutlandırılır.
+    for (i, (left, right)) in spans.into_iter().enumerate() {
+        let grows_right = i < 2;
+        let x = if grows_right { right } else { left };
+        let now = right - left;
+        let hit = Rect::from_center_size(pos2(x, rect.center().y), vec2(8.0, rect.height()));
+        let r = ui.interact(hit, ui.scope_id().with(("col_resize", i)), Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+        if r.double_clicked() {
+            widths[i] = 0.0;
+        } else if r.dragged() {
+            let dx = r.drag_delta().x;
+            widths[i] = (now + if grows_right { dx } else { -dx }).clamp(COL_MIN, 900.0);
+        }
+        let color = if r.hovered() || r.dragged() { theme::c().accent } else { theme::c().border };
+        p.vline(x, rect.y_range().shrink(5.0), Stroke::new(if r.hovered() || r.dragged() { 2.0 } else { 1.0 }, color));
+    }
+}
+
+impl Cols {
+    fn new(rect: Rect, lanes: usize, user: &ColWidths) -> Self {
+        let max_graph = (rect.width() * 0.40).max(320.0);
+        let graph_w = (lanes as f32 * LANE_W + 12.0).clamp(64.0, max_graph);
+        let [refs, graph, author, date, sha] = column_widths(rect.width(), user,
+            [210.0, graph_w, 160.0, 150.0, 76.0], [70.0, graph_w.min(80.0), 34.0, 60.0, COL_MIN]);
         let l = rect.left();
         let refs = (l, l + refs);
         let graph = (refs.1, refs.1 + graph);
@@ -69,6 +106,19 @@ impl Cols {
     fn lane_x(&self, col: usize) -> f32 {
         self.graph.0 + 6.0 + LANE_W * (col as f32 + 0.5)
     }
+}
+
+#[test]
+fn resizing_clips_classic_lanes_without_moving_or_squeezing_them() {
+    let rect = Rect::from_min_size(pos2(242.0, 0.0), vec2(1318.0, ROW_H));
+    let narrow = Cols::new(rect, 30, &[210.0, 164.0, 0.0, 0.0, 0.0]);
+    let wide = Cols::new(rect, 30, &[210.0, 440.0, 0.0, 0.0, 0.0]);
+    for i in 0..30 {
+        assert_eq!(narrow.lane_x(i), wide.lane_x(i));
+        assert_eq!(narrow.lane_x(i + 1) - narrow.lane_x(i), 24.0);
+    }
+    assert!(narrow.lane_x(7) > narrow.graph.1);
+    assert!(wide.lane_x(7) + NODE_R < wide.graph.1);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -85,9 +135,7 @@ pub fn show(
     avatars: &mut Avatars,
     actions: &mut Vec<Action>,
 ) {
-    let graph_w = (snap.graph.max_cols as f32 * LANE_W + 12.0).clamp(64.0, 320.0);
-    header(ui, graph_w, widths);
-    let widths = &*widths;
+    header(ui, snap.graph.max_cols, widths);
 
     let n = snap.commits.len();
     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
@@ -97,7 +145,7 @@ pub fn show(
     }
     area.show_rows(ui, ROW_H, n, |ui, range| {
         for i in range.clone() {
-            row(ui, snap, i, graph_w, widths, selected, multi, wip_summary, avatars, actions);
+            row(ui, snap, i, widths, selected, multi, wip_summary, avatars, actions);
         }
         if range.end >= n && snap.has_more {
             actions.push(Action::LoadMore);
@@ -105,32 +153,12 @@ pub fn show(
     });
 }
 
-fn header(ui: &mut egui::Ui, graph_w: f32, widths: &mut ColWidths) {
+fn header(ui: &mut egui::Ui, lanes: usize, widths: &mut ColWidths) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEADER_H), Sense::hover());
     let p = ui.painter_at(rect);
     p.rect_filled(rect, 0.0, theme::c().header);
-    let c = Cols::new(rect, graph_w, widths);
-    // Kolon ayraçları: (x, hangi genişlik, sağa çekince büyür mü). Sağa dayalı kolonlar sola çekilince büyür.
-    // Çift tıklama otomatik genişliğe döndürür.
-    for (x, i, grows_right, now) in [
-        (c.refs.1, 0, true, c.refs.1 - c.refs.0),
-        (c.graph.1, 1, true, c.graph.1 - c.graph.0),
-        (c.author.0, 2, false, c.author.1 - c.author.0),
-        (c.date.0, 3, false, c.date.1 - c.date.0),
-        (c.sha.0, 4, false, c.sha.1 - c.sha.0),
-    ] {
-        let hit = Rect::from_center_size(pos2(x, rect.center().y), vec2(8.0, HEADER_H));
-        let r = ui.interact(hit, ui.scope_id().with(("col_resize", i)), Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
-        if r.double_clicked() {
-            widths[i] = 0.0;
-        } else if r.dragged() {
-            let dx = r.drag_delta().x;
-            let base = if widths[i] > 0.0 { widths[i] } else { now };
-            widths[i] = (base + if grows_right { dx } else { -dx }).clamp(COL_MIN, 900.0);
-        }
-        let color = if r.hovered() || r.dragged() { theme::c().accent } else { theme::c().border };
-        p.vline(x, rect.y_range().shrink(5.0), Stroke::new(if r.hovered() || r.dragged() { 2.0 } else { 1.0 }, color));
-    }
+    let c = Cols::new(rect, lanes, widths);
+    resize_columns(ui, rect, widths, [c.refs, c.graph, c.author, c.date, c.sha]);
     let y = rect.center().y;
     for ((x0, x1), title, icon) in [
         (c.refs, t("BRANCH / TAG"), icons::GIT_BRANCH),
@@ -158,7 +186,6 @@ fn row(
     ui: &mut egui::Ui,
     snap: &RepoSnapshot,
     i: usize,
-    graph_w: f32,
     widths: &ColWidths,
     selected: Option<Oid>,
     multi: &[Oid],
@@ -168,7 +195,7 @@ fn row(
 ) {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click_and_drag());
     let (c, g) = (&snap.commits[i], &snap.graph.rows[i]);
-    let cols = Cols::new(rect, graph_w, widths);
+    let cols = Cols::new(rect, snap.graph.max_cols, widths);
     let p = ui.painter_at(rect);
     let color = theme::lane(g.col);
     let node = pos2(cols.lane_x(g.col), rect.center().y);
@@ -188,16 +215,16 @@ fn row(
     p.rect_filled(Rect::from_x_y_ranges(bar_x - 3.0..=bar_x, inner.y_range()), 0.0, color);
     if let Some(labels) = snap.refs.get(&c.id) {
         // Etiket ve düğüme uzanan çizgi ref ve graph kolonlarının dışına taşmaz.
-        let rp = p.with_clip_rect(Rect::from_x_y_ranges(cols.refs.0..=bar_x - 3.0, rect.y_range()));
+        let rp = p.with_clip_rect(Rect::from_x_y_ranges(cols.refs.0..=cols.graph.1, rect.y_range()));
         draw_refs(&rp, inner, &cols, labels, color, node.x);
     }
 
     // Graph kolonuna sığmayan lane'ler kesilir (mesajın üstüne taşmasın).
-    let gp = p.with_clip_rect(Rect::from_x_y_ranges(cols.graph.0..=bar_x - 3.0, rect.y_range()));
+    let gp = p.with_clip_rect(Rect::from_x_y_ranges(cols.graph.0..=cols.graph.1, rect.y_range()));
     draw_edges(&gp, g, rect, &cols);
-    if node.x < bar_x - 3.0 {
+    if node.x < cols.graph.1 {
         // Avatar kırpılamadığı için kolona tam sığmıyorsa yerine küçük düğüm (o da kırpılır).
-        if c.is_wip() || c.parents.len() > 1 || node.x + NODE_R > bar_x - 3.0 || node.x - NODE_R < cols.graph.0 {
+        if c.is_wip() || c.parents.len() > 1 || node.x + NODE_R + 1.0 > cols.graph.1 || node.x - NODE_R - 1.0 < cols.graph.0 {
             draw_node(&gp, c, node, color);
         } else {
             let url = avatars.url(ui.ctx(), &c.email, c.id);
@@ -229,34 +256,52 @@ fn row(
         cell(&p, cols.sha, y, &short(c.id), FontId::monospace(13.0), dim);
     }
 
+    handle_row(ui, snap, c, &resp, cols.refs, multi, actions);
+}
+
+fn select_action(ui: &egui::Ui, id: Oid) -> Action {
+    // Tıklama anındaki tuşlar: Ctrl/Shift aynı karede bırakılsa da (hızlı tıklama) doğru okunur.
+    let m = ui.input(|i| {
+        i.events
+            .iter()
+            .rev()
+            .find_map(|e| match e {
+                egui::Event::PointerButton { button: egui::PointerButton::Primary, pressed: false, modifiers, .. } => Some(*modifiers),
+                _ => None,
+            })
+            .unwrap_or(i.modifiers)
+    });
+    if m.shift {
+        Action::SelectMore { id, range: true }
+    } else if m.command {
+        Action::SelectMore { id, range: false }
+    } else {
+        Action::Select(id)
+    }
+}
+
+/// Her iki grafikte de yalnızca dal etiketi sütunu checkout ve sürükleme başlatır.
+fn handle_row(ui: &mut egui::Ui, snap: &RepoSnapshot, c: &Commit, resp: &egui::Response, refs: (f32, f32), multi: &[Oid], actions: &mut Vec<Action>) {
     if resp.clicked() {
-        // Tıklama anındaki tuşlar: Ctrl/Shift aynı karede bırakılsa da (hızlı tıklama) doğru okunur.
-        let m = ui.input(|i| {
-            i.events
-                .iter()
-                .rev()
-                .find_map(|e| match e {
-                    egui::Event::PointerButton { button: egui::PointerButton::Primary, pressed: false, modifiers, .. } => Some(*modifiers),
-                    _ => None,
-                })
-                .unwrap_or(i.modifiers)
-        });
-        actions.push(if m.shift {
-            Action::SelectMore { id: c.id, range: true }
-        } else if m.command {
-            Action::SelectMore { id: c.id, range: false }
-        } else {
-            Action::Select(c.id)
+        actions.push(select_action(ui, c.id));
+    }
+    if resp.hover_pos().is_some_and(|p| (refs.0..refs.1).contains(&p.x))
+        && let Some(labels) = snap.refs.get(&c.id)
+    {
+        resp.clone().on_hover_ui(|ui| {
+            for label in labels {
+                ui.label(&label.name);
+            }
         });
     }
     // Ref etiketi sürüklenebilir ve üstüne branch bırakılabilir (ilk branch etiketi).
     if let Some(l) = snap.refs.get(&c.id).and_then(|l| l.first()).filter(|l| l.kind != RefKind::Tag) {
         let me = DragBranch { name: l.name.clone(), remote: l.kind == RefKind::Remote };
-        let from_refs = ui.input(|i| i.pointer.press_origin()).is_some_and(|p| p.x < cols.refs.1);
-        branch_dnd(ui, &resp, &me, from_refs, actions);
+        let from_refs = ui.input(|i| i.pointer.press_origin()).is_some_and(|p| (refs.0..refs.1).contains(&p.x));
+        branch_dnd(ui, resp, &me, from_refs, actions);
     }
     // Ref etiketine çift tıklama: o branch'e checkout (ilk etiket; GitKraken gibi).
-    let on_refs = resp.interact_pointer_pos().is_some_and(|p| p.x < cols.refs.1);
+    let on_refs = resp.interact_pointer_pos().is_some_and(|p| (refs.0..refs.1).contains(&p.x));
     if resp.double_clicked() && on_refs && let Some(l) = snap.refs.get(&c.id).and_then(|l| l.first()) {
         match l.kind {
             RefKind::Local if !l.is_head => actions.push(Action::Op(gc_git::Op::Checkout(l.name.clone()))),
@@ -282,7 +327,8 @@ fn cell(p: &Painter, (x0, x1): (f32, f32), y: f32, text: &str, font: FontId, col
     let mut job = LayoutJob::simple_singleline(text.to_owned(), font, color);
     job.wrap = TextWrapping { max_width: width, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
     let galley = p.layout_job(job);
-    p.galley(pos2(x0, y - galley.size().y / 2.0), galley, color);
+    let clip = Rect::from_x_y_ranges(x0..=x1, p.clip_rect().y_range());
+    p.with_clip_rect(clip).galley(pos2(x0, y - galley.size().y / 2.0), galley, color);
 }
 
 /// İlk ref'i hap şeklinde, kalanları "+N" olarak çizer; local ile aynı isimli remote tek hapta birleşir
@@ -318,18 +364,20 @@ fn draw_refs(p: &Painter, rect: Rect, cols: &Cols, labels: &[RefLabel], color: C
     let y = rect.center().y;
     let font = FontId::proportional(13.0);
     let max_w = (cols.refs.1 - cols.refs.0 - 10.0 - if extra > 0 { 26.0 } else { 0.0 }).max(20.0);
-    let mut job = LayoutJob::simple_singleline(first.clone(), font, theme::c().text_strong);
+    let dark = theme::c().dark;
+    let ink = if dark { theme::lane_ink(color) } else { theme::c().text_strong };
+    let mut job = LayoutJob::simple_singleline(first.clone(), font, ink);
     job.wrap = TextWrapping { max_width: max_w - 12.0, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
     let galley = p.layout_job(job);
     let pill = Rect::from_min_size(pos2(cols.refs.0 + 4.0, rect.top()), vec2(galley.size().x + 12.0, rect.height()));
     // Etiket ref kolonunda kalır; kolon daraldıkça kesilir.
     let full = p;
     let p = &p.with_clip_rect(Rect::from_x_y_ranges(cols.refs.0..=cols.refs.1 - 2.0, rect.y_range()).intersect(p.clip_rect()));
-    p.rect_filled(pill, 3.0, color.gamma_multiply(0.5));
+    p.rect_filled(pill, 3.0, if dark { color } else { color.gamma_multiply(0.5) });
     if labels[0].is_head {
         p.rect_stroke(pill, 3.0, Stroke::new(1.0, color), StrokeKind::Inside);
     }
-    p.galley(pos2(pill.left() + 6.0, y - galley.size().y / 2.0), galley, theme::c().text_strong);
+    p.galley(pos2(pill.left() + 6.0, y - galley.size().y / 2.0), galley, ink);
     let mut end = pill.right().min(cols.refs.1 - 2.0);
     if extra > 0 {
         let r = p.text(pos2(end + 4.0, y), Align2::LEFT_CENTER, format!("+{extra}"), FontId::proportional(12.0), theme::c().text_dim);
@@ -337,47 +385,62 @@ fn draw_refs(p: &Painter, rect: Rect, cols: &Cols, labels: &[RefLabel], color: C
     }
     let stop = (node_x - NODE_R).min(cols.graph.1);
     if end + 2.0 < stop {
-        full.line_segment([pos2(end + 2.0, y), pos2(stop, y)], Stroke::new(1.5, color.gamma_multiply(0.8)));
+        full.line_segment([pos2(end + 2.0, y), pos2(stop, y)], Stroke::new(1.5, if dark { color } else { color.gamma_multiply(0.8) }));
+    }
+}
+
+// Yatay bölüm ve dikey hat, sabit yarıçaplı çeyrek daireye teğet bağlanır.
+// Bağlantı uzadığında yalnızca düz bölüm uzar.
+pub(crate) fn elbow(node: Pos2, end: Pos2) -> Vec<Pos2> {
+    let delta = end - node;
+    let radius = 8.0_f32.min(delta.x.abs() * 0.5).min(delta.y.abs() * 0.75);
+    let rx = delta.x.signum() * radius;
+    let ry = delta.y.signum() * radius;
+    let center = pos2(end.x - rx, node.y + ry);
+    let mut path = Vec::with_capacity(11);
+    path.push(node);
+    path.push(pos2(center.x, node.y));
+    for step in 1..8 {
+        let (sin, cos) = (step as f32 * std::f32::consts::FRAC_PI_2 / 8.0).sin_cos();
+        path.push(center + vec2(rx * sin, -ry * cos));
+    }
+    path.push(pos2(end.x, center.y));
+    path.push(end);
+    path
+}
+
+#[test]
+fn long_and_short_edges_have_straight_runs_and_identical_turns() {
+    let start = pos2(200.0, 16.0);
+    for dx in [-168.0, -21.0, 21.0, 168.0] {
+        for dy in [-16.0, 16.0] {
+            let end = start + vec2(dx, dy);
+            let path = elbow(start, end);
+            assert_eq!(path[1].y, start.y);
+            assert_eq!((end.x - path[1].x).abs(), 8.0);
+            assert_eq!(path[9].x, end.x);
+            assert_eq!((path[9].y - start.y).abs(), 8.0);
+            assert_eq!(path[10], end);
+        }
     }
 }
 
 fn draw_edges(p: &Painter, g: &Row, rect: Rect, cols: &Cols) {
-    let (top, bottom, cy) = (rect.top(), rect.bottom(), rect.center().y);
     let st = |k: usize| Stroke::new(2.0, theme::lane(k));
-    let r = 8.0;
-    let xc = cols.lane_x(g.col);
+    let node = pos2(cols.lane_x(g.col), rect.center().y);
     for &k in &g.pass {
-        let x = cols.lane_x(k);
-        p.line_segment([pos2(x, top), pos2(x, bottom)], st(k));
+        p.vline(cols.lane_x(k), rect.y_range(), st(k));
     }
-    for &k in &g.incoming {
-        let xk = cols.lane_x(k);
-        if k == g.col {
-            p.line_segment([pos2(xk, top), pos2(xk, cy)], st(k));
-            continue;
+    for (lanes, y) in [(&g.incoming, rect.top()), (&g.outgoing, rect.bottom())] {
+        for &k in lanes {
+            let end = pos2(cols.lane_x(k), y);
+            if k == g.col {
+                p.line_segment([node, end], st(k));
+            } else {
+                p.add(egui::Shape::line(elbow(node, end), st(k)));
+            }
         }
-        // Yukarıdan inip köşeden dönerek düğüme yatay bağlanır.
-        let dir = (xc - xk).signum();
-        p.line_segment([pos2(xk, top), pos2(xk, cy - r)], st(k));
-        curve(p, [pos2(xk, cy - r), pos2(xk, cy), pos2(xk + dir * r, cy)], st(k));
-        p.line_segment([pos2(xk + dir * r, cy), pos2(xc, cy)], st(k));
     }
-    for &k in &g.outgoing {
-        let xk = cols.lane_x(k);
-        if k == g.col {
-            p.line_segment([pos2(xk, cy), pos2(xk, bottom)], st(k));
-            continue;
-        }
-        // Düğümden yatay çıkıp köşeden dönerek ebeveynin lane'ine iner.
-        let dir = (xk - xc).signum();
-        p.line_segment([pos2(xc, cy), pos2(xk - dir * r, cy)], st(k));
-        curve(p, [pos2(xk - dir * r, cy), pos2(xk, cy), pos2(xk, cy + r)], st(k));
-        p.line_segment([pos2(xk, cy + r), pos2(xk, bottom)], st(k));
-    }
-}
-
-fn curve(p: &Painter, points: [Pos2; 3], stroke: Stroke) {
-    p.add(QuadraticBezierShape::from_points_stroke(points, false, Color32::TRANSPARENT, stroke));
 }
 
 /// GitKraken gibi: kutuda yazılmakta olan commit özeti (boşsa "// Changes"), yanında türüne göre dosya

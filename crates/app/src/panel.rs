@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use eframe::egui::{self, vec2, Align, Button, Color32, CornerRadius, Frame, Layout, Margin, Rect, RichText, Stroke, TextEdit};
+use eframe::egui::{self, vec2, Align, Button, Color32, Frame, Layout, Margin, Rect, RichText, Stroke, TextEdit};
 use gc_git::{short, Change, CommitDetails, DiffSource, FileChange, Op, RepoSnapshot};
 
 use crate::app::{Action, Dialog, RepoTab, TabUi};
@@ -198,15 +198,15 @@ fn commit_box(ui: &mut egui::Ui, st: &mut TabUi, snap: &RepoSnapshot, actions: &
 #[allow(clippy::too_many_arguments)]
 fn commit(ui: &mut egui::Ui, st: &mut TabUi, d: &CommitDetails, editable: bool, snap: &RepoSnapshot, avatars: &mut Avatars, open: Open, actions: &mut Vec<Action>) {
     ui.add_space(8.0);
-    ui.vertical_centered(|ui| {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("commit:").size(13.0).color(theme::c().text_dim));
-            ui.label(RichText::new(short(d.id)).size(13.0).monospace());
-            if ui.add(Button::new(icons::COPY).frame(false)).on_hover_text(t("Copy SHA")).clicked() {
-                actions.push(Action::Copy(d.id.to_string()));
-            }
-        });
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(format!("{}  {}", icons::GIT_COMMIT, t("Commit"))).font(theme::semibold(13.0)));
+        ui.separator();
+        ui.label(RichText::new(short(d.id)).monospace().color(theme::c().accent));
+        if ui.add(Button::new(icons::COPY).frame(false)).on_hover_text(t("Copy SHA")).clicked() {
+            actions.push(Action::Copy(d.id.to_string()));
+        }
     });
+    ui.separator();
     ui.add_space(6.0);
 
     let (summary, body) = split_message(&d.message);
@@ -239,32 +239,22 @@ fn commit(ui: &mut egui::Ui, st: &mut TabUi, d: &CommitDetails, editable: bool, 
     }
     let (body, co_authors) = co_authors(body);
     if st.edit_msg.is_none() {
-    let frame = Frame::NONE
-        .fill(theme::c().input)
-        .stroke(Stroke::new(1.0, theme::c().border))
-        .corner_radius(CornerRadius::same(4))
-        .inner_margin(Margin::same(12))
-        .show(ui, |ui| {
-            ui.set_min_height(110.0);
-            ui.set_width(ui.available_width());
-            // Uzun mesaj paneli itmesin: GitKraken gibi sabit üst sınır, fazlası kaydırılır.
-            egui::ScrollArea::vertical().id_salt("commit_msg").max_height(200.0).auto_shrink([false, true]).show(ui, |ui| {
-                ui.label(RichText::new(summary).size(16.0).color(theme::c().text));
-                if !body.is_empty() {
-                    ui.add_space(8.0);
-                    ui.label(RichText::new(&body).size(14.0).color(theme::c().text_dim));
-                }
-            });
-        });
-    // Mesaja tıklayınca yerinde düzenleme açılır.
-    if editable {
-        let r = ui.interact(frame.response.rect, ui.scope_id().with("edit_msg"), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::Text).on_hover_text(t("Click to edit the commit message"));
-        if r.clicked() {
-            // Co-authored-by satırları dahil tam mesaj düzenlenir; hiçbiri kaybolmaz.
-            st.edit_msg = Some((d.id, summary.to_owned(), split_message(&d.message).1.to_owned()));
+        let message_rect = egui::ScrollArea::vertical().id_salt("commit_msg").max_height(180.0).auto_shrink([false, true]).show(ui, |ui| {
+            ui.label(RichText::new(summary).font(theme::semibold(16.0)).color(theme::c().text_strong));
+            if !body.is_empty() {
+                ui.add_space(6.0);
+                ui.label(RichText::new(&body).size(13.0).color(theme::c().text_dim));
+            }
+        }).inner_rect;
+        // Mesaja tıklayınca yerinde düzenleme açılır.
+        if editable {
+            let r = ui.interact(message_rect, ui.scope_id().with("edit_msg"), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::Text).on_hover_text(t("Click to edit the commit message"));
+            if r.clicked() {
+                // Co-authored-by satırları dahil tam mesaj düzenlenir; hiçbiri kaybolmaz.
+                st.edit_msg = Some((d.id, summary.to_owned(), split_message(&d.message).1.to_owned()));
+            }
         }
-    }
-    ui.add_space(10.0);
+        ui.add_space(10.0);
     }
 
     ui.horizontal(|ui| {
@@ -566,7 +556,7 @@ fn join_message(summary: &str, body: &str) -> String {
 
 /// Var olan bir commit'in mesajını düzenleme kutuları: özet ve kaydırılabilir açıklama.
 fn edit_message(ui: &mut egui::Ui, summary: &mut String, body: &mut String) {
-    Frame::NONE.fill(theme::c().input).stroke(Stroke::new(1.0, theme::c().accent)).corner_radius(CornerRadius::same(4)).inner_margin(Margin::same(8)).show(ui, |ui| {
+    Frame::NONE.fill(theme::c().input).stroke(Stroke::new(1.0, theme::c().accent)).corner_radius(4).inner_margin(Margin::same(8)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         let r = ui.add(TextEdit::singleline(summary).font(egui::FontId::proportional(16.0)).hint_text(t("Commit summary")).frame(Frame::NONE).desired_width(f32::INFINITY));
         // Açılınca imleç özette; kullanıcı başka kutuya geçtiyse dokunulmaz.

@@ -184,7 +184,7 @@ pub fn paint(ui: &egui::Ui, rect: Rect, url: Option<&str>, name: &str, color: Co
     p.circle_filled(rect.center(), r, color);
     p.circle_filled(rect.center(), r - 1.5, color.gamma_multiply(0.55));
     let initials: String = name.split_whitespace().take(2).filter_map(|w| w.chars().next()).flat_map(char::to_uppercase).collect();
-    p.text(rect.center(), Align2::CENTER_CENTER, initials, FontId::proportional(r * 0.85), Color32::WHITE);
+    p.text(rect.center(), Align2::CENTER_CENTER, initials, FontId::proportional(r * 0.85), crate::theme::lane_ink(color));
 }
 
 /// Halkalı avatar (graph düğümü): lane rengi dış halka.

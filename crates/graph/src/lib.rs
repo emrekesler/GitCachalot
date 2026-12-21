@@ -1,11 +1,10 @@
 //! Commit graph lane (kolon) ataması.
 //!
-//! Tek geçişli algoritma: commit'ler çocuktan ebeveyne doğru
-//! sıralı gelir. Her lane "beklediği" commit'i tutar. İlk ebeveyn commit'in
-//! kolonunu devralır, diğer ebeveynler (merge) boş bir kolona yerleşir ya da o
-//! ebeveyni zaten bekleyen lane'e bağlanır. Lane'ler kaymaz; boşalan kolonlar
-//! sonradan yeniden kullanılır, ama hemen alttaki satırda değil: orada başka bir hat
-//! başlarsa (örn. ilişkisiz ikinci bir geçmiş) biten hatla aynı çizgide duruyor gibi görünür.
+//! İlk ebeveyn mümkünse aynı kolonda devam eder. Yeni görünümde
+//! farklı ebeveyn bağlantıları gerçek düğüme kadar ayrı ilerler.
+
+mod history;
+pub use history::{History, Trace};
 
 /// Bir satırın çizim bilgisi. Tüm değerler kolon indeksidir.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -29,6 +28,20 @@ pub struct Layout {
 
 pub fn layout<'a, T: PartialEq + Copy + 'a>(
     commits: impl IntoIterator<Item = (T, &'a [T])>,
+) -> Layout {
+    build(commits, false)
+}
+
+/// Aynı ebeveyn birden çok kez kullanılsa da her bağlantıyı ayrı çiz.
+pub fn independent_layout<'a, T: PartialEq + Copy + 'a>(
+    commits: impl IntoIterator<Item = (T, &'a [T])>,
+) -> Layout {
+    build(commits, true)
+}
+
+fn build<'a, T: PartialEq + Copy + 'a>(
+    commits: impl IntoIterator<Item = (T, &'a [T])>,
+    independent: bool,
 ) -> Layout {
     let mut lanes: Vec<Option<T>> = Vec::new();
     let mut out = Layout::default();
@@ -56,7 +69,7 @@ pub fn layout<'a, T: PartialEq + Copy + 'a>(
             lanes[col] = Some(*first);
             outgoing.push(col);
             for p in rest {
-                let k = match lanes.iter().position(|l| *l == Some(*p)) {
+                let k = match lanes.iter().position(|l| !independent && *l == Some(*p)) {
                     Some(k) => k,
                     None => {
                         let k = free_slot(&mut lanes, &ended);
@@ -107,6 +120,41 @@ mod tests {
 
     fn run(commits: &[(u8, &[u8])]) -> Layout {
         layout(commits.iter().map(|(id, p)| (*id, *p)))
+    }
+
+    #[test]
+    fn parallel_branches_stay_distinct_until_the_common_commit() {
+        // 14 ardışık merge ve aynı noktadan çıkan 14 farklı dal.
+        let mut parents: Vec<Vec<usize>> = (0..14).map(|i| vec![if i == 13 { 28 } else { i + 1 }, 14 + i]).collect();
+        parents.extend((0..14).map(|_| vec![28]));
+        parents.push(vec![]);
+        let classic = layout(parents.iter().enumerate().map(|(i, p)| (i, p.as_slice())));
+        assert_eq!(classic.max_cols, 15);
+        let graph = independent_layout(parents.iter().enumerate().map(|(i, p)| (i, p.as_slice())));
+        assert_eq!(graph.max_cols, 15);
+        assert_eq!(graph.rows[28].incoming.len(), 15);
+        for i in 0..14 {
+            assert_eq!(graph.rows[i].outgoing, [0, i + 1]);
+            assert_eq!(graph.rows[i + 14].col, i + 1);
+        }
+        for pair in graph.rows.windows(2) {
+            let mut bottom = pair[0].pass.clone();
+            bottom.extend(&pair[0].outgoing);
+            bottom.sort_unstable();
+            bottom.dedup();
+            let mut top = pair[1].pass.clone();
+            top.extend(&pair[1].incoming);
+            top.sort_unstable();
+            assert_eq!(bottom, top);
+        }
+    }
+
+    #[test]
+    fn secondary_parent_already_on_a_track_still_gets_its_own_edge() {
+        let cs: &[(u8, &[u8])] = &[(5, &[3, 2]), (4, &[1, 2]), (3, &[1]), (2, &[1]), (1, &[])];
+        let g = independent_layout(cs.iter().map(|(id, p)| (*id, *p)));
+        assert_ne!(g.rows[0].outgoing[1], g.rows[1].outgoing[1]);
+        assert_eq!(g.rows[3].incoming.len(), 2);
     }
 
     #[test]

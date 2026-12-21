@@ -22,7 +22,7 @@ impl Cx<'_> {
     /// Branch için açık PR (local: aynı ad; remote: önekten sonrası aynı).
     fn pr_for(&self, b: &Branch) -> Option<&PullRequest> {
         let name = match &b.remote {
-            Some(_) => b.name.split_once('/').map_or(b.name.as_str(), |(_, n)| n),
+            Some(remote) => remote_leaf(&b.name, remote),
             None => b.name.as_str(),
         };
         self.prs.iter().find(|p| p.head == name)
@@ -93,7 +93,12 @@ pub fn show(ui: &mut egui::Ui, snap: &RepoSnapshot, prs: &[PullRequest], prs_err
         (Sec::Stash, "sec:stash", icons::TRAY, t("STASHES"), snap.stashes.len()),
         (Sec::Pr, "sec:pr", icons::GIT_PULL_REQUEST, t("PULL REQUESTS"), prs.len()),
     ];
-    let open: Vec<usize> = (0..sections.len()).filter(|&i| st.is_open(sections[i].1)).collect();
+    // Aramada kapalı bölümlerdeki eşleşmeleri de göster, kayıtlı tercihi koru.
+    let reveal = |sec, count| filtering && count > 0 && matches!(sec, Sec::Local | Sec::Remote);
+    let open: Vec<usize> = (0..sections.len()).filter(|&i| {
+        let (sec, key, _, _, count) = sections[i];
+        st.is_open(key) || reveal(sec, count)
+    }).collect();
     let body = (ui.available_height() - HEADER_H * sections.len() as f32).max(0.0);
     // Elle ayarlanan yükseklik önceliklidir; yoksa içerik kadar (önceki kare), ama en az SECTION_MIN.
     let handles = open.len().saturating_sub(1) as f32 * HANDLE_H;
@@ -104,12 +109,12 @@ pub fn show(ui: &mut egui::Ui, snap: &RepoSnapshot, prs: &[PullRequest], prs_err
     let heights = share_height(&wants, (body - handles).max(0.0));
     let last_open = open.last().copied();
     for (i, &(sec, key, icon, title, count)) in sections.iter().enumerate() {
-        section_header(ui, st, key, icon, title, count, filtering);
+        section_header(ui, st, key, icon, title, count, reveal(sec, count));
         if let Some(n) = open.iter().position(|&o| o == i) {
             let h = heights[n];
             let area = ScrollArea::vertical().id_salt(key).min_scrolled_height(h).max_height(h).auto_shrink([false, false]);
             let out = area.show(ui, |ui| match sec {
-                Sec::Local => branch_tree(ui, st, "local", &locals, |b| &b.name, 0, filtering, &cx, actions),
+                Sec::Local => branch_tree(ui, st, "local", locals.iter().map(|b| (b.name.as_str(), *b)), 0, filtering, &cx, actions),
                 Sec::Remote => remote_tree(ui, st, &remotes, filtering, &cx, actions),
                 Sec::Stash => stash_list(ui, snap, actions),
                 Sec::Pr => pr_list(ui, &cx, prs_error, actions),
@@ -174,12 +179,12 @@ fn remote_tree(
         let mut row = Row::new(remote, SIZE);
         row.caret = Some(open);
         row.icon = if is_github { icons::GITHUB_LOGO } else { icons::CLOUD };
-        if row.show(ui).clicked() {
+        if row.show(ui).clicked() && !filtering {
             st.toggle(&key);
         }
         if open {
-            let leaf: fn(&Branch) -> &str = |b| b.name.split_once('/').map_or(&b.name, |(_, n)| n);
-            branch_tree(ui, st, &key, list, leaf, 1, filtering, cx, actions);
+            let children = list.iter().map(|b| (remote_leaf(&b.name, remote), *b));
+            branch_tree(ui, st, &key, children, 1, filtering, cx, actions);
         }
     }
 }
@@ -210,11 +215,11 @@ fn section_header(ui: &mut egui::Ui, st: &mut TabUi, key: &str, icon: &str, titl
     let count = if filtering { format!("{} {count}", icons::FUNNEL) } else { count.to_string() };
     let mut row = Row::new(title, 12.5);
     row.height = HEADER_H;
-    row.caret = Some(st.is_open(key));
+    row.caret = Some(filtering || st.is_open(key));
     row.icon = icon;
-    row.text_color = theme::c().text_dim;
-    row.right.push((count, theme::c().accent));
-    if row.show(ui).clicked() {
+    row.text_color = theme::c().text_strong;
+    row.right.push((count, theme::c().text_dim));
+    if row.show(ui).clicked() && !filtering {
         st.toggle(key);
     }
 }
@@ -224,23 +229,15 @@ enum Entry<'a> {
     Dir(&'a str, Vec<(&'a str, &'a Branch)>),
 }
 
-/// `feature/x` gibi isimleri ilk `/`'a göre klasörler; klasörler ve branch'ler alfabetik karışık.
-#[allow(clippy::too_many_arguments)]
-fn branch_tree(
-    ui: &mut egui::Ui,
-    st: &mut TabUi,
-    key: &str,
-    list: &[&Branch],
-    leaf: fn(&Branch) -> &str,
-    depth: usize,
-    filtering: bool,
-    cx: &Cx,
-    actions: &mut Vec<Action>,
-) {
+fn remote_leaf<'a>(name: &'a str, remote: &str) -> &'a str {
+    name.strip_prefix(remote).and_then(|s| s.strip_prefix('/')).unwrap_or(name)
+}
+
+/// Adı yalnızca gösterim için böl. Git işlemleri her zaman özgün Branch ile yapılır.
+fn entries<'a>(list: impl Iterator<Item = (&'a str, &'a Branch)>) -> Vec<Entry<'a>> {
     let mut dirs: BTreeMap<&str, Vec<(&str, &Branch)>> = BTreeMap::new();
     let mut entries = Vec::new();
-    for b in list {
-        let name = leaf(b);
+    for (name, b) in list {
         match name.split_once('/') {
             Some((dir, rest)) => dirs.entry(dir).or_default().push((rest, b)),
             None => entries.push(Entry::Branch(name, b)),
@@ -250,7 +247,21 @@ fn branch_tree(
     entries.sort_by_key(|e| match e {
         Entry::Branch(n, _) | Entry::Dir(n, _) => n.to_lowercase(),
     });
-    for e in entries {
+    entries
+}
+
+#[allow(clippy::too_many_arguments)]
+fn branch_tree<'a>(
+    ui: &mut egui::Ui,
+    st: &mut TabUi,
+    key: &str,
+    list: impl Iterator<Item = (&'a str, &'a Branch)>,
+    depth: usize,
+    filtering: bool,
+    cx: &Cx,
+    actions: &mut Vec<Action>,
+) {
+    for e in entries(list) {
         match e {
             Entry::Branch(name, b) => branch_row(ui, name, b, depth, cx, actions),
             Entry::Dir(dir, items) => {
@@ -259,9 +270,11 @@ fn branch_tree(
                 let mut row = Row::new(dir, SIZE);
                 row.depth = depth;
                 row.caret = Some(open);
-                row.icon = icons::FOLDER;
+                row.icon = if open { icons::FOLDER_OPEN } else { icons::FOLDER };
+                row.icon_color = theme::c().accent;
+                row.right.push((items.len().to_string(), theme::c().text_dim));
                 let r = row.show(ui);
-                if r.clicked() {
+                if r.clicked() && !filtering {
                     st.toggle(&dkey);
                 }
                 // Local klasör: içindeki branch'ler (checkout edilmiş olan hariç) tek onayla silinir.
@@ -275,9 +288,7 @@ fn branch_tree(
                     });
                 }
                 if open {
-                    for (name, b) in items {
-                        branch_row(ui, name, b, depth + 1, cx, actions);
-                    }
+                    branch_tree(ui, st, &dkey, items.into_iter(), depth + 1, filtering, cx, actions);
                 }
             }
         }
@@ -430,7 +441,23 @@ fn delete_dialog(snap: &RepoSnapshot, branches: &[&Branch]) -> Action {
 
 #[cfg(test)]
 mod tests {
-    use super::share_height;
+    use super::{entries, remote_leaf, share_height, Branch, Entry};
+
+    #[test]
+    fn branch_folders_preserve_remote_and_full_name() {
+        let branch = |name: &str| Branch {
+            name: name.into(), remote: None, target: gc_git::Oid::ZERO_SHA1,
+            is_head: false, upstream: None, ahead: 0, behind: 0,
+        };
+        let names = [branch("fix/cache"), branch("feature/auth/login"), branch("feature/menu"), branch("master")];
+        let root = entries(names.iter().map(|b| (b.name.as_str(), b)));
+        let [Entry::Dir("feature", feature), Entry::Dir("fix", _), Entry::Branch("master", _)] = &root[..] else { panic!() };
+        let children = entries(feature.iter().copied());
+        let [Entry::Dir("auth", auth), Entry::Branch("menu", _)] = &children[..] else { panic!() };
+        assert_eq!(auth[0].0, "login");
+        assert_eq!(auth[0].1.name, "feature/auth/login");
+        assert_eq!(remote_leaf("team/origin/feature/auth/login", "team/origin"), "feature/auth/login");
+    }
 
     #[test]
     fn small_sections_take_what_they_need() {

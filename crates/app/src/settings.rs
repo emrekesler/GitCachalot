@@ -1,8 +1,7 @@
-//! Ayarlar ekranı: sekme içeriğinin yerine açılır (GitKraken'deki Preferences gibi).
-//! Solda "Ayarlardan çık", düzenlenen profil ve bölümler; sağda bölümün içeriği.
+//! Uygulama ve profil ayarları.
 //! Alanlar doğrudan `Config`'e yazılır, her değişiklikte kaydedilir.
 
-use eframe::egui::{self, vec2, Frame, Margin, RichText, Sense, TextEdit};
+use eframe::egui::{self, pos2, vec2, Align2, Rect, Stroke, Frame, Margin, RichText, Sense, TextEdit};
 
 use crate::github;
 use crate::i18n::{self, t, Lang};
@@ -69,15 +68,24 @@ pub enum SettingsAction {
 pub fn show(ui: &mut egui::Ui, page: &mut SettingsPage, config: &mut Config, has_token: bool) -> Vec<SettingsAction> {
     let mut out = Vec::new();
     page.profile = page.profile.min(config.profiles.len() - 1);
+    if !egui::Popup::is_any_open(ui.ctx()) && ui.memory(|m| m.focused().is_none()) && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        out.push(SettingsAction::Exit);
+    }
+    let rail = (ui.available_width() * 0.23).clamp(198.0, 246.0);
     egui::Panel::left("settings_nav")
         .resizable(false)
-        .default_size(280.0)
-        .size_range(280.0..=280.0)
-        .frame(Frame::NONE.fill(theme::c().panel).inner_margin(Margin { left: 10, right: 10, top: 14, bottom: 10 }))
+        .default_size(rail)
+        .size_range(rail..=rail)
+        .frame(Frame::NONE.fill(theme::c().panel).inner_margin(Margin::symmetric(14, 22)))
         .show(ui, |ui| nav(ui, page, config, &mut out));
-    egui::CentralPanel::default().frame(Frame::NONE.fill(theme::c().bg).inner_margin(Margin::symmetric(28, 20))).show(ui, |ui| {
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            ui.set_max_width(760.0);
+    let pad = ((ui.available_width() - 860.0) * 0.5).clamp(24.0, 112.0) as i8;
+    egui::CentralPanel::default().frame(Frame::NONE.fill(theme::c().bg).inner_margin(Margin::symmetric(pad, 22))).show(ui, |ui| {
+        let spacing = ui.spacing_mut();
+        spacing.button_padding = vec2(12.0, 7.0);
+        spacing.item_spacing = vec2(10.0, 7.0);
+        spacing.interact_size.y = 30.0;
+        egui::ScrollArea::vertical().id_salt(page.section as u8).auto_shrink([false, false]).show(ui, |ui| {
+            ui.set_width(ui.available_width().min(860.0));
             match page.section {
                 Section::General => general_section(ui, config, &mut out),
                 Section::Profile => profile_section(ui, page, config, &mut out),
@@ -90,53 +98,58 @@ pub fn show(ui: &mut egui::Ui, page: &mut SettingsPage, config: &mut Config, has
 }
 
 fn nav(ui: &mut egui::Ui, page: &mut SettingsPage, config: &Config, out: &mut Vec<SettingsAction>) {
-    let exit = egui::Button::new(RichText::new(format!("{}  {}", icons::SIGN_OUT, t("Exit settings"))).size(17.0)).frame(false);
-    if ui.add(exit).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+    ui.spacing_mut().button_padding = vec2(9.0, 7.0);
+    if ui.button(format!("{}   {}", icons::ARROW_LEFT, t("Exit settings"))).clicked() {
         out.push(SettingsAction::Exit);
     }
+    ui.add_space(24.0);
+    ui.label(RichText::new(t("Settings")).font(theme::semibold(21.0)).color(theme::c().text_strong));
+    ui.add_space(12.0);
+    for s in Section::ALL {
+        let (icon, label) = s.label();
+        if nav_item(ui, icon, label, page.section == s) {
+            page.section = s;
+            page.confirm_delete = None;
+        }
+    }
     ui.add_space(16.0);
+    ui.separator();
+    ui.add_space(14.0);
     ui.label(RichText::new(t("Editing profile")).color(theme::c().text_dim));
     ui.add_space(4.0);
     let current = &config.profiles[page.profile];
     let active = |i: usize| if i == config.active { format!("  ({})", t("active")) } else { String::new() };
     egui::ComboBox::from_id_salt("settings_profile")
-        .width(ui.available_width())
+        .width(ui.available_width()).truncate()
         .selected_text(RichText::new(format!("{}  {}{}", icons::USER_CIRCLE, current.name, active(page.profile))).size(15.0))
         .show_ui(ui, |ui| {
             for (i, p) in config.profiles.iter().enumerate() {
                 if ui.selectable_label(i == page.profile, format!("{}{}", p.name, active(i))).clicked() {
                     page.profile = i;
                     page.token.clear();
+                    page.confirm_delete = None;
                 }
             }
         });
-    ui.add_space(20.0);
-    ui.label(RichText::new(t("Settings")).color(theme::c().text_dim));
-    ui.add_space(4.0);
-    for s in Section::ALL {
-        let (icon, label) = s.label();
-        if nav_item(ui, icon, label, page.section == s) {
-            page.section = s;
-        }
-    }
 }
 
 fn nav_item(ui: &mut egui::Ui, icon: &str, label: &str, selected: bool) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 39.0), Sense::click());
     let p = ui.painter();
     if selected {
-        p.rect_filled(rect, 3.0, theme::c().row_selected);
+        p.rect_filled(rect, 7.0, theme::c().row_selected);
+        p.vline(rect.left()+1.5, rect.top()+10.0..=rect.bottom()-10.0, Stroke::new(3.0,theme::c().accent));
     } else if resp.hovered() {
-        p.rect_filled(rect, 3.0, theme::c().panel_hi);
+        p.rect_filled(rect, 7.0, theme::c().panel_hi);
     }
     let color = if selected { theme::c().selected_text } else { theme::c().text };
     p.text(rect.left_center() + vec2(22.0, 0.0), egui::Align2::CENTER_CENTER, icon, egui::FontId::proportional(19.0), color);
-    p.text(rect.left_center() + vec2(48.0, 0.0), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(16.0), color);
+    p.text(rect.left_center() + vec2(48.0, 0.0), egui::Align2::LEFT_CENTER, label, if selected { theme::semibold(15.0) } else { egui::FontId::proportional(15.0) }, color);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
 fn title(ui: &mut egui::Ui, text: &str, sub: &str) {
-    ui.label(RichText::new(text).font(theme::semibold(22.0)).color(theme::c().text_strong));
+    ui.label(RichText::new(text).font(theme::semibold(26.0)).color(theme::c().text_strong));
     ui.add_space(2.0);
     ui.label(RichText::new(sub).color(theme::c().text_dim));
     ui.add_space(14.0);
@@ -146,7 +159,7 @@ fn card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     Frame::NONE
         .fill(theme::c().panel)
         .stroke(egui::Stroke::new(1.0, theme::c().border))
-        .corner_radius(4)
+        .corner_radius(9)
         .inner_margin(Margin::same(16))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -154,58 +167,163 @@ fn card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
         });
 }
 
+fn option(ui: &mut egui::Ui, width: f32, label: &str, selected: bool, draw: impl FnOnce(&egui::Painter, Rect)) -> bool {
+    let c = theme::c();
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, 108.0), Sense::click());
+    let p = ui.painter_at(rect);
+    let fill = if selected { c.row_selected } else if resp.hovered() { c.row_hover } else { c.panel };
+    p.rect_filled(rect, 8.0, fill);
+    let preview = Rect::from_min_max(rect.min + vec2(6.0, 6.0), rect.max - vec2(6.0, 34.0));
+    draw(&p.with_clip_rect(preview), preview);
+    let y = rect.bottom() - 17.0;
+    let mark = pos2(rect.right() - 18.0, y);
+    p.text(pos2(rect.left() + 12.0, y), Align2::LEFT_CENTER, label, theme::semibold(14.0), if selected { c.selected_text } else { c.text });
+    p.circle_stroke(mark, 6.0, Stroke::new(1.4, if selected { c.accent } else { c.text_disabled }));
+    if selected { p.circle_filled(mark, 3.4, c.accent); }
+    let stroke = if selected || resp.has_focus() { Stroke::new(1.6, c.accent) } else { Stroke::new(1.0, c.border) };
+    p.rect_stroke(rect, 8.0, stroke, egui::StrokeKind::Inside);
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, ui.is_enabled(), selected, label));
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !selected
+}
+
+fn theme_preview(p: &egui::Painter, r: Rect, c: &theme::Palette) {
+    p.rect_filled(r, 5.0, c.bg);
+    let x = r.left() + r.width() * 0.32;
+    p.rect_filled(Rect::from_min_max(r.min, pos2(x, r.bottom())), 4.0, c.panel);
+    p.vline(x, r.y_range(), Stroke::new(1.0, c.border));
+    for i in 0..4 {
+        let y = r.top() + 13.0 + 14.0 * i as f32;
+        let bar = |start, w, color| { p.rect_filled(Rect::from_min_size(pos2(start, y - 2.0), vec2(w, 4.0)), 2.0, color); };
+        bar(r.left() + 7.0, x - r.left() - 14.0, if i == 1 { c.accent } else { c.text_dim.gamma_multiply(0.3) });
+        if i == 1 { p.rect_filled(Rect::from_min_max(pos2(x+1.0,y-7.0),pos2(r.right(),y+7.0)),0.0,c.row_selected); }
+        p.circle_filled(pos2(x+12.0, y), 3.0, c.lanes[i]);
+        bar(x + 22.0, (r.right() - x - 30.0) * [0.67, 0.95, 0.51, 0.78][i], c.text.gamma_multiply(0.56));
+    }
+}
+
+fn graph_preview(p: &egui::Painter, r: Rect, classic: bool) {
+    let c = theme::c();
+    let a = theme::lane(0);
+    let b = theme::lane(1);
+    let x = r.left() + r.width() * 0.28;
+    let y = r.center().y;
+    p.rect_filled(r, 5.0, c.bg);
+    p.vline(x, r.y_range(), Stroke::new(2.0, a));
+    for dy in [-22.0, 22.0] {
+        p.add(egui::Shape::line(crate::graph_view::elbow(pos2(x,y+dy), pos2(x+28.0,y)), Stroke::new(2.0, b)));
+    }
+    for (i, (dx, dy, color)) in [(0.0,-22.0,a),(28.0,0.0,b),(0.0,22.0,a)].into_iter().enumerate() {
+        let node = pos2(x + dx, y + dy);
+        let msg = x + 54.0;
+        if classic {
+            p.rect_filled(Rect::from_min_max(node-vec2(0.0,9.0),pos2(msg-10.0,node.y+9.0)),0.0,color.gamma_multiply(0.24));
+        }
+        if i != 2 {
+            let tag = Rect::from_min_max(pos2(r.left()+9.0,node.y-6.0),pos2(x-17.0,node.y+6.0));
+            p.rect_filled(tag, 3.0, color.gamma_multiply(if classic { 0.58 } else { 0.2 }));
+            p.hline(tag.right()..=node.x-5.0, node.y, Stroke::new(1.0, color.gamma_multiply(0.6)));
+        }
+        p.circle_filled(node, if classic { 8.0 } else { 5.0 }, color);
+        if classic {
+            p.text(node, Align2::CENTER_CENTER, ["A","B","A"][i], theme::semibold(10.0), theme::lane_ink(color));
+        } else if i != 1 {
+            p.circle_filled(node, 2.4, c.bg);
+        }
+        let len = (r.right()-msg-14.0)*[0.95,0.68,0.81][i];
+        p.rect_filled(Rect::from_min_size(pos2(msg,node.y-2.5),vec2(len,5.0)), 2.5, c.text_dim.gamma_multiply(0.42));
+    }
+}
+
+fn heading(ui: &mut egui::Ui, text: &str) {
+    ui.label(RichText::new(text).font(theme::semibold(16.0)).color(theme::c().text_strong));
+    ui.add_space(3.0);
+}
+
 fn general_section(ui: &mut egui::Ui, config: &mut Config, out: &mut Vec<SettingsAction>) {
     title(ui, t("General"), t("Settings that apply to the whole app."));
+    heading(ui, t("Graph"));
+    ui.horizontal(|ui| {
+        let width = (ui.available_width() - ui.spacing().item_spacing.x) * 0.5;
+        for (classic,label) in [(true,t("Classic")), (false,t("New"))] {
+            if option(ui, width, label, config.ui.classic_graph == classic, |p, r| graph_preview(p, r, classic)) {
+                config.ui.classic_graph = classic;
+                out.push(SettingsAction::Changed);
+            }
+        }
+    });
+    ui.add_space(14.0);
+    heading(ui, t("Theme"));
+    let current = config.theme.clone().unwrap_or_else(|| theme::BUILT_IN[0].0.to_owned());
+    let n = if ui.available_width() < 570.0 { 2 } else { 4 };
+    for row in theme::BUILT_IN.chunks(n) {
+        ui.horizontal(|ui| {
+            let width = (ui.available_width() - (n-1) as f32 * ui.spacing().item_spacing.x) / n as f32;
+            for &(name, palette) in row {
+                if option(ui, width, t(name), current == name, |p,r| theme_preview(p, r, palette)) {
+                    theme::set(ui.ctx(), *palette);
+                    config.theme = Some(name.to_owned());
+                    out.push(SettingsAction::Changed);
+                }
+            }
+        });
+    }
+    ui.horizontal_wrapped(|ui| {
+        let builtin = theme::BUILT_IN.iter().any(|(name, _)| *name == current);
+        let label = if builtin { t("Custom themes") } else { current.as_str() };
+        egui::ComboBox::from_id_salt("theme").width(240.0).truncate().selected_text(label).show_ui(ui, |ui| {
+            let files = theme::names();
+            if files.len() == theme::BUILT_IN.len() {
+                ui.label(t("No custom themes found."));
+            }
+            for name in files.into_iter().skip(theme::BUILT_IN.len()) {
+                if ui.selectable_label(name == current, &name).clicked() {
+                    match theme::load(&name) {
+                        Ok(p) => {
+                            theme::set(ui.ctx(), p);
+                            config.theme = Some(name);
+                            out.push(SettingsAction::Changed);
+                        }
+                        Err(e) => out.push(SettingsAction::Failed(tf!("Couldn't load the '{name}' theme: {e}", name, e))),
+                    }
+                }
+            }
+        });
+        if ui.button(format!("{}  {}", icons::FOLDER_OPEN, t("Themes folder"))).on_hover_text(t("Add your own theme as a .toml file here; see the README for the format.")).clicked() {
+            out.push(SettingsAction::OpenThemesFolder);
+        }
+    });
+    ui.add_space(14.0);
     card(ui, |ui| {
-        egui::Grid::new("general_grid").num_columns(2).spacing(vec2(14.0, 10.0)).show(ui, |ui| {
-            ui.label(t("Version"));
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(theme::VERSION).color(theme::BRAND));
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(t("Language")).font(theme::semibold(14.0)));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let system = Lang::system();
+                let label = |l: Option<Lang>| match l {
+                    None => tf!("System ({lang})", lang = system.name()),
+                    Some(l) => l.name().to_owned(),
+                };
+                egui::ComboBox::from_id_salt("language").width(240.0).selected_text(label(config.language)).show_ui(ui, |ui| {
+                    for choice in std::iter::once(None).chain(Lang::ALL.map(Some)) {
+                        if ui.selectable_label(config.language == choice, label(choice)).clicked() {
+                            config.language = choice;
+                            i18n::set(choice.unwrap_or(system));
+                            out.push(SettingsAction::Changed);
+                        }
+                    }
+                });
+            });
+        });
+        ui.add_space(4.0);
+        ui.separator();
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("GitCachalot").font(theme::semibold(14.0)));
+            ui.label(RichText::new(theme::VERSION).color(theme::c().text_dim));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button(t("Check for updates")).clicked() {
                     out.push(SettingsAction::CheckUpdates);
                 }
             });
-            ui.end_row();
-            ui.label(t("Language"));
-            let system = Lang::system();
-            let label = |l: Option<Lang>| match l {
-                None => tf!("System ({lang})", lang = system.name()),
-                Some(l) => l.name().to_owned(),
-            };
-            egui::ComboBox::from_id_salt("language").width(240.0).selected_text(label(config.language)).show_ui(ui, |ui| {
-                for choice in std::iter::once(None).chain(Lang::ALL.map(Some)) {
-                    if ui.selectable_label(config.language == choice, label(choice)).clicked() {
-                        config.language = choice;
-                        i18n::set(choice.unwrap_or(system));
-                        out.push(SettingsAction::Changed);
-                    }
-                }
-            });
-            ui.end_row();
-            ui.label(t("Theme"));
-            ui.horizontal(|ui| {
-                let current = config.theme.clone().unwrap_or_else(|| theme::BUILT_IN[0].0.to_owned());
-                // Yerleşik adlar çevrilir; dosya temaları olduğu gibi.
-                let label = |n: &str| if theme::BUILT_IN.iter().any(|(b, _)| *b == n) { t(n).to_owned() } else { n.to_owned() };
-                egui::ComboBox::from_id_salt("theme").width(240.0).selected_text(label(&current)).show_ui(ui, |ui| {
-                    for name in theme::names() {
-                        if ui.selectable_label(name == current, label(&name)).clicked() {
-                            match theme::load(&name) {
-                                Ok(p) => {
-                                    theme::set(ui.ctx(), p);
-                                    config.theme = Some(name);
-                                    out.push(SettingsAction::Changed);
-                                }
-                                Err(e) => out.push(SettingsAction::Failed(tf!("Couldn't load the '{name}' theme: {e}", name, e))),
-                            }
-                        }
-                    }
-                });
-                if ui.button(t("Themes folder")).on_hover_text(t("Add your own theme as a .toml file here; see the README for the format.")).clicked() {
-                    out.push(SettingsAction::OpenThemesFolder);
-                }
-            });
-            ui.end_row();
         });
     });
 }
@@ -215,16 +333,24 @@ fn profile_section(ui: &mut egui::Ui, page: &mut SettingsPage, config: &mut Conf
     title(ui, t("Profile"), t("This profile's name, commit identity and SSH key."));
     let mut changed = false;
     card(ui, |ui| {
-        egui::Grid::new("profile_grid").num_columns(2).spacing(vec2(14.0, 10.0)).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            let (rect, _) = ui.allocate_exact_size(vec2(38.0, 38.0), Sense::hover());
+            let avatar = (!p.github_avatar.is_empty()).then_some(p.github_avatar.as_str());
+            crate::avatar::paint(ui, rect, avatar, &p.name, theme::lane(page.profile));
+            ui.add(egui::Label::new(RichText::new(&p.name).font(theme::semibold(18.0))).truncate());
+        });
+        ui.separator();
+        let width = (ui.available_width() - 240.0).clamp(135.0,420.0);
+        egui::Grid::new("profile_grid").num_columns(2).spacing(vec2(24.0, 13.0)).show(ui, |ui| {
             ui.label(t("Profile name"));
-            changed |= ui.add(TextEdit::singleline(&mut p.name).desired_width(340.0)).changed();
+            changed |= ui.add(TextEdit::singleline(&mut p.name).margin(vec2(9.0, 7.0)).desired_width(width)).changed();
             ui.end_row();
             ui.label(t("Git user name"));
-            changed |= ui.add(TextEdit::singleline(&mut p.git_name).hint_text(t("Full name")).desired_width(340.0)).changed();
+            changed |= ui.add(TextEdit::singleline(&mut p.git_name).hint_text(t("Full name")).margin(vec2(9.0, 7.0)).desired_width(width)).changed();
             ui.end_row();
             ui.label(t("Git email"));
             ui.horizontal(|ui| {
-                changed |= ui.add(TextEdit::singleline(&mut p.git_email).hint_text("name@example.com").desired_width(340.0)).changed();
+                changed |= ui.add(TextEdit::singleline(&mut p.git_email).hint_text("name@example.com").margin(vec2(9.0, 7.0)).desired_width(width)).changed();
                 if !p.github_emails.is_empty() {
                     ui.menu_button(RichText::new(format!("{} GitHub", icons::GITHUB_LOGO)), |ui| {
                         for e in &p.github_emails {
@@ -240,7 +366,7 @@ fn profile_section(ui: &mut egui::Ui, page: &mut SettingsPage, config: &mut Conf
             ui.end_row();
             ui.label(t("SSH key"));
             ui.horizontal(|ui| {
-                changed |= ui.add(TextEdit::singleline(&mut p.ssh_key).hint_text(t("empty: system ssh settings")).desired_width(340.0)).changed();
+                changed |= ui.add(TextEdit::singleline(&mut p.ssh_key).hint_text(t("empty: system ssh settings")).margin(vec2(9.0, 7.0)).desired_width(width)).changed();
                 if ui.button(t("Choose…")).clicked()
                     && let Some(f) = rfd::FileDialog::new().set_title(t("SSH private key")).set_directory(dirs::home_dir().unwrap_or_default().join(".ssh")).pick_file()
                 {
@@ -289,8 +415,9 @@ fn profiles_section(ui: &mut egui::Ui, page: &mut SettingsPage, config: &mut Con
                 crate::avatar::paint(ui, rect, avatar, &p.name, theme::lane(i));
                 ui.add_space(6.0);
                 ui.vertical(|ui| {
+                    ui.set_width((ui.available_width() - 255.0).max(100.0));
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(&p.name).font(theme::semibold(16.0)).color(theme::c().text_strong));
+                        ui.add(egui::Label::new(RichText::new(&p.name).font(theme::semibold(16.0)).color(theme::c().text_strong)).truncate());
                         if i == config.active {
                             ui.label(RichText::new(t("active")).small().color(theme::c().green));
                         }
@@ -300,17 +427,7 @@ fn profiles_section(ui: &mut egui::Ui, page: &mut SettingsPage, config: &mut Con
                     ui.label(RichText::new(format!("{ident}  ·  {gh}")).color(theme::c().text_dim));
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if page.confirm_delete == Some(i) {
-                        if ui.button(t("Cancel")).clicked() {
-                            page.confirm_delete = None;
-                        }
-                        if ui.button(RichText::new(t("Yes, delete")).color(theme::c().red)).clicked() {
-                            out.push(SettingsAction::DeleteProfile(i));
-                            page.confirm_delete = None;
-                        }
-                        ui.label(RichText::new(t("Delete the profile, its token and the workspaces that belong only to it?")).color(theme::c().yellow));
-                        return;
-                    }
+                    if page.confirm_delete == Some(i) { return; }
                     if count > 1 && i != config.active {
                         if ui.button(RichText::new(icons::TRASH).color(theme::c().red)).on_hover_text(t("Delete profile")).clicked() {
                             page.confirm_delete = Some(i);
@@ -321,10 +438,24 @@ fn profiles_section(ui: &mut egui::Ui, page: &mut SettingsPage, config: &mut Con
                     }
                     if ui.button(t("Edit")).clicked() {
                         page.profile = i;
+                        page.token.clear();
                         page.section = Section::Profile;
                     }
                 });
             });
+            if page.confirm_delete == Some(i) {
+                ui.separator();
+                ui.label(RichText::new(t("Delete the profile, its token and the workspaces that belong only to it?")).color(theme::c().text));
+                ui.horizontal(|ui| {
+                    if ui.button(t("Cancel")).clicked() {
+                        page.confirm_delete = None;
+                    }
+                    if ui.button(RichText::new(t("Yes, delete")).color(theme::c().red)).clicked() {
+                        out.push(SettingsAction::DeleteProfile(i));
+                        page.confirm_delete = None;
+                    }
+                });
+            }
         });
         ui.add_space(8.0);
     }
@@ -338,9 +469,9 @@ const TOKEN_URL: &str = "https://github.com/settings/tokens/new?scopes=repo,read
 fn integrations_section(ui: &mut egui::Ui, page: &mut SettingsPage, config: &mut Config, has_token: bool, out: &mut Vec<SettingsAction>) {
     let p = &config.profiles[page.profile];
     title(ui, t("Integrations"), &tf!("Accounts connected to the '{name}' profile. Each profile uses its own account, so work and personal accounts never mix.", name = p.name));
-    ui.label(RichText::new(format!("{}  GitHub", icons::GITHUB_LOGO)).font(theme::semibold(18.0)).color(theme::c().text_strong));
-    ui.add_space(8.0);
     card(ui, |ui| {
+        heading(ui, &format!("{}  GitHub", icons::GITHUB_LOGO));
+        ui.separator();
         if has_token && !p.github_user.is_empty() {
             ui.horizontal(|ui| {
                 let (rect, _) = ui.allocate_exact_size(vec2(48.0, 48.0), Sense::hover());
@@ -348,7 +479,8 @@ fn integrations_section(ui: &mut egui::Ui, page: &mut SettingsPage, config: &mut
                 crate::avatar::paint(ui, rect, avatar, &p.github_name, theme::c().accent);
                 ui.add_space(8.0);
                 ui.vertical(|ui| {
-                    ui.label(RichText::new(&p.github_name).font(theme::semibold(16.0)).color(theme::c().text_strong));
+                    ui.set_width((ui.available_width() - 340.0).max(110.0));
+                    ui.add(egui::Label::new(RichText::new(&p.github_name).font(theme::semibold(16.0)).color(theme::c().text_strong)).truncate());
                     ui.label(RichText::new(format!("@{}", p.github_user)).color(theme::c().text_dim));
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

@@ -29,6 +29,8 @@ pub enum Mode {
 }
 
 pub struct DiffView {
+    /// Yalnızca açık diff için iki yan paneli de gizle.
+    pub expanded: bool,
     pub mode: Mode,
     /// History/Blame'e geçmeden önceki (kaynak, yol); Diff'e dönünce geri yüklenir.
     origin: Option<(DiffSource, String)>,
@@ -81,6 +83,7 @@ impl DiffView {
     /// `full_file` / `split_view`: kullanıcının en son seçtiği görünüm (kalıcı tercih).
     pub fn new(source: DiffSource, path: String, full_file: bool, split_view: bool) -> Self {
         Self {
+            expanded: false,
             mode: Mode::Diff,
             origin: None,
             history: None,
@@ -394,92 +397,99 @@ fn apply_partial(dv: &DiffView, scope: Scope, discard: bool, actions: &mut Vec<A
 
 fn header(ui: &mut egui::Ui, dv: &mut DiffView, actions: &mut Vec<Action>) {
     ui.horizontal(|ui| {
-        let (dir, file) = dv.path.rsplit_once('/').unwrap_or(("", &dv.path));
-        ui.spacing_mut().item_spacing.x = 0.0;
-        ui.label(RichText::new("✏  ").color(theme::c().orange));
-        if !dir.is_empty() {
-            ui.label(RichText::new(format!("{dir}/")).color(theme::c().text_dim));
-        }
-        ui.label(RichText::new(file).strong());
-        ui.spacing_mut().item_spacing.x = 6.0;
-        ui.add_space(16.0);
-        let badge = match dv.source {
-            DiffSource::WorkTree => t("Unstaged").to_owned(),
-            DiffSource::Index => t("Staged").to_owned(),
-            DiffSource::Commit(id) => short(id),
-            DiffSource::Range { from, to } => format!("{}..{}", from.map(short).unwrap_or_default(), short(to)),
-        };
-        ui.label(RichText::new(badge).small().background_color(theme::c().row_selected).color(theme::c().selected_text));
-
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui.button("✕").on_hover_text(t("Close diff")).clicked() {
+            if ui.button(theme::icons::X).on_hover_text(t("Close diff")).clicked() {
                 actions.push(Action::CloseDiff);
             }
-            let diff_mode = dv.mode == Mode::Diff;
-            if diff_mode && !dv.selected.is_empty() {
-                let n = dv.selected.len();
-                let label = if dv.source == DiffSource::Index { tf!("Unstage {n} lines", n) } else { tf!("Stage {n} lines", n) };
-                if ui.add(egui::Button::new(label).fill(theme::c().green.gamma_multiply(0.5))).clicked() {
-                    apply_partial(dv, Scope::Selection, false, actions);
-                }
-                if dv.source == DiffSource::WorkTree
-                    && ui.add(egui::Button::new(tf!("Discard {n} lines", n)).fill(theme::c().red.gamma_multiply(0.45))).clicked()
-                {
-                    apply_partial(dv, Scope::Selection, true, actions);
-                }
-                if ui.button(t("Clear selection")).clicked() {
-                    dv.selected.clear();
-                }
-                ui.separator();
-            }
-            let stage = match dv.source {
-                DiffSource::WorkTree => Some((t("Stage File"), Op::Stage(vec![dv.path.clone()]))),
-                DiffSource::Index => Some((t("Unstage File"), Op::Unstage(vec![dv.path.clone()]))),
-                DiffSource::Commit(_) | DiffSource::Range { .. } => None,
+            let (icon, label) = if dv.expanded {
+                (theme::icons::CORNERS_IN, t("Restore panels"))
+            } else {
+                (theme::icons::CORNERS_OUT, t("Expand diff"))
             };
-            if let Some((label, op)) = stage
-                && diff_mode
-                && ui.add(egui::Button::new(label).fill(theme::c().green.gamma_multiply(0.5))).clicked()
-            {
-                actions.push(Action::Op(op));
-                actions.push(Action::CloseDiff);
+            if ui.button(icon).on_hover_text(label).clicked() {
+                dv.expanded = !dv.expanded;
             }
-            if dv.mode != Mode::Blame {
-                ui.separator();
-                if ui.button("⬇").on_hover_text(t("Next change")).clicked() {
-                    dv.step(true);
+            let badge = match dv.source {
+                DiffSource::WorkTree => t("Unstaged").to_owned(),
+                DiffSource::Index => t("Staged").to_owned(),
+                DiffSource::Commit(id) => short(id),
+                DiffSource::Range { from, to } => format!("{}..{}", from.map(short).unwrap_or_default(), short(to)),
+            };
+            ui.label(RichText::new(badge).monospace().color(theme::c().accent));
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.label(RichText::new(theme::icons::FILE_CODE).color(theme::c().accent));
+                let file = dv.path.rsplit('/').next().unwrap_or(&dv.path);
+                ui.add(egui::Label::new(RichText::new(file).font(theme::semibold(14.0))).truncate()).on_hover_text(&dv.path);
+                if let Some((dir, _)) = dv.path.rsplit_once('/') {
+                    ui.add(egui::Label::new(RichText::new(dir).color(theme::c().text_dim)).truncate()).on_hover_text(&dv.path);
                 }
-                if ui.button("⬆").on_hover_text(t("Previous change")).clicked() {
-                    dv.step(false);
-                }
-                ui.separator();
-                if ui.selectable_label(!dv.split_view, t("Inline")).clicked() && dv.split_view {
-                    dv.split_view = false;
-                    dv.view_changed = true;
-                    dv.recompute_blocks();
-                }
-                if ui.selectable_label(dv.split_view, t("Split")).clicked() && !dv.split_view {
-                    dv.split_view = true;
-                    dv.view_changed = true;
-                    dv.recompute_blocks();
-                }
+            });
+        });
+    });
+    ui.horizontal_wrapped(|ui| {
+        let m = dv.mode;
+        if ui.selectable_label(m == Mode::Diff && !dv.full_file, t("Diff View")).clicked() && !(m == Mode::Diff && !dv.full_file) {
+            dv.set_mode(Mode::Diff, false, actions);
+        }
+        if ui.selectable_label(m == Mode::Diff && dv.full_file, t("File View")).clicked() && !(m == Mode::Diff && dv.full_file) {
+            dv.set_mode(Mode::Diff, true, actions);
+        }
+        if ui.selectable_label(m == Mode::History, t("History")).clicked() && m != Mode::History {
+            dv.set_mode(Mode::History, dv.full_file, actions);
+        }
+        if ui.selectable_label(m == Mode::Blame, t("Blame")).clicked() && m != Mode::Blame {
+            dv.set_mode(Mode::Blame, dv.full_file, actions);
+        }
+        if dv.mode != Mode::Blame {
+            ui.separator();
+            if ui.button("⬇").on_hover_text(t("Next change")).clicked() {
+                dv.step(true);
+            }
+            if ui.button("⬆").on_hover_text(t("Previous change")).clicked() {
+                dv.step(false);
             }
             ui.separator();
-            // Sağdan sola dizildiği için ters sırada: Diff View | File View | History | Blame.
-            let m = dv.mode;
-            if ui.selectable_label(m == Mode::Blame, t("Blame")).clicked() && m != Mode::Blame {
-                dv.set_mode(Mode::Blame, dv.full_file, actions);
+            if ui.selectable_label(!dv.split_view, t("Inline")).clicked() && dv.split_view {
+                dv.split_view = false;
+                dv.view_changed = true;
+                dv.recompute_blocks();
             }
-            if ui.selectable_label(m == Mode::History, t("History")).clicked() && m != Mode::History {
-                dv.set_mode(Mode::History, dv.full_file, actions);
+            if ui.selectable_label(dv.split_view, t("Split")).clicked() && !dv.split_view {
+                dv.split_view = true;
+                dv.view_changed = true;
+                dv.recompute_blocks();
             }
-            if ui.selectable_label(m == Mode::Diff && dv.full_file, t("File View")).clicked() && !(m == Mode::Diff && dv.full_file) {
-                dv.set_mode(Mode::Diff, true, actions);
+        }
+        ui.separator();
+        let diff_mode = dv.mode == Mode::Diff;
+        if diff_mode && !dv.selected.is_empty() {
+            let n = dv.selected.len();
+            let label = if dv.source == DiffSource::Index { tf!("Unstage {n} lines", n) } else { tf!("Stage {n} lines", n) };
+            if ui.add(egui::Button::new(label).fill(theme::c().green.gamma_multiply(0.5))).clicked() {
+                apply_partial(dv, Scope::Selection, false, actions);
             }
-            if ui.selectable_label(m == Mode::Diff && !dv.full_file, t("Diff View")).clicked() && !(m == Mode::Diff && !dv.full_file) {
-                dv.set_mode(Mode::Diff, false, actions);
+            if dv.source == DiffSource::WorkTree
+                && ui.add(egui::Button::new(tf!("Discard {n} lines", n)).fill(theme::c().red.gamma_multiply(0.45))).clicked()
+            {
+                apply_partial(dv, Scope::Selection, true, actions);
             }
-        });
+            if ui.button(t("Clear selection")).clicked() {
+                dv.selected.clear();
+            }
+            ui.separator();
+        }
+        let stage = match dv.source {
+            DiffSource::WorkTree => Some((t("Stage File"), Op::Stage(vec![dv.path.clone()]))),
+            DiffSource::Index => Some((t("Unstage File"), Op::Unstage(vec![dv.path.clone()]))),
+            DiffSource::Commit(_) | DiffSource::Range { .. } => None,
+        };
+        if let Some((label, op)) = stage
+            && diff_mode
+            && ui.add(egui::Button::new(label).fill(theme::c().green.gamma_multiply(0.5))).clicked()
+        {
+            actions.push(Action::Op(op));
+            actions.push(Action::CloseDiff);
+        }
     });
 }
 

@@ -93,8 +93,8 @@ pub const DARK: Palette = Palette {
     incoming: rgb(0xde9b43),
     outgoing: rgb(0x5cb85c),
     lanes: [
-        rgb(0x15a0bf), rgb(0x0669f7), rgb(0x8e00c2), rgb(0xc517b6), rgb(0xd90171),
-        rgb(0xcd0101), rgb(0xf25d2e), rgb(0xf2ca33), rgb(0x7bd938), rgb(0x2ece9d),
+        rgb(0x19d9ff), rgb(0x529aff), rgb(0xc67aff), rgb(0xf565ff), rgb(0xff5ca6),
+        rgb(0xff625f), rgb(0xff993d), rgb(0xffdf36), rgb(0xa3e63a), rgb(0x20e6a2),
     ],
 };
 
@@ -133,14 +133,44 @@ pub const LIGHT: Palette = Palette {
     ],
 };
 
+pub const STUDIO_LIGHT: Palette = Palette {
+    bg: rgb(0xffffff), panel: rgb(0xf3f5f9), panel_hi: rgb(0xe7ecf5),
+    toolbar: rgb(0xf5f6fa), toolbar_hi: rgb(0xfafbfd), toolbar_hover: rgb(0xeaeef5),
+    header: rgb(0xf7f9fc), input: rgb(0xffffff), border: rgb(0xdce2ed),
+    row_selected: rgb(0xe1e9ff), row_hover: rgb(0xf0f4fc), checked_out: rgb(0xe1e9ff),
+    text: rgb(0x172340), text_dim: rgb(0x586986), text_disabled: rgb(0x818ba2),
+    text_strong: rgb(0x111c34), selected_text: rgb(0x142854), accent: rgb(0x3558b3),
+    green: rgb(0x167654), red: rgb(0xb44846), add_bg: rgb(0xe4f4ec), del_bg: rgb(0xfbeaea),
+    lanes: [
+        rgb(0x426ace), rgb(0x087b6c), rgb(0x8551b5), rgb(0x995913), rgb(0xa13861),
+        rgb(0x36719c), rgb(0xb74934), rgb(0x527b26), rgb(0x6d57a5), rgb(0x21778a),
+    ],
+    ..LIGHT
+};
+
+pub const STUDIO_DARK: Palette = Palette {
+    bg: rgb(0x202022), panel: rgb(0x252527), panel_hi: rgb(0x333336),
+    toolbar: rgb(0x212123), toolbar_hi: rgb(0x1b1b1d), toolbar_hover: rgb(0x313135),
+    header: rgb(0x1b1b1d), input: rgb(0x1b1b1d), border: rgb(0x3d3d40),
+    row_selected: rgb(0x383843), row_hover: rgb(0x2b2b30), checked_out: rgb(0x383843),
+    text: rgb(0xeeedeb), text_dim: rgb(0xb7b6bb), text_disabled: rgb(0x858489),
+    accent: rgb(0xb7bcff), green: rgb(0x78c99e), red: rgb(0xf9a69b),
+    add_bg: rgb(0x253a31), del_bg: rgb(0x432c2e),
+    lanes: [
+        rgb(0x419fff), rgb(0x20e6a2), rgb(0xc778ff), rgb(0xffad24), rgb(0xff5ca6),
+        rgb(0x24dcff), rgb(0xff7045), rgb(0xa3e63a), rgb(0xf565ff), rgb(0xffdf36),
+    ],
+    ..DARK
+};
+
 fn color(key: &str, value: &toml::Value) -> Result<Color32, String> {
     let s = value.as_str().ok_or_else(|| format!("{key}: expected a \"#rrggbb\" string"))?;
     let hex = s.strip_prefix('#').filter(|h| h.len() == 6).and_then(|h| u32::from_str_radix(h, 16).ok());
     hex.map(rgb).ok_or_else(|| format!("{key}: \"{s}\" is not a #rrggbb color"))
 }
 
-// shortcut: her tema değişiminde yeni palet sızdırılır (~300 bayt); kullanıcı elle değiştirdiği için önemsiz.
-static CURRENT: RwLock<&'static Palette> = RwLock::new(&DARK);
+// Yerleşik temalar sabit paletlerini paylaşır. Dosyadan yüklenen özel paletler süreç boyunca geçerli kalır.
+static CURRENT: RwLock<&'static Palette> = RwLock::new(&STUDIO_LIGHT);
 
 /// Etkin temanın renkleri.
 pub fn c() -> &'static Palette {
@@ -151,8 +181,18 @@ pub fn lane(col: usize) -> Color32 {
     c().lanes[col % 10]
 }
 
+/// Parlak zeminlerin üzerinde koyu yazı kullan. Özel tema renklerini de hesaba kat.
+pub fn lane_ink(color: Color32) -> Color32 {
+    if !c().dark { return Color32::WHITE; }
+    let luma = u32::from(color.r()) * 299 + u32::from(color.g()) * 587 + u32::from(color.b()) * 114;
+    if luma >= 135_000 { Color32::from_rgb(14, 18, 27) } else { Color32::WHITE }
+}
+
 /// Yerleşik temalar; ad config'te saklanır.
-pub const BUILT_IN: [(&str, &Palette); 2] = [("Dark", &DARK), ("Light", &LIGHT)];
+pub const BUILT_IN: [(&str, &Palette); 4] = [
+    ("Studio Light", &STUDIO_LIGHT), ("Studio Dark", &STUDIO_DARK),
+    ("Dark", &DARK), ("Light", &LIGHT),
+];
 
 /// Kullanıcı temalarının klasörü: `<config>/GitCachalot/themes`, her tema bir `.toml`.
 pub fn themes_dir() -> Option<PathBuf> {
@@ -206,7 +246,9 @@ fn parse(text: &str) -> Result<Palette, String> {
 
 /// Temayı etkinleştirir ve egui görünümünü ona göre kurar.
 pub fn set(ctx: &egui::Context, palette: Palette) {
-    *CURRENT.write().unwrap_or_else(|e| e.into_inner()) = Box::leak(Box::new(palette));
+    let active = BUILT_IN.into_iter().find_map(|(_, p)| (*p == palette).then_some(p))
+        .unwrap_or_else(|| Box::leak(Box::new(palette)));
+    *CURRENT.write().unwrap_or_else(|e| e.into_inner()) = active;
     style(ctx);
 }
 

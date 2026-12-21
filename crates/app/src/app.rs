@@ -162,6 +162,7 @@ pub struct RepoTab {
     pub diff: Option<DiffView>,
     pub conflict: Option<ConflictView>,
     pub scroll_to: Option<usize>,
+    pub merge_parent: Option<(Oid, usize)>,
     /// Repo değişince yenileme bildirir; sekme kapanınca düşer ve izleme durur.
     watcher: Option<gc_git::RepoWatcher>,
     /// Arka plandayken repo değişti; sekme açılınca yenilenir.
@@ -342,6 +343,7 @@ impl GcApp {
             diff: None,
             conflict: None,
             scroll_to: None,
+            merge_parent: None,
             watcher: None,
             stale: false,
             before: None,
@@ -1169,6 +1171,7 @@ impl GcApp {
         let (mut open, mut close, mut activate, mut switch, mut settings) = (false, None, None, None, false);
         let (mut new_tab, mut show_start, mut close_start, mut import_gk, mut manage) = (false, false, false, false, false);
         let in_settings = self.settings.is_some();
+        let mut toggle_theme = false;
         egui::Panel::top("tabs")
             .frame(Frame::NONE.fill(theme::c().toolbar).inner_margin(Margin { left: 6, right: 8, top: 4, bottom: 0 }))
             .show(ui, |ui| {
@@ -1180,7 +1183,7 @@ impl GcApp {
                     ui.add_space(6.0);
                     // Sekmeler sığmazsa GitKraken gibi eşit daralır.
                     let count = self.tabs.len() + usize::from(self.start_open || self.tabs.is_empty());
-                    let max_w = ((ui.available_width() - 230.0) / count.max(1) as f32).clamp(70.0, 280.0);
+                    let max_w = ((ui.available_width() - 274.0) / count.max(1) as f32).clamp(70.0, 280.0);
                     for (i, t) in self.tabs.iter().enumerate() {
                         let current = i == self.active && !self.start_active && !in_settings;
                         let (r, x) = tab_widget(ui, &t.name(), icons::GIT_BRANCH, current, max_w, true);
@@ -1209,6 +1212,12 @@ impl GcApp {
                         if icon_button(ui, icons::GEAR, tr("Settings")) {
                             settings = true;
                         }
+                        let (icon, label) = if theme::c().dark {
+                            (icons::SUN, tr("Studio Light"))
+                        } else {
+                            (icons::MOON, tr("Studio Dark"))
+                        };
+                        toggle_theme = icon_button(ui, icon, label);
                         ui.add_space(6.0);
                         let label = RichText::new(format!("{}  {}", icons::USER, self.config.profile().name)).size(14.0);
                         ui.menu_button(label, |ui| {
@@ -1231,6 +1240,16 @@ impl GcApp {
                     });
                 });
             });
+        if toggle_theme {
+            let (name, palette) = if theme::c().dark {
+                ("Studio Light", theme::STUDIO_LIGHT)
+            } else {
+                ("Studio Dark", theme::STUDIO_DARK)
+            };
+            self.config.theme = Some(name.into());
+            theme::set(ctx, palette);
+            self.save_config();
+        }
         if activate.is_some() || show_start || new_tab {
             self.settings = None;
         }
@@ -1271,25 +1290,24 @@ impl GcApp {
             if in_settings {
                 self.settings = None;
             } else {
-                self.open_settings(Section::Profile);
+                self.open_settings(Section::General);
             }
         }
     }
 
-    fn toolbar(&self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+    fn toolbar(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         let t = &self.tabs[self.active];
         let snap = t.snap.as_deref();
         egui::Panel::top("toolbar").frame(Frame::NONE.fill(theme::c().toolbar_hi).inner_margin(Margin::symmetric(14, 6))).show(ui, |ui| {
             ui.horizontal(|ui| {
-                caption(ui, tr("repository"), &t.name());
-                ui.add_space(10.0);
-                ui.label(RichText::new(icons::CARET_RIGHT).size(14.0).color(theme::c().text_dim));
-                ui.add_space(6.0);
-                caption(ui, tr("branch"), snap.and_then(|s| s.head_branch.as_deref()).unwrap_or(tr("(detached)")));
-                // Düğmeleri GitKraken gibi ortaya yakın konumla.
-                let buttons_w = 8.0 * 58.0 + 24.0;
-                ui.add_space(((ui.available_width() - buttons_w) / 2.0 - 80.0).max(24.0));
-
+                ui.set_height(30.0);
+                let branch = snap.and_then(|s| s.head_branch.as_deref()).unwrap_or(tr("(detached)"));
+                let width = (ui.available_width() - 835.0).clamp(122.0, 300.0);
+                let head = RichText::new(format!("{}  {branch}", icons::GIT_BRANCH))
+                    .font(theme::semibold(14.0)).color(theme::c().text_strong);
+                ui.add_sized([width, 28.0], egui::Label::new(head).truncate())
+                    .on_hover_text(format!("{} / {branch}", t.name()));
+                ui.separator();
                 let ok = t.busy.is_none() && snap.is_some();
                 if tool_button(ui, icons::ARROW_COUNTER_CLOCKWISE, tr("Undo"), ok && !t.undo.is_empty()) {
                     actions.push(Action::Undo);
@@ -1317,6 +1335,7 @@ impl GcApp {
                 if tool_button(ui, icons::ARROW_LINE_UP, tr("Push"), ok) {
                     actions.push(Action::PushCurrent);
                 }
+                ui.separator();
                 if tool_button(ui, icons::GIT_BRANCH, tr("Branch"), ok) {
                     let s = snap.expect("ok => snap var");
                     let at = t.selected.filter(|id| !id.is_zero()).or(s.head_id);
@@ -1339,12 +1358,13 @@ impl GcApp {
                 {
                     actions.push(Action::Op(Op::StashPop(i, id)));
                 }
+                ui.separator();
                 if tool_button(ui, icons::TERMINAL_WINDOW, tr("Terminal"), true) {
                     open_terminal(&t.workdir());
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if let Some(b) = &t.busy {
-                        ui.label(RichText::new(b).color(theme::c().text_dim));
+                        ui.add(egui::Label::new(RichText::new(b).color(theme::c().text_dim)).truncate()).on_hover_text(b);
                         ui.spinner();
                     } else if t.loading {
                         ui.spinner();
@@ -1935,7 +1955,14 @@ impl eframe::App for GcApp {
             self.status_bar(ui);
             let id = self.config.profiles[page.profile.min(self.config.profiles.len() - 1)].id.clone();
             let has_token = self.token_for(&id).is_some();
+            let classic = self.config.ui.classic_graph;
             let out = settings::show(ui, &mut page, &mut self.config, has_token);
+            if self.config.ui.classic_graph != classic {
+                // Satır yükseklikleri farklı. Seçili commit'i yeniden görünür yap.
+                for tab in &mut self.tabs {
+                    tab.scroll_to = tab.selected.and_then(|id| tab.snap.as_ref()?.index_of.get(&id).copied());
+                }
+            }
             self.settings = Some(page);
             for a in out {
                 self.settings_action(&ctx, a);
@@ -2022,21 +2049,20 @@ impl eframe::App for GcApp {
                 });
             }
             Some(snap) => {
-                // Panel genişlikleri pencereye oranlı üst sınırla (GitKraken gibi).
-                // Diff veya çakışma ekranı açıkken sol panel gizlenir; kod için daha çok yer kalır.
-                let code_open = tab.diff.is_some() || tab.conflict.is_some();
+                let expanded = tab.diff.as_ref().is_some_and(|dv| dv.expanded);
+                let hide_tree = expanded || tab.conflict.is_some() || (tab.diff.is_some() && win_w < 1320.0);
                 egui::Panel::left("sidebar")
                     .resizable(true)
-                    .default_size(260.0)
+                    .default_size(242.0)
                     .size_range(180.0..=(win_w * 0.3).max(200.0))
                     .frame(Frame::NONE.fill(theme::c().panel))
-                    .show_collapsible(ui, &mut !code_open, |ui| sidebar::show(ui, &snap, &tab.prs, tab.prs_error.as_deref(), &mut tab.ui, &mut actions));
+                    .show_collapsible(ui, &mut !hide_tree, |ui| sidebar::show(ui, &snap, &tab.prs, tab.prs_error.as_deref(), &mut tab.ui, &mut actions));
                 egui::Panel::right("details")
                     .resizable(true)
-                    .default_size(460.0)
+                    .default_size(360.0)
                     .size_range(320.0..=(win_w * 0.5).max(340.0))
                     .frame(Frame::NONE.fill(theme::c().panel).inner_margin(Margin::symmetric(10, 0)))
-                    .show(ui, |ui| panel::show(ui, tab, &snap, &mut self.avatars, &mut actions));
+                    .show_collapsible(ui, &mut !expanded, |ui| panel::show(ui, tab, &snap, &mut self.avatars, &mut actions));
                 egui::CentralPanel::default().frame(Frame::NONE.fill(theme::c().bg)).show(ui, |ui| {
                     if let Some(cv) = tab.conflict.as_mut() {
                         conflict_view::show(ui, cv, &mut actions);
@@ -2045,7 +2071,11 @@ impl eframe::App for GcApp {
                     } else {
                         let before = self.config.ui.graph_columns;
                         let widths = &mut self.config.ui.graph_columns;
-                        graph_view::show(ui, &snap, tab.selected, &tab.multi, &tab.ui.summary, &mut tab.scroll_to, widths, &mut self.avatars, &mut actions);
+                        if self.config.ui.classic_graph {
+                            graph_view::show(ui, &snap, tab.selected, &tab.multi, &tab.ui.summary, &mut tab.scroll_to, widths, &mut self.avatars, &mut actions);
+                        } else {
+                            graph_view::modern::show(ui, &snap, tab, widths, &mut self.avatars, &mut actions);
+                        }
                         // Sürükleme bitince kaydedilir (sync_ui_state).
                         if self.config.ui.graph_columns != before {
                             self.ui_unsaved = true;
@@ -2231,26 +2261,19 @@ fn interactive_rebase_dialog(ui: &mut egui::Ui, onto: &str, items: &mut [TodoIte
     }
 }
 
-fn caption(ui: &mut egui::Ui, title: &str, value: &str) {
-    ui.vertical(|ui| {
-        ui.spacing_mut().item_spacing.y = 0.0;
-        ui.label(RichText::new(title).size(11.0).color(theme::c().text_dim));
-        ui.label(RichText::new(value).font(theme::semibold(16.0)).color(theme::c().text_strong));
-    });
-}
-
-/// GitKraken'deki gibi etiket üstte, ikon altta araç düğmesi.
 fn tool_button(ui: &mut egui::Ui, icon: &str, label: &str, enabled: bool) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(vec2(58.0, 48.0), if enabled { Sense::click() } else { Sense::hover() });
-    let p = ui.painter_at(rect);
-    if enabled && resp.hovered() {
-        p.rect_filled(rect, 4.0, theme::c().toolbar_hover);
+    let compact = matches!(icon, icons::ARROW_COUNTER_CLOCKWISE | icons::ARROW_CLOCKWISE);
+    let text = if compact { icon.to_owned() } else { format!("{icon}  {label}") };
+    let push = icon == icons::ARROW_LINE_UP;
+    let color = if push { Color32::from_rgb(40, 30, 12) } else { theme::c().text };
+    let mut button = egui::Button::new(RichText::new(text).size(if compact { 16.0 } else { 13.0 }).color(color))
+        .min_size(vec2(28.0, 28.0)).corner_radius(5);
+    if push {
+        button = button.fill(Color32::from_rgb(255, 178, 26));
+    } else {
+        button = button.frame_when_inactive(false);
     }
-    let resp = if enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
-    let (label_color, icon_color) = if enabled { (theme::c().text, theme::c().text_strong) } else { (theme::c().text_disabled, theme::c().text_disabled) };
-    p.text(rect.center_top() + vec2(0.0, 11.0), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(12.0), label_color);
-    p.text(rect.center_bottom() - vec2(0.0, 15.0), egui::Align2::CENTER_CENTER, icon, egui::FontId::proportional(22.0), icon_color);
-    enabled && resp.clicked()
+    ui.add_enabled(enabled, button).on_hover_text(label).clicked()
 }
 
 fn icon_button(ui: &mut egui::Ui, icon: &str, tip: &str) -> bool {
@@ -2259,7 +2282,6 @@ fn icon_button(ui: &mut egui::Ui, icon: &str, tip: &str) -> bool {
     ui.add(btn).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked()
 }
 
-/// GitKraken sekmesi: 34 px yükseklik, üst köşeleri yuvarlak, seçili/üzerindeyken kapat düğmesi.
 fn tab_widget(ui: &mut egui::Ui, label: &str, icon: &str, selected: bool, max_w: f32, closable: bool) -> (egui::Response, bool) {
     let icon_w = if icon.is_empty() { 0.0 } else { 20.0 };
     let pad = icon_w + 52.0;
@@ -2273,7 +2295,7 @@ fn tab_widget(ui: &mut egui::Ui, label: &str, icon: &str, selected: bool, max_w:
     let p = ui.painter_at(rect);
     let hovered = ui.rect_contains_pointer(rect);
     if selected || hovered {
-        p.rect_filled(rect, egui::CornerRadius { nw: 5, ne: 5, sw: 0, se: 0 }, theme::c().toolbar_hi);
+        p.rect_filled(rect.shrink2(vec2(1.0, 3.0)), 5.0, if selected { theme::c().panel_hi } else { theme::c().toolbar_hover });
     } else {
         p.vline(rect.right() - 0.5, rect.y_range().shrink(8.0), egui::Stroke::new(1.0, theme::c().border));
     }

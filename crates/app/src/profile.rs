@@ -75,6 +75,8 @@ pub struct UiState {
     /// Son seçilen diff görünümü: File View mi, yan yana mı.
     pub diff_full_file: bool,
     pub diff_split: bool,
+    /// Klasik avatar grafiği ile yeni dal grafiği arasındaki seçim.
+    pub classic_graph: bool,
     /// Sol paneldeki bölümlerin ayraç sürüklenerek verilen yükseklikleri (LOCAL, REMOTE, STASHES,
     /// PULL REQUESTS); 0 = ayarlanmadı (TOML dizide boş değer tutamıyor).
     pub section_heights: [f32; 4],
@@ -86,7 +88,7 @@ pub struct UiState {
 impl Default for UiState {
     fn default() -> Self {
         // STASHES varsayılan kapalı; GitKraken gibi alttaki yığında durur.
-        Self { collapsed_sections: vec!["sec:stash".into()], collapsed_folders: Default::default(), path_view: false, diff_full_file: false, diff_split: true, section_heights: [0.0; 4], graph_columns: [0.0; 5] }
+        Self { collapsed_sections: vec!["sec:stash".into()], collapsed_folders: Default::default(), path_view: false, diff_full_file: false, diff_split: true, classic_graph: false, section_heights: [0.0; 4], graph_columns: [0.0; 5] }
     }
 }
 
@@ -112,7 +114,7 @@ pub struct Config {
     /// Arayüz dili; `None` ise işletim sisteminin dili.
     #[serde(default)]
     pub language: Option<Lang>,
-    /// Tema adı (yerleşik ya da themes klasöründeki dosya); `None` ise koyu tema.
+    /// Tema adı (yerleşik ya da themes klasöründeki dosya); `None` ise Studio Light.
     #[serde(default)]
     pub theme: Option<String>,
 }
@@ -237,7 +239,19 @@ pub const KEYSTORE: &str = if cfg!(windows) {
 
 #[cfg(test)]
 mod tests {
-    use super::Config;
+    use super::{Config, UiState};
+
+    #[test]
+    fn graph_choice_survives_restart_and_old_settings_still_load() {
+        let mut ui: UiState = toml::from_str("diff_split = false").unwrap();
+        assert!(!ui.classic_graph && !ui.diff_split);
+        assert_eq!(ui.graph_columns, [0.0; 5]);
+        ui.classic_graph = true;
+        ui.graph_columns = [120.0, 0.0, 88.0, 170.0, 16.0];
+        ui.collapsed_folders.insert("repo".into(), vec!["local/fix/calendar".into(), "rem:origin/feature".into()]);
+        let saved = toml::to_string(&ui).unwrap();
+        assert_eq!(toml::from_str::<UiState>(&saved).unwrap(), ui);
+    }
 
     #[test]
     fn broken_config_is_backed_up_and_save_replaces_atomically() {

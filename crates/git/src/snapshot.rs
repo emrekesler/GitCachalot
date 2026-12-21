@@ -97,6 +97,9 @@ pub struct RepoSnapshot {
     pub commits: Vec<Commit>,
     pub index_of: HashMap<Oid, usize>,
     pub graph: gc_graph::Layout,
+    pub history: gc_graph::History,
+    /// Yalnız klasik görünümde birleşen paralel kenarlar varsa gerekir.
+    pub time_graph: Option<gc_graph::Layout>,
     pub has_more: bool,
     pub refs: HashMap<Oid, Vec<RefLabel>>,
     pub unstaged: Vec<FileChange>,
@@ -206,8 +209,16 @@ pub fn load(path: &Path, limit: usize) -> Result<RepoSnapshot, git2::Error> {
             time: c.time().seconds(),
         });
     }
-    let index_of = commits.iter().enumerate().map(|(i, c)| (c.id, i)).collect();
+    let index_of: HashMap<_, _> = commits.iter().enumerate().map(|(i, c)| (c.id, i)).collect();
     let graph = gc_graph::layout(commits.iter().map(|c| (c.id, c.parents.as_slice())));
+    let history = gc_graph::History::new(
+        commits.iter().map(|c| {
+            if c.is_wip() { Vec::new() } else { c.parents.iter().map(|p| index_of.get(p).copied()).collect() }
+        }).collect(),
+        |i| refs.get(&commits[i].id).is_some_and(|labels| labels.iter().any(|l| l.kind != RefKind::Tag)),
+    );
+    let time_graph = graph.rows.iter().any(|r| r.outgoing.iter().skip(1).any(|k| r.pass.contains(k)))
+        .then(|| gc_graph::independent_layout(commits.iter().map(|c| (c.id, c.parents.as_slice()))));
 
     let mut stashes = Vec::new();
     repo.stash_foreach(|index, message, id| {
@@ -256,6 +267,8 @@ pub fn load(path: &Path, limit: usize) -> Result<RepoSnapshot, git2::Error> {
         commits,
         index_of,
         graph,
+        history,
+        time_graph,
         has_more,
         refs,
         unstaged,
