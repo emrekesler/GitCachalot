@@ -29,7 +29,7 @@ pub enum Mode {
 }
 
 pub struct DiffView {
-    /// Yalnızca açık diff için iki yan paneli de gizle.
+    /// Genişletilmiş diff görünümünde sağdaki detay panelini de gizle.
     pub expanded: bool,
     pub mode: Mode,
     /// History/Blame'e geçmeden önceki (kaynak, yol); Diff'e dönünce geri yüklenir.
@@ -402,7 +402,7 @@ fn header(ui: &mut egui::Ui, dv: &mut DiffView, actions: &mut Vec<Action>) {
                 actions.push(Action::CloseDiff);
             }
             let (icon, label) = if dv.expanded {
-                (theme::icons::CORNERS_IN, t("Restore panels"))
+                (theme::icons::CORNERS_IN, t("Show details panel"))
             } else {
                 (theme::icons::CORNERS_OUT, t("Expand diff"))
             };

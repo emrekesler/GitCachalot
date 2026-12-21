@@ -2194,7 +2194,7 @@ impl eframe::App for GcApp {
             }
             Some(snap) => {
                 let expanded = tab.diff.as_ref().is_some_and(|dv| dv.expanded);
-                let hide_tree = expanded || tab.conflict.is_some() || (tab.diff.is_some() && win_w < 1320.0);
+                let hide_tree = tab.diff.is_some() || tab.conflict.is_some();
                 egui::Panel::left("sidebar")
                     .resizable(true)
                     .default_size(242.0)

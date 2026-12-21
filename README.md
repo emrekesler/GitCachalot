@@ -9,6 +9,7 @@
   Commit graph, interactive rebase, merge conflict resolution and per-profile GitHub and Bitbucket Cloud accounts — in a small native app, no Electron.
 </p>
 
+
 <p align="center">
   <a href="https://github.com/emrekesler/GitCachalot/releases/latest"><img src="https://img.shields.io/github/v/release/emrekesler/GitCachalot?label=download" alt="Latest release"></a>
   <a href="https://github.com/emrekesler/GitCachalot/actions/workflows/ci.yml"><img src="https://github.com/emrekesler/GitCachalot/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
@@ -19,6 +20,29 @@
 </p>
 
 GitCachalot is a desktop Git client for developers who juggle many repositories and more than one identity. It starts instantly, stays responsive on large histories, and keeps work and personal accounts strictly apart.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/graph-dark.png">
+  <img src="docs/screenshots/graph-light.png" alt="GitCachalot commit graph showing feature branches merging into main, release tags and the files changed in the selected commit">
+</picture>
+
+<details>
+<summary>Compare the same history in the classic graph</summary>
+
+![Classic graph with author initials on each branch and merge lines across the history](docs/screenshots/graph-classic.png)
+
+</details>
+
+## Review a change
+
+Open a file from the selected commit to compare both versions side by side. Here, the search API adds a country filter and updates its cache key to keep results separate.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/diff-dark.png">
+  <img src="docs/screenshots/diff-light.png" alt="Split diff of query.ts showing changes to the country filter, result limit and cache key alongside the commit details">
+</picture>
+
+*Screenshots use Atlas API, a fictional repository with a sample commit history.*
 
 ## Features
 
