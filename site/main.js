@@ -503,7 +503,7 @@ function language() {
   root.lang = lang;
   labels.forEach(el => { el.textContent = el.dataset[lang]; });
   description.content = description.dataset[lang];
-  document.title = t("GitCachalot: a free, native Git client", "GitCachalot: ücretsiz, native Git istemcisi");
+  document.title = t("GitCachalot: the free, open-source GitKraken alternative", "GitCachalot: ücretsiz, açık kaynak GitKraken alternatifi");
   $("#language").textContent = english ? "TR" : "EN";
   $("#language").ariaLabel = english ? "Türkçeye geç" : "Switch to English";
   $(".brand").href = english ? "./" : "./?lang=tr";

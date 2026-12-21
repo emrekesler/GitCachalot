@@ -5,8 +5,8 @@
 <h1 align="center">GitCachalot</h1>
 
 <p align="center">
-  <strong>A fast, native, cross-platform Git GUI client written in Rust.</strong><br>
-  Commit graph, interactive rebase, merge conflict resolution and per-profile GitHub and Bitbucket Cloud accounts — in a small native app, no Electron.
+  <strong>The free, open-source GitKraken alternative that keeps work and personal accounts apart.</strong><br>
+  Commit graph, interactive rebase, merge conflict resolution and per-profile GitHub and Bitbucket Cloud accounts — in a small native app written in Rust, no Electron.
 </p>
 
 
@@ -19,7 +19,9 @@
   <a href="#license"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-green" alt="License: MIT OR Apache-2.0"></a>
 </p>
 
-GitCachalot is a desktop Git client for developers who juggle many repositories and more than one identity. It starts instantly, stays responsive on large histories, and keeps work and personal accounts strictly apart.
+GitCachalot is a desktop Git client for developers who juggle many repositories and more than one identity. It starts instantly, stays responsive on large histories, and keeps work and personal accounts strictly apart. Every feature is free, on private repositories too.
+
+Coming from GitKraken? GitCachalot can import your open tabs, recent repositories and git identity.
 
 **[Why GitCachalot?](https://gitcachalot.emrekesler.com.tr/#name)** A cachalot is a sperm whale. The giant squid, one possible inspiration for the legend of the Kraken, is on its menu. That’s the little joke behind the whale in our logo.
 
@@ -139,7 +141,7 @@ All keys: `bg`, `panel`, `panel_hi`, `toolbar`, `toolbar_hi`, `toolbar_hover`, `
 
 1. Bump `version` under `[workspace.package]` in `Cargo.toml` and commit.
 2. Push a matching tag: `git tag v0.2.0 && git push origin v0.2.0`
-3. GitHub Actions (`.github/workflows/release.yml`) builds the Windows, macOS and Linux packages, signs them and attaches them to the release together with `latest.json`, which installed apps use to update themselves.
+3. GitHub Actions (`.github/workflows/release.yml`) builds the Windows, macOS and Linux packages, signs them and attaches them to the release together with `latest.json`, which installed apps use to update themselves. The release notes list the commit subjects since the previous tag, so write them for users.
 
 Signing needs two repository secrets: `UPDATER_PRIVATE_KEY` and `UPDATER_PRIVATE_KEY_PASSWORD`. Create a key pair with `cargo packager signer generate --path updater.key --password <password>`, store the private key and password as those secrets, and put the public key (`updater.key.pub`) in `PUBKEY` in `crates/app/src/update.rs`. Never commit the private key.
 
