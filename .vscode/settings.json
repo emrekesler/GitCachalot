@@ -1,0 +1,7 @@
+{
+  "liveServer.settings.root": "/site",
+  "liveServer.settings.mount": [
+    ["/docs/screenshots", "./docs/screenshots"],
+    ["/logo/icons", "./logo/icons"]
+  ]
+}
