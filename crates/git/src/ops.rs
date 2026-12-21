@@ -541,6 +541,32 @@ mod apply_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Stash detayı hem değişen hem untracked dosyaları gösterir.
+    #[test]
+    fn stash_details_include_untracked_files() {
+        let dir = std::env::temp_dir().join(format!("gc-stash-details-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        Repository::init(&dir).unwrap();
+        let env = GitEnv { identity: Some(("t".into(), "t@example.com".into())), ..GitEnv::default() };
+        let run = |op: Op| run_op(&dir, &env, &op).unwrap();
+        std::fs::write(dir.join("f.txt"), "1\n").unwrap();
+        run(Op::Commit { message: "ilk".into(), amend: false, all: true });
+        std::fs::write(dir.join("f.txt"), "2\n").unwrap();
+        std::fs::write(dir.join("new.txt"), "new\n").unwrap();
+        run(Op::StashPush(None));
+        let id = Oid::from_str(git(&dir, &env, false, &["rev-parse", "stash@{0}"], &[], None).unwrap().trim()).unwrap();
+        let d = crate::commit_details(&dir, id).unwrap();
+        let files: Vec<_> = d.files.iter().map(|f| (f.path.as_str(), f.change)).collect();
+        assert_eq!(files, [("f.txt", crate::Change::Modified), ("new.txt", crate::Change::Added)]);
+        assert_eq!((d.additions, d.deletions), (2, 1));
+        for (file, text) in [("f.txt", "2"), ("new.txt", "new")] {
+            let fd = file_diff(&dir, DiffSource::Commit(id), file, false).unwrap();
+            assert_eq!(fd.hunks.len(), 1);
+            assert_eq!(fd.hunks[0].lines.last().unwrap().text, text);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Gerçek repoda: iki değişiklikten yalnız birini stage et, sonra diğerini discard et.
     #[test]
     fn stages_and_discards_selected_lines() {

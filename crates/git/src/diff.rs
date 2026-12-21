@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use git2::{Delta, DiffOptions, Oid, Patch, Repository};
+use git2::{Commit, Delta, Diff, DiffOptions, Oid, Patch, Repository};
 
 use crate::{Change, FileChange};
 
@@ -75,11 +75,26 @@ pub fn range_changes(path: &Path, from: Option<Oid>, to: Oid) -> Result<Changes,
     let repo = Repository::open(path)?;
     let from_tree = from.map(|id| repo.find_commit(id).and_then(|c| c.tree())).transpose()?;
     let to_tree = repo.find_commit(to)?.tree()?;
-    changes(&repo, from_tree.as_ref(), &to_tree)
+    changes(repo.diff_tree_to_tree(from_tree.as_ref(), Some(&to_tree), None)?)
 }
 
-fn changes(repo: &Repository, from: Option<&git2::Tree>, to: &git2::Tree) -> Result<Changes, git2::Error> {
-    let mut diff = repo.diff_tree_to_tree(from, Some(to), None)?;
+/// Commit'in ilk ebeveynine göre diff'i. Stash'te untracked dosyalar üçüncü ebeveynde durur; onlar da eklenir.
+fn commit_diff<'r>(repo: &'r Repository, c: &Commit, mut opts: Option<&mut DiffOptions>) -> Result<Diff<'r>, git2::Error> {
+    let parent_tree = match c.parent_count() {
+        0 => None,
+        _ => Some(c.parent(0)?.tree()?),
+    };
+    let mut diff = repo.diff_tree_to_tree(parent_tree.as_ref(), Some(&c.tree()?), opts.as_deref_mut())?;
+    if c.parent_count() == 3 {
+        let untracked = c.parent(2)?;
+        if untracked.parent_count() == 0 && untracked.message_bytes().starts_with(b"untracked files on ") {
+            diff.merge(&repo.diff_tree_to_tree(None, Some(&untracked.tree()?), opts)?)?;
+        }
+    }
+    Ok(diff)
+}
+
+fn changes(mut diff: Diff) -> Result<Changes, git2::Error> {
     diff.find_similar(None)?;
     let files = diff
         .deltas()
@@ -106,11 +121,7 @@ fn changes(repo: &Repository, from: Option<&git2::Tree>, to: &git2::Tree) -> Res
 pub fn commit_details(path: &Path, id: Oid) -> Result<CommitDetails, git2::Error> {
     let repo = Repository::open(path)?;
     let c = repo.find_commit(id)?;
-    let parent_tree = match c.parent_count() {
-        0 => None,
-        _ => Some(c.parent(0)?.tree()?),
-    };
-    let Changes { files, additions, deletions } = changes(&repo, parent_tree.as_ref(), &c.tree()?)?;
+    let Changes { files, additions, deletions } = changes(commit_diff(&repo, &c, None)?)?;
     let author = c.author();
     Ok(CommitDetails {
         id,
@@ -136,14 +147,7 @@ pub fn file_diff(path: &Path, source: DiffSource, file: &str, full_file: bool) -
         .recurse_untracked_dirs(true)
         .show_untracked_content(true);
     let diff = match source {
-        DiffSource::Commit(id) => {
-            let c = repo.find_commit(id)?;
-            let parent_tree = match c.parent_count() {
-                0 => None,
-                _ => Some(c.parent(0)?.tree()?),
-            };
-            repo.diff_tree_to_tree(parent_tree.as_ref(), Some(&c.tree()?), Some(&mut opts))?
-        }
+        DiffSource::Commit(id) => commit_diff(&repo, &repo.find_commit(id)?, Some(&mut opts))?,
         DiffSource::Range { from, to } => {
             let from_tree = from.map(|id| repo.find_commit(id).and_then(|c| c.tree())).transpose()?;
             repo.diff_tree_to_tree(from_tree.as_ref(), Some(&repo.find_commit(to)?.tree()?), Some(&mut opts))?

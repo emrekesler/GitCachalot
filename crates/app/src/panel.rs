@@ -267,7 +267,9 @@ fn commit(ui: &mut egui::Ui, st: &mut TabUi, d: &CommitDetails, editable: bool, 
                 .on_hover_text(&d.email);
         });
         ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-            let parents: Vec<String> = d.parents.iter().map(|p| short(*p)).collect();
+            // Stash'in diğer ebeveynleri git'in iç kayıtları (index, untracked); yalnız gerçek ebeveyn gösterilir.
+            let shown = if snap.stashes.iter().any(|s| s.id == d.id) { 1 } else { d.parents.len() };
+            let parents: Vec<String> = d.parents.iter().take(shown).map(|p| short(*p)).collect();
             ui.label(RichText::new(parents.join(", ")).size(13.0).color(theme::c().text));
             ui.label(RichText::new(format!("{}:", t("parent"))).size(13.0).color(theme::c().text_dim));
         });

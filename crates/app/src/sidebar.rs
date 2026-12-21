@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use eframe::egui::{self, vec2, RichText, ScrollArea, Stroke, TextEdit};
-use gc_git::{Branch, Op, RepoSnapshot};
+use gc_git::{Branch, Oid, Op, RepoSnapshot};
 
 use crate::app::{branch_dnd, Action, Dialog, DragBranch, TabUi};
 use crate::rows::Row;
@@ -32,7 +32,8 @@ impl Cx<'_> {
 
 const SIZE: f32 = 13.0;
 
-pub fn show(ui: &mut egui::Ui, snap: &RepoSnapshot, prs: &[PullRequest], prs_error: Option<&str>, st: &mut TabUi, actions: &mut Vec<Action>) {
+#[allow(clippy::too_many_arguments)]
+pub fn show(ui: &mut egui::Ui, snap: &RepoSnapshot, prs: &[PullRequest], prs_error: Option<&str>, selected: Option<Oid>, st: &mut TabUi, actions: &mut Vec<Action>) {
     let cx = Cx { snap, prs };
     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
     let f = st.filter.to_lowercase();
@@ -117,7 +118,7 @@ pub fn show(ui: &mut egui::Ui, snap: &RepoSnapshot, prs: &[PullRequest], prs_err
             let out = area.show(ui, |ui| match sec {
                 Sec::Local => branch_tree(ui, st, "local", locals.iter().map(|b| (b.name.as_str(), *b)), 0, filtering, &cx, actions),
                 Sec::Remote => remote_tree(ui, st, &remotes, filtering, &cx, actions),
-                Sec::Stash => stash_list(ui, snap, actions),
+                Sec::Stash => stash_list(ui, snap, selected, actions),
                 Sec::Pr => pr_list(ui, &cx, prs_error, actions),
             });
             st.section_h[i] = Some(out.content_size.y);
@@ -190,12 +191,20 @@ fn remote_tree(
     }
 }
 
-fn stash_list(ui: &mut egui::Ui, snap: &RepoSnapshot, actions: &mut Vec<Action>) {
+fn stash_list(ui: &mut egui::Ui, snap: &RepoSnapshot, selected: Option<Oid>, actions: &mut Vec<Action>) {
     for s in &snap.stashes {
         let mut row = Row::new(&s.message, SIZE);
         row.icon = icons::TRAY;
         row.right.push((format!("#{}", s.index), theme::c().text_disabled));
-        row.show(ui).context_menu(|ui| {
+        if selected == Some(s.id) {
+            row.bg = Some(theme::c().row_selected);
+            row.text_color = theme::c().selected_text;
+        }
+        let r = row.show(ui);
+        if r.clicked() {
+            actions.push(Action::Select(s.id));
+        }
+        r.context_menu(|ui| {
             for (label, op) in [(t("Apply"), Op::StashApply(s.index, s.id)), (t("Pop"), Op::StashPop(s.index, s.id))] {
                 if ui.button(label).clicked() {
                     actions.push(Action::Op(op));

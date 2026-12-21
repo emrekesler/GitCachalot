@@ -859,7 +859,8 @@ impl GcApp {
                     let mut refresh_prs = false;
                     match result {
                         Ok(s) => {
-                            if t.selected.is_some_and(|id| !s.index_of.contains_key(&id)) {
+                            // Stash commit'leri graph'ta yoktur, ama seçilebilir.
+                            if t.selected.is_some_and(|id| !s.index_of.contains_key(&id) && !s.stashes.iter().any(|x| x.id == id)) {
                                 (t.selected, t.details) = (None, None);
                             }
                             if t.multi.iter().any(|id| !s.index_of.contains_key(id)) {
@@ -1127,8 +1128,8 @@ impl GcApp {
             Action::SelectMore { id, range } => {
                 let Some(snap) = t.snap.clone() else { return };
                 let row = |id: &Oid| snap.index_of.get(id).copied();
-                // WIP satırı seçime girmez.
-                let mut set: Vec<Oid> = if t.multi.is_empty() { t.selected.filter(|s| !s.is_zero()).into_iter().collect() } else { t.multi.clone() };
+                // WIP satırı ve stash seçime girmez.
+                let mut set: Vec<Oid> = if t.multi.is_empty() { t.selected.filter(|s| !s.is_zero() && row(s).is_some()).into_iter().collect() } else { t.multi.clone() };
                 match (range, t.selected.and_then(|s| row(&s)), row(&id)) {
                     (true, Some(a), Some(b)) => {
                         set = snap.commits[a.min(b)..=a.max(b)].iter().map(|c| c.id).filter(|c| !c.is_zero()).collect();
@@ -1423,7 +1424,7 @@ impl GcApp {
                 ui.separator();
                 if tool_button(ui, icons::GIT_BRANCH, tr("Branch"), ok) {
                     let s = snap.expect("ok => snap var");
-                    let at = t.selected.filter(|id| !id.is_zero()).or(s.head_id);
+                    let at = t.selected.filter(|id| !id.is_zero() && !s.stashes.iter().any(|x| x.id == *id)).or(s.head_id);
                     if let Some(at) = at {
                         let summary = s.index_of.get(&at).map(|&r| s.commits[r].summary.as_str()).unwrap_or("");
                         actions.push(Action::Dialog(Dialog::CreateBranch {
@@ -2228,7 +2229,7 @@ impl eframe::App for GcApp {
                     .default_size(242.0)
                     .size_range(180.0..=(win_w * 0.3).max(200.0))
                     .frame(Frame::NONE.fill(theme::c().panel))
-                    .show_collapsible(ui, &mut !hide_tree, |ui| sidebar::show(ui, &snap, &tab.prs, tab.prs_error.as_deref(), &mut tab.ui, &mut actions));
+                    .show_collapsible(ui, &mut !hide_tree, |ui| sidebar::show(ui, &snap, &tab.prs, tab.prs_error.as_deref(), tab.selected, &mut tab.ui, &mut actions));
                 egui::Panel::right("details")
                     .resizable(true)
                     .default_size(360.0)
