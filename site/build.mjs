@@ -9,6 +9,10 @@ const files = {
   "index.html": "site/index.html",
   "main.css": "site/main.css",
   "main.js": "site/main.js",
+  "repo.js": "site/repo.js",
+  "OpenSans-Regular.ttf": "crates/app/assets/fonts/OpenSans-Regular.ttf",
+  "OpenSans-Semibold.ttf": "crates/app/assets/fonts/OpenSans-Semibold.ttf",
+  "OpenSans-LICENSE.txt": "crates/app/assets/fonts/OpenSans-LICENSE.txt",
   "sea.svg": "site/sea.svg",
   "whale.png": "logo/icons/256x256.png",
   "_headers": "site/_headers",
@@ -21,11 +25,11 @@ if (lstatSync(out).isSymbolicLink()) throw Error("Unexpected asset directory lin
 for (const entry of readdirSync(out, { withFileTypes: true })) {
   if (!entry.isFile() || !Object.hasOwn(files, entry.name)) throw Error("Unexpected public asset: " + entry.name);
 }
-// Live Server reads the original images from the repo. Cloudflare serves a flat directory.
-let html = readFileSync(join(root, files["index.html"]), "utf8");
+// Live Server reads the original images and fonts from the repo. Cloudflare serves a flat directory.
 for (const [name, source] of Object.entries(files)) {
-  if (name === "index.html") continue;
-  copyFileSync(join(root, source), join(out, name));
-  if (name.endsWith(".png")) html = html.replaceAll("../" + source, "./" + name);
+  if (name !== "index.html" && name !== "main.css") { copyFileSync(join(root, source), join(out, name)); continue; }
+  let text = readFileSync(join(root, source), "utf8");
+  for (const [asset, from] of Object.entries(files)) text = text.replaceAll("../" + from, "./" + asset);
+  if (text.includes('"../') || text.includes("(../")) throw Error("A path in " + source + " is not in the asset list");
+  writeFileSync(join(out, name), text);
 }
-writeFileSync(join(out, "index.html"), html);

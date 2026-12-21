@@ -1,71 +1,212 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="sea-dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>GitCachalot: Your Git history, at a glance.</title>
-<meta name="description" content="An open-source Git client for Windows, macOS and Linux. Follow branches, compare changes and stage individual lines." data-tr="Windows, macOS ve Linux için açık kaynaklı Git istemcisi. Branch’leri takip et, değişiklikleri karşılaştır ve istediğin satırları stage’e al.">
+<title>GitCachalot: a free, native Git client</title>
+<meta name="description" content="A free, native Git client for Windows, macOS and Linux. Merge by dragging, stage single lines, rebase and resolve conflicts." data-tr="Windows, macOS ve Linux için ücretsiz, native Git istemcisi. Sürükleyerek merge et, satır satır stage’le, rebase yap, çakışma çöz.">
 <link rel="icon" href="../logo/icons/256x256.png">
+<link rel="preload" href="../crates/app/assets/fonts/OpenSans-Semibold.ttf" as="font" type="font/ttf" crossorigin>
 <link rel="stylesheet" href="./main.css">
-<script defer src="./main.js"></script>
+<script type="module" src="./main.js"></script>
 </head>
 <body>
 <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
 <symbol id="github" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M12 .8a11.5 11.5 0 0 0-3.64 22.41c.58.1.79-.24.79-.55v-2.14c-3.2.69-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.95.1-.75.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.28 1.19-3.09-.12-.29-.51-1.46.11-3.05 0 0 .97-.31 3.16 1.18a11 11 0 0 1 5.76 0c2.19-1.49 3.15-1.18 3.15-1.18.62 1.59.23 2.76.11 3.05.74.81 1.18 1.83 1.18 3.09 0 4.42-2.69 5.38-5.25 5.67.41.36.78 1.06.78 2.14v3.15c0 .31.21.66.79.55A11.5 11.5 0 0 0 12 .8Z"/></symbol>
 <symbol id="branch" viewBox="0 0 24 24"><circle cx="6" cy="5" r="2.5"/><circle cx="18" cy="7" r="2.5"/><circle cx="6" cy="19" r="2.5"/><path d="M6 8v8m0 0c1-5 12-1 12-6"/></symbol>
-<symbol id="split" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M12 4v16M5 12h4m6 0h4m-2-2v4"/></symbol>
 <symbol id="moon" viewBox="0 0 24 24"><path d="M21 14A9.3 9.3 0 1 1 10 3a8 8 0 0 0 11 11Z"/></symbol>
 <symbol id="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></symbol>
-<symbol id="zoom" viewBox="0 0 24 24"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6M9 21H3v-6"/></symbol>
-<symbol id="layers" viewBox="0 0 24 24"><path d="m12 3 10 5-10 5L2 8Zm-10 9 10 5 10-5M2 16l10 5 10-5"/></symbol>
 <symbol id="down" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></symbol>
+<symbol id="pull" viewBox="0 0 24 24"><path d="M12 4v13m-6-6 6 6 6-6M5 21h14"/></symbol>
+<symbol id="push" viewBox="0 0 24 24"><path d="M12 20V7m-6 6 6-6 6 6M5 3h14"/></symbol>
+<symbol id="undo" viewBox="0 0 24 24"><path d="M4 9h10a6 6 0 0 1 0 12h-3M4 9l5-5M4 9l5 5"/></symbol>
+<symbol id="redo" viewBox="0 0 24 24"><path d="M20 9H10a6 6 0 0 0 0 12h3m7-12-5-5m5 5-5 5"/></symbol>
+<symbol id="stash" viewBox="0 0 24 24"><path d="M3 13h5l2 3h4l2-3h5M3 13v7h18v-7l-3-9H6Z"/></symbol>
+<symbol id="pop" viewBox="0 0 24 24"><path d="M3 14h5l2 3h4l2-3h5v7H3ZM12 11V2M8 6l4-4 4 4"/></symbol>
+<symbol id="check" viewBox="0 0 24 24"><path d="m4 12 6 6L20 6"/></symbol>
+<symbol id="up" viewBox="0 0 24 24"><path d="m6 15 6-6 6 6"/></symbol>
+<symbol id="lower" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+<symbol id="cloud" viewBox="0 0 24 24"><path d="M7 19a5 5 0 0 1-.6-9.96A6.5 6.5 0 0 1 19 11a4 4 0 0 1-1 8Z"/></symbol>
 </svg>
-<header><nav class="wrap">
-<a href="./" class="brand"><img src="../logo/icons/256x256.png" width="43" height="43" alt="">GitCachalot</a>
-<div class="links"><a href="#preview" data-tr="Önizleme">Preview</a><a href="#features" data-tr="Özellikler">Features</a><a href="https://github.com/emrekesler/GitCachalot/releases" data-tr="Sürümler">Releases</a></div>
-<div class="actions"><button id="language" aria-label="Türkçeye geç">TR</button><a class="git" href="https://github.com/emrekesler/GitCachalot"><svg aria-hidden="true"><use href="#github"/></svg>GitHub</a></div>
+
+<header><nav class="wrap" id="nav" aria-label="Main">
+<a href="./" class="brand"><img src="../logo/icons/256x256.png" width="36" height="36" alt="">GitCachalot</a>
+<div class="links"><a href="#features" data-tr="Özellikler">Features</a><a href="#themes" data-tr="Temalar">Themes</a><a href="#preview" data-tr="Ekranlar">Screens</a><a href="#install" data-tr="Kurulum">Install</a></div>
+<div class="prefs">
+<button type="button" id="theme" aria-label="Dark theme"><svg aria-hidden="true"><use href="#moon"/></svg></button>
+<button type="button" id="language" aria-label="Türkçeye geç">TR</button>
+<a href="https://github.com/emrekesler/GitCachalot"><svg aria-hidden="true"><use href="#github"/></svg><span>GitHub</span></a>
+</div>
 </nav></header>
+
 <main>
-<section class="hero">
-<a class="release" href="https://github.com/emrekesler/GitCachalot/releases/latest"><b data-tr="Son sürüm">Latest</b><span data-tr="Sürüm notları">Release notes</span></a>
-<h1><span data-tr="Git geçmişin,">Your Git history,</span> <span data-tr="tek bakışta.">at a glance.</span></h1>
-<p data-tr="Branch’leri takip et, değişiklikleri yan yana incele ve tüm repo’larını tek bir uygulamadan yönet.">Follow branches, review changes side by side and manage your repositories in one native Git client.</p>
-<div class="buttons"><a class="primary" href="https://github.com/emrekesler/GitCachalot/releases/latest"><svg aria-hidden="true"><use href="#down"/></svg><span data-tr="Son sürümü indir">Download latest release</span></a>
-<a class="secondary" href="#preview"><span data-tr="Uygulamayı incele">Explore the app</span></a></div>
-<small data-tr="Ücretsiz ve açık kaynaklı  ·  Windows, macOS ve Linux">Free and open source  ·  Windows, macOS and Linux</small>
+<section class="hero" id="top">
+<div class="wrap">
+<div class="copy">
+<h1 data-tr="Git geçmişini parçalarına ayır">Take your Git history apart</h1>
+<p data-tr="GitCachalot; Windows, macOS ve Linux için ücretsiz, native bir Git istemcisi.">GitCachalot is a free, native Git client for Windows, macOS and Linux.</p>
+<a class="primary" href="https://github.com/emrekesler/GitCachalot/releases/latest"><svg aria-hidden="true"><use href="#down"/></svg><span data-tr="Son sürümü indir">Download latest release</span></a>
+</div>
+</div>
+<div class="pin">
+<svg class="flow" viewBox="0 0 1600 720" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+<defs><path id="wave" d="M-80 470 C180 400 330 640 640 610 S1180 330 1680 430"/></defs>
+<g class="waves"><use href="#wave" transform="translate(0 -60) skewY(0.00)"/><use href="#wave" transform="translate(0 -49) skewY(-0.22)"/><use href="#wave" transform="translate(0 -38) skewY(-0.44)"/><use href="#wave" transform="translate(0 -27) skewY(-0.66)"/><use href="#wave" transform="translate(0 -16) skewY(-0.88)"/><use href="#wave" transform="translate(0 -5) skewY(-1.10)"/><use href="#wave" transform="translate(0 6) skewY(-1.32)"/><use href="#wave" transform="translate(0 17) skewY(-1.54)"/><use href="#wave" transform="translate(0 28) skewY(-1.76)"/><use href="#wave" transform="translate(0 39) skewY(-1.98)"/><use href="#wave" transform="translate(0 50) skewY(-2.20)"/><use href="#wave" transform="translate(0 61) skewY(-2.42)"/><use href="#wave" transform="translate(0 72) skewY(-2.64)"/><use href="#wave" transform="translate(0 83) skewY(-2.86)"/><use href="#wave" transform="translate(0 94) skewY(-3.08)"/><use href="#wave" transform="translate(0 105) skewY(-3.30)"/><use href="#wave" transform="translate(0 116) skewY(-3.52)"/><use href="#wave" transform="translate(0 127) skewY(-3.74)"/></g>
+<g class="l0"><path d="M-20 590 H420 Q450 590 471 569 L871 169 Q892 148 922 148 H1180 Q1210 148 1231 127 L1290 68 Q1311 47 1341 47 H1620"/><path class="tail" pathLength="100" d="M-20 590 H420 Q450 590 471 569 L871 169 Q892 148 922 148 H1180 Q1210 148 1231 127 L1290 68 Q1311 47 1341 47 H1620"/><path class="head" pathLength="100" d="M-20 590 H420 Q450 590 471 569 L871 169 Q892 148 922 148 H1180 Q1210 148 1231 127 L1290 68 Q1311 47 1341 47 H1620"/></g>
+<g class="l1"><path d="M-20 36 H700 Q730 36 751 57 L821 127 Q842 148 872 148 H922"/><path class="tail" pathLength="100" d="M-20 36 H700 Q730 36 751 57 L821 127 Q842 148 872 148 H922"/><path class="head" pathLength="100" d="M-20 36 H700 Q730 36 751 57 L821 127 Q842 148 872 148 H922"/></g>
+<g class="l3"><path d="M220 590 L270 640 Q290 660 320 660 H900 Q930 660 951 639 L1051 539 Q1072 518 1102 518 H1620"/><path class="tail" pathLength="100" d="M220 590 L270 640 Q290 660 320 660 H900 Q930 660 951 639 L1051 539 Q1072 518 1102 518 H1620"/><path class="head" pathLength="100" d="M220 590 L270 640 Q290 660 320 660 H900 Q930 660 951 639 L1051 539 Q1072 518 1102 518 H1620"/></g>
+<g class="l2"><path d="M1180 148 L1400 368 Q1421 389 1451 389 H1620"/><path class="tail" pathLength="100" d="M1180 148 L1400 368 Q1421 389 1451 389 H1620"/><path class="head" pathLength="100" d="M1180 148 L1400 368 Q1421 389 1451 389 H1620"/></g>
+<circle class="l1" cx="210" cy="36" r="8"/><circle class="l1" cx="560" cy="36" r="8"/><circle class="l0" cx="120" cy="590" r="8"/><circle class="l0" cx="400" cy="590" r="8"/><circle class="l0" cx="620" cy="420" r="8"/><circle class="l0" cx="900" cy="150" r="8"/><circle class="l0" cx="1230" cy="127" r="8"/><circle class="l0" cx="1480" cy="47" r="8"/><circle class="l3" cx="420" cy="660" r="8"/><circle class="l3" cx="760" cy="660" r="8"/><circle class="l3" cx="1240" cy="518" r="8"/><circle class="l2" cx="1300" cy="268" r="8"/><circle class="l2" cx="1520" cy="389" r="8"/>
+</svg>
+<div class="scene"><div class="world" id="app" role="img" aria-label="The GitCachalot window: toolbar, branch list, commit graph and commit details">
+<div class="piece graph"></div><div class="piece side"></div><div class="piece detail"></div><div class="piece status"></div><div class="piece bar"></div><div class="piece row"></div>
+</div></div></div>
 </section>
-<section id="preview" class="wrap screen">
-<div class="tools">
-<div class="tabs">
-<button data-shot="graph" aria-pressed="true"><svg aria-hidden="true"><use href="#branch"/></svg><span data-tr="Commit grafiği">Commit graph</span></button>
-<button data-shot="diff" aria-pressed="false"><svg aria-hidden="true"><use href="#split"/></svg><span data-tr="Yan yana diff">Split diff</span></button>
-<button data-shot="classic" aria-pressed="false"><svg aria-hidden="true"><use href="#layers"/></svg><span data-tr="Klasik">Classic</span></button>
+
+<section id="features" class="wide">
+<div class="wrap">
+<div class="copy">
+<h2 data-tr="Merge için bir dalı ötekinin üstüne bırak">Drag one branch onto another to merge</h2>
+<p data-tr="Rebase de aynı şekilde. Her adım geri alınabilir.">Rebase works the same way. Every step can be undone.</p>
+<div class="keys"><button type="button" class="key" data-do="undo"><svg aria-hidden="true"><use href="#undo"/></svg>Undo</button><button type="button" class="key" data-do="redo"><svg aria-hidden="true"><use href="#redo"/></svg>Redo</button><button type="button" class="key" data-do="pull"><svg aria-hidden="true"><use href="#pull"/></svg>Pull</button><button type="button" class="key" data-do="push"><svg aria-hidden="true"><use href="#push"/></svg>Push</button><button type="button" class="key" data-do="stash"><svg aria-hidden="true"><use href="#stash"/></svg>Stash</button><button type="button" class="key" data-do="pop"><svg aria-hidden="true"><use href="#pop"/></svg>Pop</button></div>
+<p class="said" role="status" data-said="features"></p>
 </div>
-<div class="controls">
-<button id="theme" aria-label="Light theme"><svg aria-hidden="true"><use href="#sun"/></svg></button>
-<button id="expand" aria-label="Enlarge preview"><svg aria-hidden="true"><use href="#zoom"/></svg></button>
-</div>
-</div>
-<button id="shot" aria-label="Enlarge preview: Commit graph with feature branches merging into main, release tags and the files changed in the selected commit"><img src="../docs/screenshots/graph-dark.png" width="1660" height="862" fetchpriority="high" alt="Commit graph with feature branches merging into main, release tags and the files changed in the selected commit"></button>
-<small data-tr="Ekran görüntülerindeki Atlas API kurgusal bir repo’dur.">Atlas API in these screenshots is a fictional repository.</small>
-</section>
-<dialog><button id="close" aria-label="Close">×</button><img src="../docs/screenshots/graph-dark.png" alt=""></dialog>
-<section id="features" class="wrap">
-<h2 data-tr="Branch’ten commit’e">From branch to commit</h2>
-<div class="grid">
-<article><svg aria-hidden="true"><use href="#branch"/></svg><h3 data-tr="Merge geçmişini izle">Trace a merge</h3><p data-tr="Bir branch’in nereden ayrıldığını, hangi commit’leri içerdiğini ve hangi branch’e merge edildiğini gör. İki grafik görünümü arasında geçiş yap.">See where a branch started, which commits it contains and where it merged. Switch between two graph styles.</p></article>
-<article><svg aria-hidden="true"><use href="#split"/></svg><h3 data-tr="Satırları tek tek seç">Choose individual lines</h3><p data-tr="Dosyanın iki sürümünü yan yana karşılaştır. Bir sonraki commit için yalnızca istediğin satırları stage’e al.">Compare file versions side by side. Stage just the lines that belong in your next commit.</p></article>
-<article><svg aria-hidden="true"><use href="#layers"/></svg><h3 data-tr="Hesaplarını ayır">Keep accounts separate</h3><p data-tr="Her profil için ayrı bir Git kimliği, SSH anahtarı, repo listesi ve GitHub veya Bitbucket hesabı kullan.">Give each profile its own Git identity, SSH key, repositories and GitHub or Bitbucket account.</p></article>
+<div class="scene"><div class="world" id="log"></div></div>
 </div>
 </section>
-<section id="name" class="wrap">
-<img src="../logo/icons/256x256.png" alt="" width="128" height="128" loading="lazy">
-<div>
-<h2 data-tr="Neden GitCachalot?">Why GitCachalot?</h2>
-<p data-tr="Cachalot, Türkçede kaşalot ya da ispermeçet balinası olarak bilinir. Kraken efsanesine ilham verdiği düşünülen dev kalamar da kaşalotun menüsünde. Logomuzdaki balinanın küçük sırrı bu.">A cachalot is a sperm whale. The giant squid, one possible inspiration for the legend of the Kraken, is on its menu. That’s the little joke behind the whale in our logo.</p>
+
+<section id="lines" class="band">
+<div class="wrap">
+<div class="copy">
+<h2 data-tr="console.log’u commit’e katma">Leave the console.log out of it</h2>
+<p data-tr="Stage’lemek için satıra tıkla. Gerisi çalışma dizininde bekler.">Click a line to stage it. The rest waits in your working directory.</p>
+<p class="said" role="status" data-said="lines"></p>
+</div>
+<div class="scene"><div class="world" id="stage"></div></div>
+</div>
+</section>
+
+<section id="diff" class="wide">
+<div class="wrap">
+<div class="copy">
+<h2 data-tr="Bir değişikliği dört şekilde oku">Read one change four ways</h2>
+<p data-tr="Sürümleri yan yana koy, satırı kimin yazdığını gör, dosyanın geçmişine in.">Put versions side by side, see who wrote a line, follow the file back.</p>
+<div class="opts" id="views"></div>
+<p class="said" role="status" data-said="diff"></p>
+</div>
+<div class="scene"><div class="world" id="read"></div></div>
+</div>
+</section>
+
+<section id="rain">
+<div class="wrap">
+<div class="copy">
+<h2 data-tr="Cuma akşamı, parçalı commit yağışlı">Friday evening, with scattered commits</h2>
+<p data-tr="Hepsi aynı özelliği anlatıyor. Birine tıklarsan düşer, hepsini squash edersen tek commit kalır.">They all describe one feature. Click one to drop it, or squash them all into a single commit.</p>
+<button type="button" class="solid" id="squash"></button>
+<p class="said" role="status" data-said="rain"></p>
+</div>
+</div>
+<div class="scene"><div class="world" id="sky"></div></div>
+</section>
+
+<section id="rebase" class="flip">
+<div class="wrap">
+<div class="copy">
+<h2 data-tr="“wip” commit’ini kimse görmesin">Nobody has to see “wip”</h2>
+<p data-tr="Commit’leri sırala, birleştir ya da at. Katladıkların tek blok olur.">Reorder, squash or drop commits. Fold two and they become one block.</p>
+<button type="button" class="solid" data-do="rebase" id="start" data-tr="Rebase’i başlat">Start rebase</button>
+<p class="said" role="status" data-said="rebase"></p>
+</div>
+<div class="scene"><div class="world" id="plan"></div></div>
+</div>
+</section>
+
+<section id="conflicts" class="wide band">
+<div class="wrap">
+<div class="copy">
+<h2 data-tr="İki dal aynı satırı değiştirdi">Two branches changed the same line</h2>
+<p data-tr="Her çakışmada bir taraf seç. Uygulamada sonucu elle de yazabilirsin.">Pick a side for each conflict. In the app you can also type the result.</p>
+<p class="said" role="status" data-said="conflicts"></p>
+</div>
+<div class="scene"><div class="world" id="clash"></div></div>
+</div>
+</section>
+
+<section id="profiles">
+<div class="wrap">
+<div class="copy">
+<h2 data-tr="İş ve ev aynı anahtarı kullanmaz">Work and home never share a key</h2>
+<p data-tr="Her profilin kendi kimliği, SSH anahtarı, sekmeleri ve GitHub ya da Bitbucket hesabı var.">Each profile has its own identity, SSH key, tabs and GitHub or Bitbucket account.</p>
+<button type="button" class="solid" data-do="flip" id="flip"></button>
+<p class="said" role="status" data-said="profiles"></p>
+</div>
+<div class="scene"><div class="world" id="people"></div></div>
+</div>
+</section>
+
+<section id="themes" class="flip">
+<div class="wrap">
+<div class="copy">
+<h2 data-tr="Dört hazır tema, bir de seninki">Four themes included, or your own file</h2>
+<p data-tr="Bu sayfanın teması da kendine ait. Başkasını seç, her şey değişsin. Seninki tek bir TOML dosyası.">This page wears its own theme. Pick another and everything changes. Yours is a single TOML file.</p>
+<div class="opts" id="swatches"></div>
+<p class="said" role="status" data-said="themes"></p>
+</div>
+<div class="scene"><div class="world" id="cube"></div></div>
+</div>
+</section>
+
+<section id="preview">
+<div class="wrap">
+<div class="copy"><h2 data-tr="Uygulamanın kendisi">This is the app itself</h2>
+<div class="opts">
+<button type="button" data-shot="graph" aria-pressed="true" data-tr="Commit grafiği">Commit graph</button>
+<button type="button" data-shot="diff" aria-pressed="false" data-tr="Yan yana diff">Split diff</button>
+<button type="button" data-shot="classic" aria-pressed="false" data-tr="Klasik">Classic</button>
+</div></div>
+<div class="scene"><div class="world" id="shots">
+<button type="button" data-shot="graph"><img src="../docs/screenshots/graph-light.png" width="1660" height="862" loading="lazy" alt=""></button>
+<button type="button" data-shot="diff"><img src="../docs/screenshots/diff-light.png" width="1660" height="862" loading="lazy" alt=""></button>
+<button type="button" data-shot="classic"><img src="../docs/screenshots/graph-classic.png" width="1660" height="862" loading="lazy" alt=""></button>
+</div></div>
+<p class="note" data-tr="Ekran görüntülerindeki Atlas API kurgusal bir repo’dur.">Atlas API in these screenshots is a fictional repository.</p>
+<dl>
+<div><dt data-tr="Çalışma alanları">Workspaces</dt><dd data-tr="Bir klasör göster, içindeki tüm repo’lar başlangıç sayfasına gelsin.">Point at a folder and every repository in it is listed.</dd></div>
+<div><dt data-tr="Canlı takip">Live updates</dt><dd data-tr="Dosyaların izlenir. Yenilemeden güncel kalırsın.">Your files are watched, so changes show without refreshing.</dd></div>
+<div><dt data-tr="GitKraken’den geçiş">GitKraken import</dt><dd data-tr="Açık sekmelerini, son repo’larını ve kimliğini getir.">Bring over open tabs, recent repositories and your identity.</dd></div>
+<div><dt data-tr="İmzalı güncelleme">Signed updates</dt><dd data-tr="Yeni sürümün imzası doğrulanır, sonra kurulur.">A new version is signature-checked, then installed.</dd></div>
+</dl>
+</div>
+</section>
+
+<section id="install" class="band">
+<div class="wrap">
+<h2 data-tr="Sistemini seç">Pick your system</h2>
+<table>
+<thead><tr><th scope="col" data-tr="Sistem">System</th><th scope="col" data-tr="Dosya">File</th><th scope="col" data-tr="Kurulum">How to install</th></tr></thead>
+<tbody>
+<tr data-os="win"><th scope="row">Windows</th><td><code>x64-setup.exe</code></td><td data-tr="Çalıştır. SmartScreen uyarırsa Ek bilgi’yi, sonra Yine de çalıştır’ı seç.">Run it. If SmartScreen warns, choose More info, then Run anyway.</td></tr>
+<tr data-os="mac"><th scope="row">macOS <span>Apple Silicon</span></th><td><code>.dmg</code></td><td data-tr="Applications’a sürükle. Engellenirse sağ tıklayıp Aç’ı seç.">Drag it to Applications. If it is blocked, right-click and choose Open.</td></tr>
+<tr data-os="deb"><th scope="row">Debian, Ubuntu</th><td><code>.deb</code></td><td><span data-tr="Şununla kur:">Install with</span> <code>sudo apt install ./file.deb</code></td></tr>
+<tr data-os="linux"><th scope="row" data-tr="Diğer Linux">Other Linux</th><td><code>.tar.gz</code></td><td><span data-tr="Aç ve çalıştır:">Unpack, then run</span> <code>./gitcachalot</code></td></tr>
+</tbody>
+</table>
+<p class="ends"><a class="primary" href="https://github.com/emrekesler/GitCachalot/releases/latest"><svg aria-hidden="true"><use href="#down"/></svg><span data-tr="Son sürümü indir">Download latest release</span></a><a href="https://github.com/emrekesler/GitCachalot/releases" data-tr="Tüm sürümler">All releases</a></p>
 </div>
 </section>
 </main>
-<footer class="wrap"><span>GitCachalot · MIT / Apache 2.0</span><a href="https://github.com/emrekesler/GitCachalot/issues" data-tr="Sorun bildir">Report an issue</a></footer>
+
+<footer id="name"><div class="wrap">
+<img src="../logo/icons/256x256.png" alt="" width="220" height="220" loading="lazy">
+<div>
+<h2 data-tr="Neden GitCachalot?">Why GitCachalot?</h2>
+<p data-tr="Cachalot, Türkçede kaşalot ya da ispermeçet balinası olarak bilinir. Kraken efsanesine ilham verdiği düşünülen dev kalamar da kaşalotun menüsünde. Logomuzdaki balinanın küçük sırrı bu.">A cachalot is a sperm whale. The giant squid, one possible inspiration for the legend of the Kraken, is on its menu. That’s the little joke behind the whale in our logo.</p>
+<p class="legal"><span data-tr="MIT ya da Apache 2.0 ile açık kaynak.">Open source under MIT or Apache 2.0.</span> <a href="https://github.com/emrekesler/GitCachalot/issues" data-tr="Sorun bildir">Report an issue</a></p>
+</div>
+</div></footer>
+
+<div id="menu" popover></div>
+<dialog id="big"><button type="button" id="close" aria-label="Close">×</button><img src="../docs/screenshots/graph-light.png" alt=""></dialog>
 </body>
 </html>

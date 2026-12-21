@@ -2,6 +2,7 @@
   "liveServer.settings.root": "/site",
   "liveServer.settings.mount": [
     ["/docs/screenshots", "./docs/screenshots"],
-    ["/logo/icons", "./logo/icons"]
+    ["/logo/icons", "./logo/icons"],
+    ["/crates/app/assets/fonts", "./crates/app/assets/fonts"]
   ]
 }

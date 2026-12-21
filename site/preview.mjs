@@ -5,7 +5,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { extname } from "node:path";
 
 const root = new URL("../target/site-preview/", import.meta.url);
-const types = { ".html": "text/html; charset=utf-8", ".css": "text/css", ".js": "text/javascript", ".png": "image/png", ".svg": "image/svg+xml" };
+const types = { ".html": "text/html; charset=utf-8", ".css": "text/css", ".js": "text/javascript", ".png": "image/png", ".svg": "image/svg+xml", ".ttf": "font/ttf" };
 const assets = new Map();
 for (const name of readdirSync(root)) {
   const type = types[extname(name)];
