@@ -33,6 +33,9 @@ const PAGE_COMMITS: usize = 200;
 /// UI'dan gelen istekler; kare sonunda uygulanır.
 pub enum Action {
     Select(Oid),
+    /// Ctrl ile tıklama (`range: false`) seçime ekler/çıkarır; Shift ile (`range: true`) son seçilenden
+    /// bu commit'e kadar hepsini seçer.
+    SelectMore { id: Oid, range: bool },
     /// Seç ve graph'ı o satıra kaydır (sol panelden).
     Reveal(Oid),
     Op(Op),
@@ -150,6 +153,10 @@ pub struct RepoTab {
     pub overlay: Option<(&'static str, std::time::Instant)>,
     pub selected: Option<Oid>,
     pub details: Option<Arc<CommitDetails>>,
+    /// Birden çok commit seçiliyse hepsi (graph sırasıyla, yeniden eskiye); tek seçimde boş.
+    pub multi: Vec<Oid>,
+    /// `multi`'nin birleşik değişikliği (en eskinin ebeveyninden en yeniye).
+    pub multi_changes: Option<(Vec<Oid>, Arc<gc_git::Changes>)>,
     pub diff: Option<DiffView>,
     pub conflict: Option<ConflictView>,
     pub scroll_to: Option<usize>,
@@ -191,6 +198,7 @@ impl RepoTab {
 enum Msg {
     Loaded { tab: u64, result: Result<Arc<RepoSnapshot>, String> },
     Details { tab: u64, id: Oid, result: Result<CommitDetails, String> },
+    MultiChanges { tab: u64, ids: Vec<Oid>, result: Result<gc_git::Changes, String> },
     Diff { tab: u64, key: (DiffSource, String, bool), result: Result<(FileDiff, crate::highlight::Highlight), String> },
     OpDone { tab: u64, op: Op, result: Result<String, OpError> },
     RebaseList { tab: u64, onto: String, result: Result<Vec<(Oid, String, String)>, String> },
@@ -327,6 +335,8 @@ impl GcApp {
             overlay: None,
             selected: None,
             details: None,
+            multi: Vec::new(),
+            multi_changes: None,
             diff: None,
             conflict: None,
             scroll_to: None,
@@ -801,6 +811,9 @@ impl GcApp {
                             if t.selected.is_some_and(|id| !s.index_of.contains_key(&id)) {
                                 (t.selected, t.details) = (None, None);
                             }
+                            if t.multi.iter().any(|id| !s.index_of.contains_key(id)) {
+                                (t.multi, t.multi_changes) = (Vec::new(), None);
+                            }
                             if t.selected.is_none() {
                                 // GitKraken gibi: WIP varsa o, yoksa HEAD seçili gelir; sağ panel boş kalmaz.
                                 t.selected = if s.has_wip() { Some(Oid::ZERO_SHA1) } else { s.head_id };
@@ -833,6 +846,14 @@ impl GcApp {
                     }
                     if pending {
                         self.reload(ctx, i);
+                    }
+                }
+                Msg::MultiChanges { tab, ids, result } => {
+                    let Some(i) = self.tab_index(tab) else { continue };
+                    match result {
+                        Ok(c) if self.tabs[i].multi == ids => self.tabs[i].multi_changes = Some((ids, Arc::new(c))),
+                        Ok(_) => {}
+                        Err(e) => self.status = Some((e, true)),
                     }
                 }
                 Msg::Details { tab, id, result } => {
@@ -1009,8 +1030,47 @@ impl GcApp {
                     }
                 }
                 (t.selected, t.details, t.diff, t.conflict) = (Some(id), None, None, None);
+                (t.multi, t.multi_changes) = (Vec::new(), None);
                 if !id.is_zero() {
                     self.load_details(ctx, i, id);
+                }
+            }
+            Action::SelectMore { id, range } => {
+                let Some(snap) = t.snap.clone() else { return };
+                let row = |id: &Oid| snap.index_of.get(id).copied();
+                // WIP satırı seçime girmez.
+                let mut set: Vec<Oid> = if t.multi.is_empty() { t.selected.filter(|s| !s.is_zero()).into_iter().collect() } else { t.multi.clone() };
+                match (range, t.selected.and_then(|s| row(&s)), row(&id)) {
+                    (true, Some(a), Some(b)) => {
+                        set = snap.commits[a.min(b)..=a.max(b)].iter().map(|c| c.id).filter(|c| !c.is_zero()).collect();
+                    }
+                    _ if set.contains(&id) => set.retain(|c| *c != id),
+                    _ if !id.is_zero() => set.push(id),
+                    _ => {}
+                }
+                set.sort_by_key(|c| row(c).unwrap_or(usize::MAX));
+                match set.as_slice() {
+                    [] => {}
+                    [one] => {
+                        let one = *one;
+                        self.apply(ctx, Action::Select(one));
+                    }
+                    _ => {
+                        // Shift'in sonraki aralığı son tıklanandan başlar.
+                        let anchor = if range { t.selected } else { Some(id).filter(|id| set.contains(id)).or(t.selected) };
+                        (t.selected, t.details, t.diff, t.conflict) = (anchor, None, None, None);
+                        t.multi = set.clone();
+                        t.multi_changes = None;
+                        // Birleşik değişiklik: en eski seçilenin ebeveyninden en yeni seçilene.
+                        let (newest, oldest) = (set[0], set[set.len() - 1]);
+                        let from = snap.index_of.get(&oldest).and_then(|&r| snap.commits[r].parents.first().copied());
+                        let (tab, path) = (t.id, t.workdir());
+                        self.spawn(ctx, move || Msg::MultiChanges {
+                            tab,
+                            ids: set,
+                            result: gc_git::range_changes(&path, from, newest).map_err(|e| e.message().to_owned()),
+                        });
+                    }
                 }
             }
             Action::Op(op) => self.start_op(ctx, i, op),
@@ -1983,7 +2043,7 @@ impl eframe::App for GcApp {
                     } else {
                         let before = self.config.ui.graph_columns;
                         let widths = &mut self.config.ui.graph_columns;
-                        graph_view::show(ui, &snap, tab.selected, &tab.ui.summary, &mut tab.scroll_to, widths, &mut self.avatars, &mut actions);
+                        graph_view::show(ui, &snap, tab.selected, &tab.multi, &tab.ui.summary, &mut tab.scroll_to, widths, &mut self.avatars, &mut actions);
                         // Sürükleme bitince kaydedilir (sync_ui_state).
                         if self.config.ui.graph_columns != before {
                             self.ui_unsaved = true;
@@ -2038,7 +2098,10 @@ fn op_label(op: &Op) -> String {
         Op::RebaseAbort => tr("Rebase abort").into(),
         Op::MergeContinue => tr("Commit merge").into(),
         Op::MergeAbort => tr("Merge abort").into(),
-        Op::CherryPick(id) => tf!("Cherry-pick {sha}", sha = short(*id)),
+        Op::CherryPick(ids) => match ids.as_slice() {
+            [one] => tf!("Cherry-pick {sha}", sha = short(*one)),
+            _ => tf!("Cherry-pick {n} commits", n = ids.len()),
+        },
         Op::Revert(id) => tf!("Revert {sha}", sha = short(*id)),
         Op::SequenceAbort { .. } => tr("Abort").into(),
         Op::Reset { to, mode } => {

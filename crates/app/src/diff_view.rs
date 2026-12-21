@@ -407,6 +407,7 @@ fn header(ui: &mut egui::Ui, dv: &mut DiffView, actions: &mut Vec<Action>) {
             DiffSource::WorkTree => t("Unstaged").to_owned(),
             DiffSource::Index => t("Staged").to_owned(),
             DiffSource::Commit(id) => short(id),
+            DiffSource::Range { from, to } => format!("{}..{}", from.map(short).unwrap_or_default(), short(to)),
         };
         ui.label(RichText::new(badge).small().background_color(theme::c().row_selected).color(theme::c().selected_text));
 
@@ -434,7 +435,7 @@ fn header(ui: &mut egui::Ui, dv: &mut DiffView, actions: &mut Vec<Action>) {
             let stage = match dv.source {
                 DiffSource::WorkTree => Some((t("Stage File"), Op::Stage(vec![dv.path.clone()]))),
                 DiffSource::Index => Some((t("Unstage File"), Op::Unstage(vec![dv.path.clone()]))),
-                DiffSource::Commit(_) => None,
+                DiffSource::Commit(_) | DiffSource::Range { .. } => None,
             };
             if let Some((label, op)) = stage
                 && diff_mode

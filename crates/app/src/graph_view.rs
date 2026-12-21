@@ -76,6 +76,8 @@ pub fn show(
     ui: &mut egui::Ui,
     snap: &RepoSnapshot,
     selected: Option<Oid>,
+    // Çoklu seçimde seçili commit'lerin hepsi; tek seçimde boş.
+    multi: &[Oid],
     // Sağ panelde yazılmakta olan commit özeti; WIP satırında gösterilir.
     wip_summary: &str,
     scroll_to: &mut Option<usize>,
@@ -95,7 +97,7 @@ pub fn show(
     }
     area.show_rows(ui, ROW_H, n, |ui, range| {
         for i in range.clone() {
-            row(ui, snap, i, graph_w, widths, selected, wip_summary, avatars, actions);
+            row(ui, snap, i, graph_w, widths, selected, multi, wip_summary, avatars, actions);
         }
         if range.end >= n && snap.has_more {
             actions.push(Action::LoadMore);
@@ -159,6 +161,7 @@ fn row(
     graph_w: f32,
     widths: &ColWidths,
     selected: Option<Oid>,
+    multi: &[Oid],
     wip_summary: &str,
     avatars: &mut Avatars,
     actions: &mut Vec<Action>,
@@ -169,7 +172,7 @@ fn row(
     let p = ui.painter_at(rect);
     let color = theme::lane(g.col);
     let node = pos2(cols.lane_x(g.col), rect.center().y);
-    let is_sel = selected == Some(c.id);
+    let is_sel = if multi.is_empty() { selected == Some(c.id) } else { multi.contains(&c.id) };
 
     if is_sel {
         p.rect_filled(rect, 0.0, theme::c().row_selected);
@@ -227,7 +230,24 @@ fn row(
     }
 
     if resp.clicked() {
-        actions.push(Action::Select(c.id));
+        // Tıklama anındaki tuşlar: Ctrl/Shift aynı karede bırakılsa da (hızlı tıklama) doğru okunur.
+        let m = ui.input(|i| {
+            i.events
+                .iter()
+                .rev()
+                .find_map(|e| match e {
+                    egui::Event::PointerButton { button: egui::PointerButton::Primary, pressed: false, modifiers, .. } => Some(*modifiers),
+                    _ => None,
+                })
+                .unwrap_or(i.modifiers)
+        });
+        actions.push(if m.shift {
+            Action::SelectMore { id: c.id, range: true }
+        } else if m.command {
+            Action::SelectMore { id: c.id, range: false }
+        } else {
+            Action::Select(c.id)
+        });
     }
     // Ref etiketi sürüklenebilir ve üstüne branch bırakılabilir (ilk branch etiketi).
     if let Some(l) = snap.refs.get(&c.id).and_then(|l| l.first()).filter(|l| l.kind != RefKind::Tag) {
@@ -244,7 +264,13 @@ fn row(
             _ => {}
         }
     }
-    resp.context_menu(|ui| commit_menu(ui, snap, c, actions));
+    resp.context_menu(|ui| {
+        if multi.len() > 1 && multi.contains(&c.id) {
+            multi_menu(ui, snap, multi, actions);
+        } else {
+            commit_menu(ui, snap, c, actions);
+        }
+    });
 }
 
 /// Kolona sığmayan metin "…" ile kısaltılır.
@@ -472,7 +498,7 @@ fn commit_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, c: &Commit, actions: &mut
             ui.close();
         }
     };
-    enabled_item(ui, t("Cherry-pick commit").into(), single, Action::Op(Op::CherryPick(c.id)), actions);
+    enabled_item(ui, t("Cherry-pick commit").into(), single, Action::Op(Op::CherryPick(vec![c.id])), actions);
     ui.menu_button(tf!("Reset '{cur}' to this commit", cur), |ui| {
         for (label, mode) in [
             (t("Soft: keep the changes, staged"), ResetMode::Soft),
@@ -502,46 +528,75 @@ fn commit_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, c: &Commit, actions: &mut
     };
     item(ui, tf!("Rebase '{cur}' onto this commit", cur), Action::Op(Op::Rebase(sha.clone())));
     item(ui, t("Interactive rebase: commits after this one…").into(), Action::StartInteractive(sha.clone()));
-    if let Some(items) = squash_items(snap, c.id) {
-        let onto = c.parents[0].to_string();
-        item(ui, tf!("Squash {n} commits into one", n = items.len()), Action::Op(Op::InteractiveRebase { onto, items }));
-    }
     ui.separator();
     item(ui, t("Copy SHA").into(), Action::Copy(sha));
 }
 
-/// `id`'den HEAD'e kadar olan commit'leri (ikisi dahil) tek commit'e birleştirecek rebase listesi.
-/// Yalnız `id` HEAD'in ilk-ebeveyn zincirindeyse, aradaki hiçbir commit merge değilse ve `id`'nin
-/// ebeveyni varsa; en az iki commit gerekir. Mesajlar git'in varsayılanıyla art arda eklenir.
-fn squash_items(snap: &RepoSnapshot, id: Oid) -> Option<Vec<TodoItem>> {
-    let mut chain = Vec::new();
+/// Birden çok commit seçiliyken menü: hepsini cherry-pick ve (mümkünse) tek commit'te birleştirme.
+fn multi_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, multi: &[Oid], actions: &mut Vec<Action>) {
+    let commits: Vec<&Commit> = multi.iter().filter_map(|id| snap.index_of.get(id).map(|&r| &snap.commits[r])).collect();
+    let n = commits.len();
+    // Merge commit'lerde hangi ebeveyne göre alınacağı belirsiz.
+    let no_merges = commits.iter().all(|c| c.parents.len() == 1);
+    // Eskiden yeniye: git sırayla uygular.
+    let oldest_first: Vec<Oid> = multi.iter().rev().copied().collect();
+    if ui.add_enabled(no_merges, egui::Button::new(tf!("Cherry-pick {n} commits", n))).clicked() {
+        actions.push(Action::Op(Op::CherryPick(oldest_first)));
+        ui.close();
+    }
+    let squash = squash_plan(snap, multi);
+    let tip = if squash.is_some() { "" } else { t("Only consecutive commits in the checked-out branch's history, without merges, can be squashed.") };
+    let r = ui.add_enabled(squash.is_some(), egui::Button::new(tf!("Squash {n} commits", n)));
+    if r.on_disabled_hover_text(tip).clicked()
+        && let Some((onto, items)) = squash
+    {
+        actions.push(Action::Op(Op::InteractiveRebase { onto, items }));
+        ui.close();
+    }
+    ui.separator();
+    if ui.button(t("Copy SHAs")).clicked() {
+        actions.push(Action::Copy(multi.iter().rev().map(Oid::to_string).collect::<Vec<_>>().join("\n")));
+        ui.close();
+    }
+}
+
+/// Seçili commit'leri tek commit'te birleştiren rebase: (onto, todo listesi). Seçim HEAD'in ilk-ebeveyn
+/// zincirinde art arda olmalı, en eskisinden HEAD'e kadar merge bulunmamalı ve en eskisinin ebeveyni
+/// olmalı. Seçimden sonraki commit'ler aynen yeniden uygulanır; mesajlar git'in varsayılanıyla birleşir.
+fn squash_plan(snap: &RepoSnapshot, multi: &[Oid]) -> Option<(String, Vec<TodoItem>)> {
+    if multi.len() < 2 {
+        return None;
+    }
+    // HEAD'den geriye, seçimin hepsi bulunana kadar.
+    let mut chain: Vec<&Commit> = Vec::new();
     let mut cur = snap.head_id?;
-    loop {
+    let mut found = 0;
+    while found < multi.len() {
         let c = &snap.commits[*snap.index_of.get(&cur)?];
         if c.parents.len() != 1 {
             return None;
         }
         chain.push(c);
-        if cur == id {
-            break;
+        if multi.contains(&cur) {
+            found += 1;
+        } else if found > 0 {
+            return None; // seçim art arda değil
         }
         cur = c.parents[0];
     }
-    if chain.len() < 2 {
-        return None;
-    }
+    let onto = chain.last()?.parents[0].to_string();
     let items = chain
         .iter()
         .rev()
         .enumerate()
         .map(|(i, c)| TodoItem {
-            action: if i == 0 { TodoAction::Pick } else { TodoAction::Squash },
+            action: if i > 0 && multi.contains(&c.id) { TodoAction::Squash } else { TodoAction::Pick },
             id: c.id,
             summary: c.summary.clone(),
             message: String::new(),
         })
         .collect();
-    Some(items)
+    Some((onto, items))
 }
 
 #[cfg(test)]
@@ -554,5 +609,32 @@ mod wip_tests {
         let staged = [f("yeni.rs", Change::Added), f("a.rs", Change::Modified), f("eski.rs", Change::Deleted)];
         let unstaged = [f("yeni.rs", Change::Modified), f("a.rs", Change::Modified), f("b.rs", Change::Renamed), f("c.rs", Change::Conflicted)];
         assert_eq!(super::wip_counts(&staged, &unstaged), (2, 1, 1, 1));
+    }
+}
+
+#[cfg(test)]
+mod squash_tests {
+    use gc_git::{GitEnv, Op, TodoAction};
+
+    /// Gerçek repoda 4 commit (a←b←c←d=HEAD): b ve c birleşir, d yeniden uygulanır; art arda olmayan seçim reddedilir.
+    #[test]
+    fn plans_squash_of_consecutive_commits() {
+        let dir = std::env::temp_dir().join(format!("gc-squash-plan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let env = GitEnv { identity: Some(("t".into(), "t@example.com".into())), ..GitEnv::default() };
+        gc_git::init_repo(&dir, &env).unwrap();
+        for n in ["a", "b", "c", "d"] {
+            std::fs::write(dir.join("f.txt"), n).unwrap();
+            gc_git::run_op(&dir, &env, &Op::Commit { message: n.into(), amend: false, all: true }).unwrap();
+        }
+        let snap = gc_git::load(&dir, 100).unwrap();
+        let id = |msg: &str| snap.commits.iter().find(|c| c.summary == msg).unwrap().id;
+        let (onto, items) = super::squash_plan(&snap, &[id("c"), id("b")]).unwrap();
+        assert_eq!(onto, id("a").to_string());
+        let plan: Vec<(TodoAction, &str)> = items.iter().map(|i| (i.action, i.summary.as_str())).collect();
+        assert_eq!(plan, [(TodoAction::Pick, "b"), (TodoAction::Squash, "c"), (TodoAction::Pick, "d")]);
+        assert!(super::squash_plan(&snap, &[id("d"), id("b")]).is_none(), "arada c var");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

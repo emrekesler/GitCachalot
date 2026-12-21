@@ -73,7 +73,8 @@ pub enum Op {
     RebaseAbort,
     MergeContinue,
     MergeAbort,
-    CherryPick(Oid),
+    /// Commit'leri verilen sırayla (eskiden yeniye) uygular.
+    CherryPick(Vec<Oid>),
     /// Commit'in tersini yeni bir commit olarak ekler.
     Revert(Oid),
     /// Çakışmada kalan cherry-pick/revert'i iptal eder (`revert`: hangisi).
@@ -257,7 +258,10 @@ pub fn run_op(repo: &Path, env: &GitEnv, op: &Op) -> Result<String, OpError> {
         Op::RebaseAbort => git(&["rebase", "--abort"]),
         Op::MergeContinue => git(&["commit", "--no-edit"]),
         Op::MergeAbort => git(&["merge", "--abort"]),
-        Op::CherryPick(id) => git(&["cherry-pick", &id.to_string()]),
+        Op::CherryPick(ids) => {
+            let ids: Vec<String> = ids.iter().map(Oid::to_string).collect();
+            git(&with_paths(&["cherry-pick"], &ids))
+        }
         Op::Revert(id) => git(&["revert", "--no-edit", &id.to_string()]),
         Op::SequenceAbort { revert } => git(&[if *revert { "revert" } else { "cherry-pick" }, "--abort"]),
         Op::Reset { to, mode } => {
@@ -494,7 +498,7 @@ mod apply_tests {
         run(Op::Commit { message: "g".into(), amend: false, all: true });
         let side = head();
         run(Op::Checkout(main));
-        run(Op::CherryPick(side));
+        run(Op::CherryPick(vec![side]));
         assert!(dir.join("g.txt").exists());
         run(Op::Revert(head()));
         assert!(!dir.join("g.txt").exists());

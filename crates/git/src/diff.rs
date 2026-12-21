@@ -9,6 +9,8 @@ use crate::{Change, FileChange};
 pub enum DiffSource {
     /// Commit'in ilk ebeveynine göre değişikliği.
     Commit(Oid),
+    /// Birden çok commit'in birleşik değişikliği: `from` ağacından (`None`: boş) `to`'ya.
+    Range { from: Option<Oid>, to: Oid },
     /// Unstaged: index → çalışma dizini.
     WorkTree,
     /// Staged: HEAD → index.
@@ -60,15 +62,24 @@ pub struct CommitDetails {
     pub deletions: usize,
 }
 
-pub fn commit_details(path: &Path, id: Oid) -> Result<CommitDetails, git2::Error> {
+/// Bir aralığın değişen dosyaları ve satır sayıları.
+#[derive(Debug, Clone, Default)]
+pub struct Changes {
+    pub files: Vec<FileChange>,
+    pub additions: usize,
+    pub deletions: usize,
+}
+
+/// `from` commit'inden (`None`: boş ağaç) `to` commit'ine birleşik değişiklik.
+pub fn range_changes(path: &Path, from: Option<Oid>, to: Oid) -> Result<Changes, git2::Error> {
     let repo = Repository::open(path)?;
-    let c = repo.find_commit(id)?;
-    let tree = c.tree()?;
-    let parent_tree = match c.parent_count() {
-        0 => None,
-        _ => Some(c.parent(0)?.tree()?),
-    };
-    let mut diff = repo.diff_tree_to_tree(parent_tree.as_ref(), Some(&tree), None)?;
+    let from_tree = from.map(|id| repo.find_commit(id).and_then(|c| c.tree())).transpose()?;
+    let to_tree = repo.find_commit(to)?.tree()?;
+    changes(&repo, from_tree.as_ref(), &to_tree)
+}
+
+fn changes(repo: &Repository, from: Option<&git2::Tree>, to: &git2::Tree) -> Result<Changes, git2::Error> {
+    let mut diff = repo.diff_tree_to_tree(from, Some(to), None)?;
     diff.find_similar(None)?;
     let files = diff
         .deltas()
@@ -89,6 +100,17 @@ pub fn commit_details(path: &Path, id: Oid) -> Result<CommitDetails, git2::Error
         })
         .collect();
     let stats = diff.stats()?;
+    Ok(Changes { files, additions: stats.insertions(), deletions: stats.deletions() })
+}
+
+pub fn commit_details(path: &Path, id: Oid) -> Result<CommitDetails, git2::Error> {
+    let repo = Repository::open(path)?;
+    let c = repo.find_commit(id)?;
+    let parent_tree = match c.parent_count() {
+        0 => None,
+        _ => Some(c.parent(0)?.tree()?),
+    };
+    let Changes { files, additions, deletions } = changes(&repo, parent_tree.as_ref(), &c.tree()?)?;
     let author = c.author();
     Ok(CommitDetails {
         id,
@@ -98,8 +120,8 @@ pub fn commit_details(path: &Path, id: Oid) -> Result<CommitDetails, git2::Error
         time: c.time().seconds(),
         parents: c.parent_ids().collect(),
         files,
-        additions: stats.insertions(),
-        deletions: stats.deletions(),
+        additions,
+        deletions,
     })
 }
 
@@ -121,6 +143,10 @@ pub fn file_diff(path: &Path, source: DiffSource, file: &str, full_file: bool) -
                 _ => Some(c.parent(0)?.tree()?),
             };
             repo.diff_tree_to_tree(parent_tree.as_ref(), Some(&c.tree()?), Some(&mut opts))?
+        }
+        DiffSource::Range { from, to } => {
+            let from_tree = from.map(|id| repo.find_commit(id).and_then(|c| c.tree())).transpose()?;
+            repo.diff_tree_to_tree(from_tree.as_ref(), Some(&repo.find_commit(to)?.tree()?), Some(&mut opts))?
         }
         DiffSource::WorkTree => repo.diff_index_to_workdir(None, Some(&mut opts))?,
         DiffSource::Index => {

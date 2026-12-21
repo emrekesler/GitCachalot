@@ -17,6 +17,10 @@ const SIZE: f32 = 14.5;
 
 pub fn show(ui: &mut egui::Ui, tab: &mut RepoTab, snap: &RepoSnapshot, avatars: &mut Avatars, actions: &mut Vec<Action>) {
     let open = tab.diff.as_ref().map(|d| (d.source, d.path.clone()));
+    if tab.multi.len() > 1 {
+        multi(ui, &mut tab.ui, snap, &tab.multi, tab.multi_changes.as_ref().map(|(_, c)| &**c), avatars, open, actions);
+        return;
+    }
     match tab.selected {
         Some(id) if id.is_zero() => wip(ui, &mut tab.ui, snap, open, actions),
         Some(id) => match &tab.details {
@@ -255,7 +259,57 @@ fn commit(ui: &mut egui::Ui, st: &mut TabUi, d: &CommitDetails, avatars: &mut Av
     }
     ui.add_space(10.0);
 
-    let count = |c: Change| d.files.iter().filter(|f| f.change == c).count();
+    changes(ui, st, &d.files, (d.additions, d.deletions), DiffSource::Commit(d.id), open, actions);
+}
+
+/// Birden çok commit seçiliyken: seçilenlerin listesi ve hepsinin birleşik değişikliği.
+#[allow(clippy::too_many_arguments)]
+fn multi(
+    ui: &mut egui::Ui,
+    st: &mut TabUi,
+    snap: &RepoSnapshot,
+    ids: &[gc_git::Oid],
+    changed: Option<&gc_git::Changes>,
+    avatars: &mut Avatars,
+    open: Open,
+    actions: &mut Vec<Action>,
+) {
+    ui.add_space(8.0);
+    ui.label(RichText::new(tf!("{n} commits selected", n = ids.len())).font(theme::semibold(16.0)).color(theme::c().text_strong));
+    ui.label(RichText::new(t("Combined changes of the selected commits")).size(12.5).color(theme::c().text_dim));
+    ui.add_space(8.0);
+    egui::ScrollArea::vertical().id_salt("multi_commits").max_height(220.0).auto_shrink([false, true]).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        for c in ids.iter().filter_map(|id| snap.index_of.get(id).map(|&r| &snap.commits[r])) {
+            let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), egui::Sense::click());
+            let p = ui.painter_at(rect);
+            p.rect_filled(rect, 4.0, if resp.hovered() { theme::c().panel_hi } else { theme::c().header });
+            let url = avatars.url(ui.ctx(), &c.email, c.id);
+            avatar::paint(ui, Rect::from_center_size(rect.left_center() + vec2(18.0, 0.0), vec2(24.0, 24.0)), url.as_deref(), &c.author, theme::c().accent);
+            let x = rect.left() + 38.0;
+            let sha = p.text(rect.right_top() + vec2(-8.0, 12.0), egui::Align2::RIGHT_CENTER, short(c.id), egui::FontId::monospace(12.0), theme::c().text_dim);
+            let clip = p.with_clip_rect(Rect::from_x_y_ranges(x..=sha.left() - 8.0, rect.y_range()));
+            clip.text(egui::pos2(x, rect.top() + 12.0), egui::Align2::LEFT_CENTER, &c.summary, egui::FontId::proportional(13.5), theme::c().text);
+            let sub = format!("{} · {}", theme::fmt_time(c.time), c.author);
+            clip.text(egui::pos2(x, rect.top() + 29.0), egui::Align2::LEFT_CENTER, sub, egui::FontId::proportional(11.5), theme::c().text_dim);
+            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                actions.push(Action::Select(c.id));
+            }
+        }
+    });
+    ui.add_space(10.0);
+    let Some(changed) = changed else {
+        ui.vertical_centered(|ui| ui.spinner());
+        return;
+    };
+    let oldest = ids.last().and_then(|id| snap.index_of.get(id)).map(|&r| &snap.commits[r]);
+    let source = DiffSource::Range { from: oldest.and_then(|c| c.parents.first().copied()), to: ids[0] };
+    changes(ui, st, &changed.files, (changed.additions, changed.deletions), source, open, actions);
+}
+
+/// Değişiklik sayıları ve tıklanınca diff açan dosya listesi.
+fn changes(ui: &mut egui::Ui, st: &mut TabUi, files: &[FileChange], (additions, deletions): (usize, usize), source: DiffSource, open: Open, actions: &mut Vec<Action>) {
+    let count = |c: Change| files.iter().filter(|f| f.change == c).count();
     ui.horizontal(|ui| {
         for (c, icon, word, color) in [
             (Change::Modified, icons::PENCIL_SIMPLE, t("modified"), theme::c().orange),
@@ -270,20 +324,19 @@ fn commit(ui: &mut egui::Ui, st: &mut TabUi, d: &CommitDetails, avatars: &mut Av
             }
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.label(RichText::new(format!("+{}  −{}", d.additions, d.deletions)).size(12.5).color(theme::c().text_dim));
+            ui.label(RichText::new(format!("+{additions}  −{deletions}")).size(12.5).color(theme::c().text_dim));
         });
     });
     ui.add_space(6.0);
 
-    let source = DiffSource::Commit(d.id);
     egui::ScrollArea::vertical().id_salt("commit_files").auto_shrink(false).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
-        toolbar_row(ui, st, &[&d.files]);
+        toolbar_row(ui, st, &[files]);
         let mut row = |ui: &mut egui::Ui, f: &FileChange, name: &str, depth: usize| {
             let selected = open.as_ref().is_some_and(|(s, p)| *s == source && *p == f.path);
             file_row(ui, f, name, depth, selected, None, source, actions);
         };
-        files_view(ui, &d.files, st, "c", 0, &mut row);
+        files_view(ui, files, st, "c", 0, &mut row);
     });
 }
 
