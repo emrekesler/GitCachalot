@@ -221,6 +221,9 @@ fn stash_list(ui: &mut egui::Ui, snap: &RepoSnapshot, selected: Option<Oid>, act
 
 fn section_header(ui: &mut egui::Ui, st: &mut TabUi, key: &str, icon: &str, title: &str, count: usize, filtering: bool) {
     let top = ui.cursor().top();
+    // Full-width band: top-level folders share the header's indent and would look like sections.
+    let band = egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=top + HEADER_H);
+    ui.painter().rect_filled(band, 0.0, theme::c().panel_hi);
     ui.painter().hline(ui.max_rect().x_range(), top, Stroke::new(1.0, theme::c().border));
     let count = if filtering { format!("{} {count}", icons::FUNNEL) } else { count.to_string() };
     let mut row = Row::new(title, 12.5);
