@@ -21,7 +21,7 @@ struct Request {
     email: String,
     sha: Oid,
     github: Option<(String, String)>,
-    token: Option<String>,
+    profile: Option<String>,
 }
 
 pub struct Avatars {
@@ -31,7 +31,7 @@ pub struct Avatars {
     tx: Option<Sender<Request>>,
     rx: Option<Receiver<Resolved>>,
     github: Option<(String, String)>,
-    token: Option<String>,
+    profile: Option<String>,
 }
 
 impl Avatars {
@@ -40,12 +40,12 @@ impl Avatars {
             .and_then(|p| std::fs::read_to_string(p).ok())
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
-        Self { urls, pending: HashSet::new(), tx: None, rx: None, github: None, token: None }
+        Self { urls, pending: HashSet::new(), tx: None, rx: None, github: None, profile: None }
     }
 
     /// Bu karede çizilecek repo için GitHub bilgisi ve profil token'ı.
-    pub fn set_context(&mut self, github: Option<(String, String)>, token: Option<String>) {
-        (self.github, self.token) = (github, token);
+    pub fn set_context(&mut self, github: Option<(String, String)>, profile: Option<String>) {
+        (self.github, self.profile) = (github, profile);
     }
 
     /// Hazırsa URL'yi verir; değilse çözümlemeyi sıraya koyar.
@@ -60,7 +60,7 @@ impl Avatars {
                 self.rx = Some(rx);
                 tx
             });
-            let _ = tx.send(Request { email: key, sha, github: self.github.clone(), token: self.token.clone() });
+            let _ = tx.send(Request { email: key, sha, github: self.github.clone(), profile: self.profile.clone() });
         }
         None
     }
@@ -119,10 +119,12 @@ fn resolve(req: &Request) -> (Option<String>, bool) {
     // sorulamadıysa (GitHub dışı repo, ağ hatası, token'sız istek sınırı) sonraki açılışta yeniden denenir.
     // Sıfır SHA: commit'i olmayan kişi (co-author); commit API'si yalnız ana yazarı döndürdüğü için
     // e-postayla GitHub'daki herkese açık commit'lerden aranır.
+    let token = req.profile.as_deref().filter(|_| req.github.is_some())
+        .and_then(|id| crate::oauth::access(crate::hosting::Host::GitHub, id).ok().flatten());
     let lookup = if req.sha.is_zero() && req.github.is_some() {
-        Some(github_avatar_by_email(&req.email, req.token.as_deref()))
+        Some(github_avatar_by_email(&req.email, token.as_deref()))
     } else {
-        req.github.as_ref().map(|(owner, repo)| github_avatar(owner, repo, req.sha, req.token.as_deref()))
+        req.github.as_ref().map(|(owner, repo)| github_avatar(owner, repo, req.sha, token.as_deref()))
     };
     match lookup {
         Some(Ok(Some(url))) => (Some(url), true),

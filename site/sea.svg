@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 540" fill="none" preserveAspectRatio="none">
+  <defs>
+    <linearGradient id="ink">
+      <stop stop-color="#159cba"/><stop offset=".21" stop-color="#39e6cf"/><stop offset=".42" stop-color="#018096" stop-opacity=".04"/>
+      <stop offset=".58" stop-color="#018096" stop-opacity=".04"/><stop offset=".8" stop-color="#4febc8"/><stop offset="1" stop-color="#0f8da9"/>
+    </linearGradient>
+    <path id="wave" d="M-80 205 C150 200 150 400 408 389 S765 305 1000 385 S1360 205 1680 200"/>
+    <g id="lines" stroke="url(#ink)" stroke-width="1">
+      <use href="#wave"/><use href="#wave" transform="translate(0 11) skewY(-.25)"/>
+      <use href="#wave" transform="translate(0 22) skewY(-.5)"/><use href="#wave" transform="translate(0 33) skewY(-.75)"/>
+      <use href="#wave" transform="translate(0 44) skewY(-1)"/><use href="#wave" transform="translate(0 55) skewY(-1.25)"/>
+    </g>
+    <g id="dot"><circle r="15" fill="currentColor" opacity=".1"/><circle r="7" stroke="currentColor" stroke-width="2" fill="#07141e"/><circle r="3" fill="currentColor"/></g>
+  </defs>
+  <g opacity=".45">
+    <use href="#lines" opacity=".55"/><use href="#lines" y="66" opacity=".4"/>
+    <use href="#lines" y="132" opacity=".28"/><use href="#lines" y="198" opacity=".14"/>
+    <use href="#lines" transform="translate(1600 105) scale(-1 .65)" opacity=".7"/>
+    <use href="#lines" transform="translate(1600 150) scale(-1 .65)" opacity=".44"/>
+    <use href="#lines" transform="translate(1600 195) scale(-1 .65)" opacity=".3"/>
+  </g>
+  <g stroke-width="2" stroke-linecap="round">
+    <path stroke="url(#ink)" d="M-5 211 H74 Q98 211 118 231 L198 311 Q217 330 244 330 H313 Q340 330 361 351 L480 470 M1120 470 L1260 330 Q1280 310 1310 310 H1396 Q1421 310 1441 290 L1510 221 Q1530 201 1554 201 H1610"/>
+    <path stroke="#fb8750" stroke-opacity=".78" d="M-10 318 H78 Q98 318 115 301 L146 270 Q163 253 189 253 H235 Q260 253 279 272 L337 334 M1433 298 L1491 356 Q1510 375 1533 375 H1610"/>
+    <path stroke="#36c6e5" stroke-opacity=".48" d="M-10 393 H140 Q160 393 177 376 L223 330 M1293 310 L1398 205 Q1416 187 1440 187 H1450 Q1470 187 1486 171 L1585 72 Q1600 57 1620 57"/>
+  </g>
+  <g color="#35e4d0"><use href="#dot" x="74" y="211"/><use href="#dot" x="261" y="330"/><use href="#dot" x="1343" y="310"/><use href="#dot" x="1556" y="201"/></g>
+  <g color="#ff9151"><use href="#dot" x="210" y="253"/><use href="#dot" x="1548" y="375"/></g>
+  <g color="#46b9e9"><use href="#dot" x="101" y="393"/><use href="#dot" x="1435" y="187"/></g>
+</svg>

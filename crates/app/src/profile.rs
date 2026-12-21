@@ -20,6 +20,7 @@ pub struct Profile {
     pub git_name: String,
     pub git_email: String,
     pub github_user: String,
+    pub github_oauth: bool,
     pub bitbucket_email: String,
     pub bitbucket_name: String,
     /// Bağlı GitHub hesabının görünen adı ve avatarı (Entegrasyonlar'da token doğrulanınca dolar).
@@ -33,6 +34,12 @@ pub struct Profile {
     pub active_tab: usize,
     /// Giriş sayfasındaki "Recent" listesi, en yenisi başta.
     pub recent_repos: Vec<PathBuf>,
+}
+
+impl Profile {
+    pub fn has_bitbucket(&self) -> bool {
+        !self.bitbucket_name.is_empty() || !self.bitbucket_email.is_empty()
+    }
 }
 
 const MAX_RECENT: usize = 30;
@@ -195,7 +202,7 @@ fn entry(profile_id: &str) -> Option<keyring::Entry> {
 }
 
 pub fn token_get(profile_id: &str) -> Option<String> {
-    entry(profile_id)?.get_password().ok().filter(|t| !t.is_empty())
+    read_token(entry(profile_id)?)
 }
 
 /// Boş token kaydı siler.
@@ -209,7 +216,23 @@ fn bitbucket_entry(id: &str) -> Result<keyring::Entry, String> {
 }
 
 pub fn bitbucket_token(id: &str) -> Option<String> {
-    bitbucket_entry(id).ok()?.get_password().ok().filter(|t| !t.is_empty())
+    read_token(bitbucket_entry(id).ok()?)
+}
+
+fn read_token(e: keyring::Entry) -> Option<String> {
+    // Windows passwords are UTF-16. Store the longer access + refresh pair as UTF-8.
+    #[cfg(windows)]
+    {
+        let bytes = e.get_secret().ok()?;
+        if bytes.starts_with(crate::oauth::PREFIX.as_bytes()) {
+            return String::from_utf8(bytes).ok();
+        }
+        if !bytes.len().is_multiple_of(2) || bytes.is_empty() { return None; }
+        let units: Vec<_> = bytes.as_chunks::<2>().0.iter().copied().map(u16::from_le_bytes).collect();
+        String::from_utf16(&units).ok()
+    }
+    #[cfg(not(windows))]
+    e.get_password().ok().filter(|t| !t.is_empty())
 }
 
 pub fn save_bitbucket_token(id: &str, token: &str) -> Result<(), String> {
@@ -222,6 +245,10 @@ fn store_token(e: keyring::Entry, token: &str) -> Result<(), String> {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(e) => Err(e.to_string()),
         };
+    }
+    #[cfg(windows)]
+    if token.starts_with(crate::oauth::PREFIX) {
+        return e.set_secret(token.as_bytes()).map_err(|e| e.to_string());
     }
     e.set_password(token).map_err(|e| e.to_string())
 }

@@ -7,6 +7,14 @@ use crate::i18n::t;
 
 const API: &str = "https://api.bitbucket.org/2.0";
 
+fn authorization(email: &str, token: &str) -> String {
+    if email.is_empty() {
+        format!("Bearer {token}")
+    } else {
+        format!("Basic {}", STANDARD.encode(format!("{email}:{token}")))
+    }
+}
+
 fn request(path: &str, auth: Option<(&str, &str)>, body: Option<Value>) -> Result<Value, String> {
     let url = format!("{API}/{path}");
     let agent: ureq::Agent = ureq::Agent::config_builder()
@@ -14,7 +22,8 @@ fn request(path: &str, auth: Option<(&str, &str)>, body: Option<Value>) -> Resul
         .http_status_as_error(false)
         .timeout_global(Some(std::time::Duration::from_secs(15)))
         .build().into();
-    let credentials = auth.map(|(email, token)| format!("Basic {}", STANDARD.encode(format!("{email}:{token}"))));
+    // OAuth uses Bearer. Only manual API tokens need an Atlassian account email.
+    let credentials = auth.map(|(email, token)| authorization(email, token));
     let response = match body {
         Some(data) => agent.post(&url)
             .header("Authorization", credentials.ok_or(t("Connect Bitbucket Cloud in Integrations."))?)
@@ -29,6 +38,9 @@ fn request(path: &str, auth: Option<(&str, &str)>, body: Option<Value>) -> Resul
     };
     let mut resp = response.map_err(|e| e.to_string())?;
     let status = resp.status().as_u16();
+    if auth.is_some_and(|(email, _)| email.is_empty()) && matches!(status, 401 | 403) {
+        return Err(format!("Bitbucket {status} · {}", t("Check the connected account and OAuth permissions.")));
+    }
     if path == "user" && matches!(status, 401 | 403) {
         return Err(format!("Bitbucket {status} · {}", t("Check your Atlassian email and make sure your scoped API token includes read:user:bitbucket.")));
     }
@@ -102,4 +114,10 @@ fn pull_request_mapping() {
     assert_eq!(list[0].base, req.base);
     assert!(parse_prs(&json!({})).is_err());
     assert!(web_url(&json!({"links":{"html":{"href":"file:///tmp/test"}}})).is_none());
+}
+
+#[test]
+fn auth_scheme() {
+    assert_eq!(authorization("", "demo"), "Bearer demo");
+    assert_eq!(authorization("a@b", "demo"), "Basic YUBiOmRlbW8=");
 }

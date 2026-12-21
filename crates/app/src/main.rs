@@ -12,6 +12,7 @@ mod diff_view;
 mod github;
 mod gk_import;
 mod graph_view;
+mod oauth;
 mod panel;
 mod profile;
 mod rows;
@@ -30,8 +31,8 @@ fn main() {
     if args.get(1).map(String::as_str) == Some(gc_git::SEQ_EDITOR_ARG) {
         std::process::exit(gc_git::sequence_editor_main(&args));
     }
-    if std::env::var_os(gc_git::ASKPASS_TOKEN_ENV).is_some() || std::env::var_os(gc_git::BITBUCKET_PROFILE_ENV).is_some() {
-        std::process::exit(gc_git::askpass_main(&args, profile::bitbucket_token));
+    if std::env::var_os(gc_git::GITHUB_PROFILE_ENV).is_some() || std::env::var_os(gc_git::BITBUCKET_PROFILE_ENV).is_some() {
+        std::process::exit(gc_git::askpass_main(&args, oauth::git_credential));
     }
 
     let options = eframe::NativeOptions {

@@ -21,6 +21,8 @@
 
 GitCachalot is a desktop Git client for developers who juggle many repositories and more than one identity. It starts instantly, stays responsive on large histories, and keeps work and personal accounts strictly apart.
 
+**[Why GitCachalot?](https://gitcachalot.emrekesler.com.tr/#name)** A cachalot is a sperm whale. The giant squid, one possible inspiration for the legend of the Kraken, is on its menu. That’s the little joke behind the whale in our logo.
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/graph-dark.png">
   <img src="docs/screenshots/graph-light.png" alt="GitCachalot commit graph showing feature branches merging into main, release tags and the files changed in the selected commit">
@@ -77,10 +79,18 @@ Download the file for your system from the [latest release](https://github.com/e
 
 GitCachalot checks for a new version at startup (or from **Settings → General → Check for updates**). On Windows and macOS, click the update button in the bottom-right corner: the update is downloaded, its signature is verified and it is installed, then the app restarts. On Linux the button opens the download page.
 
-### Bitbucket Cloud
+### GitHub and Bitbucket Cloud
+
+In **Settings → Integrations**, select a profile and choose **Sign in with GitHub** or **Sign in with Bitbucket**. Approve access in your default browser on the same computer, then return to GitCachalot. You can switch from a manual token without disconnecting first. The new login replaces the previous credential only after account verification.
+
+Browser sign-in uses the [GitCachalot OAuth service](services/oauth/README.md) for token exchange and renewal. It processes tokens in memory. GitCachalot keeps the access and refresh tokens in the OS credential store and contacts the provider directly for repository operations. **Disconnect** removes the local credential. To revoke the application's access, also revoke its authorization in your provider's settings.
+
+For a direct connection without the OAuth service, expand **Use a GitHub personal access token** or **Use a Bitbucket API token**.
+
+#### Manual Bitbucket setup
 
 1. Create a [scoped Atlassian API token](https://id.atlassian.com/manage-profile/security/api-tokens) for Bitbucket. Select `read:user:bitbucket` for account verification. For private repositories and PRs, add `read:repository:bitbucket` and `read:pullrequest:bitbucket`. Add `write:repository:bitbucket` for HTTPS pushes and `write:pullrequest:bitbucket` to create PRs.
-2. In **Settings → Integrations → Bitbucket Cloud**, enter your Atlassian account email and API token. Choose **Connect to Bitbucket**.
+2. In **Settings → Integrations → Bitbucket Cloud → Use a Bitbucket API token**, enter your Atlassian account email and API token. Choose **Connect to Bitbucket**.
 3. Open or clone a repository using its HTTPS or SSH URL. SSH uses your existing key. Keep tokens out of clone URLs.
 4. Open **Pull Requests** in the sidebar or right-click a pushed local branch to create a PR. The list shows up to 100 open PRs from `origin` or the first remote when there is no `origin`.
 

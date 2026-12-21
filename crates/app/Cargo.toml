@@ -15,6 +15,7 @@ egui-phosphor = "0.15.0"
 egui_extras = { version = "0.38.1", features = ["http", "image", "svg"] }
 gc-git = { path = "../git" }
 gc-graph = { path = "../graph" }
+getrandom = "0.4.4"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 keyring = "4.2.0"
 rfd = "0.18.0"

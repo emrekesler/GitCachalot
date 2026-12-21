@@ -4,7 +4,7 @@ use std::process::{Command, Stdio};
 
 /// git'in çağırdığı kendi exe'mizin modlarını seçen sabitler.
 pub const ASKPASS_USER_ENV: &str = "GC_ASKPASS_USER";
-pub const ASKPASS_TOKEN_ENV: &str = "GC_ASKPASS_TOKEN";
+pub const GITHUB_PROFILE_ENV: &str = "GC_GITHUB_PROFILE";
 pub const BITBUCKET_PROFILE_ENV: &str = "GC_BITBUCKET_PROFILE";
 pub const TODO_ENV: &str = "GC_REBASE_TODO";
 pub const SEQ_EDITOR_ARG: &str = "--seq-editor";
@@ -14,7 +14,7 @@ pub const SEQ_EDITOR_ARG: &str = "--seq-editor";
 pub struct GitEnv {
     /// Commit kimliği; repo config'ini `-c` ile ezer.
     pub identity: Option<(String, String)>,
-    /// GitHub HTTPS için (kullanıcı, token). Varsa github.com'un credential helper'ı devre dışı,
+    /// GitHub HTTPS için (kullanıcı, profil). Varsa github.com'un credential helper'ı devre dışı,
     /// askpass bizde; diğer sunucular sistemin helper'ıyla (örn. Git Credential Manager) devam eder.
     pub https: Option<(String, String)>,
     pub bitbucket_profile: Option<String>,
@@ -42,13 +42,11 @@ impl GitEnv {
             cmd.arg("-c").arg(format!("user.email={email}"));
         }
         if network {
-            if let Some((user, token)) = &self.https {
-                // shortcut: token alt sürecin ortamında taşınıyor (aynı kullanıcı okuyabilir);
-                // gerekirse named pipe + tek kullanımlık oturum anahtarına geçilmeli.
+            if let Some((user, id)) = &self.https {
                 cmd.args(["-c", "credential.https://github.com.helper="])
                     .env("GIT_ASKPASS", &self.helper_exe)
                     .env(ASKPASS_USER_ENV, user)
-                    .env(ASKPASS_TOKEN_ENV, token);
+                    .env(GITHUB_PROFILE_ENV, id);
             }
             if let Some(id) = &self.bitbucket_profile {
                 cmd.args(["-c", "credential.https://bitbucket.org.helper="])
@@ -92,15 +90,14 @@ pub fn slash(p: &Path) -> String {
 
 /// `GIT_ASKPASS` modu: git'in sorduğu kullanıcı adı / şifre istemine cevap verir.
 /// Yalnız HTTPS istemindeki sunucuya ait kimlik bilgisini kullan.
-pub fn askpass_main(args: &[String], bitbucket_token: fn(&str) -> Option<String>) -> i32 {
+pub fn askpass_main(args: &[String], credential: fn(&str, &str, bool) -> Option<String>) -> i32 {
     let prompt = args.get(1).map(|s| s.to_lowercase()).unwrap_or_default();
     let user = prompt.starts_with("username for 'https://");
     if !user && !prompt.starts_with("password for 'https://") { return 1; }
     let value = match prompt_host(&prompt) {
-        Some("github.com") => std::env::var(if user { ASKPASS_USER_ENV } else { ASKPASS_TOKEN_ENV }).ok(),
-        Some("bitbucket.org") => std::env::var(BITBUCKET_PROFILE_ENV).ok().and_then(|id| {
-            if user { Some("x-bitbucket-api-token-auth".into()) } else { bitbucket_token(&id) }
-        }),
+        Some("github.com") if user => std::env::var(ASKPASS_USER_ENV).ok(),
+        Some("github.com") => std::env::var(GITHUB_PROFILE_ENV).ok().and_then(|id| credential("github.com", &id, false)),
+        Some("bitbucket.org") => std::env::var(BITBUCKET_PROFILE_ENV).ok().and_then(|id| credential("bitbucket.org", &id, user)),
         _ => None,
     };
     let Some(value) = value else { return 1 };
@@ -130,6 +127,23 @@ pub fn sequence_editor_main(args: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::prompt_host;
+
+    #[test]
+    fn askpass_receives_profile_ids_only_for_network_commands() {
+        let env = super::GitEnv {
+            https: Some(("example".into(), "work".into())),
+            bitbucket_profile: Some("team".into()),
+            ..Default::default()
+        };
+        for network in [false, true] {
+            let cmd = env.command(std::path::Path::new("."), network);
+            let vars: std::collections::HashMap<_, _> = cmd.get_envs()
+                .filter_map(|(k,v)| Some((k.to_str()?, v?.to_str()?))).collect();
+            assert_eq!(vars.get(super::GITHUB_PROFILE_ENV).copied(), network.then_some("work"));
+            assert_eq!(vars.get(super::BITBUCKET_PROFILE_ENV).copied(), network.then_some("team"));
+            assert!(!vars.contains_key("GC_ASKPASS_TOKEN"));
+        }
+    }
 
     #[test]
     fn askpass_matches_exact_https_host() {

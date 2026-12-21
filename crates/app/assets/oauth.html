@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="{{lang}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>GitCachalot · {{provider}}</title>
+<script>{{script}}</script>
+<link rel="icon" href="data:image/png;base64,{{logo}}">
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--a:#4fe2ca;--panel:#101d2b}
+body{margin:0;min-height:100vh;min-height:100svh;display:grid;place-items:center;font:16px/1.6 "Segoe UI",Arial,sans-serif;color:#f1f7ff;background:radial-gradient(ellipse at center,#103337,transparent 66%),#080f19}
+body:before{content:"";position:fixed;inset:0;background:radial-gradient(#38556b57 .9px,transparent 1px) center/24px 24px}
+body>svg{position:fixed;width:100%;height:64vh;top:14vh}
+main{position:relative;width:min(92vw,510px);margin:30px 0;text-align:center}
+.brand{display:flex;align-items:center;justify-content:center;gap:10px;font-size:23px;font-weight:700;letter-spacing:-.9px;margin-bottom:30px}
+article{border:1px solid #2c4452;background:linear-gradient(150deg,#142637f5,#0c1623fa);box-shadow:0 25px 60px #0006;border-radius:22px;padding:46px 25px 34px}
+.link{display:flex;align-items:center;justify-content:center;gap:0;margin-bottom:28px}
+.app{width:76px;height:76px;border-radius:22px;background:#0a131e;border:1px solid #30424d;display:grid;place-items:center}
+.link:before,.link:after{content:"";width:38px;border-top:2px dashed #3c6873}
+.link .app:first-child{order:-1}
+.link .app:last-child{order:2}
+.link svg{width:41px;height:41px}
+.status{display:grid;place-items:center;border-radius:50%;height:39px;width:39px;color:#091923;background:var(--a);box-shadow:0 0 0 6px #ffffff08}
+.status svg{width:23px;height:23px}
+h1{line-height:1.15;font-size:clamp(25px,5vw,34px);letter-spacing:-1.2px;margin:0 auto 16px;text-wrap:balance}
+p{margin:0 auto;color:#b4c6d5;max-width:365px;text-wrap:balance}
+small{display:block;margin-top:28px;border-top:1px solid #26394a;padding-top:22px;color:var(--a);font-size:14px;font-weight:600}
+html[lang=tr] .en,html[lang=en] .tr,[data-host=github] .bb,[data-host=bitbucket] .gh,
+section,.status svg{display:none}
+body:not(:has(.result)) .waiting,body:has(.ok) .done,body:has(.denied) .cancelled,body:has(.failed) .error{display:block}
+body:has(.denied,.failed){--a:#ffad68}
+body:not(:has(.result)) .status:before{content:"";width:17px;height:17px;border:2px solid #071c29;border-top-color:transparent;border-radius:50%;animation:spin 1s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){body .status:before{animation:none!important}}
+@media(max-width:500px){article{padding:34px 18px 26px}.app{width:62px;height:62px;border-radius:16px}.link:before,.link:after{width:26px}}
+</style>
+</head>
+<body data-host="{{host}}">
+{{sea}}
+<main>
+<div class="brand"><img width="44" height="44" src="data:image/png;base64,{{logo}}" alt="">GitCachalot</div>
+<article>
+<div class="link" aria-hidden="true">
+<div class="app">
+<svg viewBox="0 0 24 24" class="gh" fill="white"><path d="M12 .8a11.5 11.5 0 0 0-3.64 22.41c.58.1.79-.24.79-.55v-2.14c-3.2.69-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.95.1-.75.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.28 1.19-3.09-.12-.29-.51-1.46.11-3.05 0 0 .97-.31 3.16 1.18a11 11 0 0 1 5.76 0c2.19-1.49 3.15-1.18 3.15-1.18.62 1.59.23 2.76.11 3.05.74.81 1.18 1.83 1.18 3.09 0 4.42-2.69 5.38-5.25 5.67.41.36.78 1.06.78 2.14v3.15c0 .31.21.66.79.55A11.5 11.5 0 0 0 12 .8Z"/></svg>
+<svg viewBox="0 0 24 24" class="bb"><path fill="#579dff" fill-rule="evenodd" d="M1 2.5h22a1 1 0 0 1 1 1.2l-3 17a1.3 1.3 0 0 1-1.3 1H4.3a1.3 1.3 0 0 1-1.3-1l-3-17A1 1 0 0 1 1 2.5Zm7 6 1 7h6l1-7Z"/><path fill="#2473dd" d="M16 8.5h7L21 20.7l-1 1H9L5 15.5h10Z"/></svg>
+</div>
+<div class="status"><svg class="done" viewBox="0 0 24 24"><path d="m5 12 5 5 9-10" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/></svg><svg class="cancelled error" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6" stroke="currentColor" stroke-width="2.8" stroke-linecap="round"/></svg></div>
+<div class="app"><img width="54" height="54" src="data:image/png;base64,{{logo}}" alt=""></div>
+</div>
+<div aria-live="polite">
+<section class="waiting"><h1 class="tr">Hesabın doğrulanıyor…</h1><h1 class="en">Verifying your account…</h1><p>{{provider}} · GitCachalot</p></section>
+<section class="done">
+<div class="tr"><h1>{{provider}} hesabın doğrulandı</h1><p>GitCachalot’a dönülüyor. Pencere arka planda kalırsa uygulamaya elle geçebilirsin.</p><small>Bu sekmeyi kapatabilirsin.</small></div>
+<div class="en"><h1>{{provider}} account verified</h1><p>Returning to GitCachalot. If the window stays in the background, switch to the app manually.</p><small>You can close this tab.</small></div>
+</section>
+<section class="cancelled">
+<div class="tr"><h1>Giriş iptal edildi</h1><p>{{provider}} hesabını bağlamak için GitCachalot’ta yeniden deneyebilirsin.</p><small>Bu sekmeyi kapatabilirsin.</small></div>
+<div class="en"><h1>Sign-in cancelled</h1><p>Return to GitCachalot to try connecting your {{provider}} account again.</p><small>You can close this tab.</small></div>
+</section>
+<section class="error">
+<div class="tr"><h1>Hesap doğrulanamadı</h1><p>GitCachalot’a dön ve {{provider}} ile girişi yeniden başlat.</p><small>Ayarlar → Entegrasyonlar</small></div>
+<div class="en"><h1>Verification failed</h1><p>Return to GitCachalot and start {{provider}} sign-in again.</p><small>Settings → Integrations</small></div>
+</section>
+</div>
+</article>
+</main>

@@ -4,6 +4,8 @@
 use eframe::egui::{self, pos2, vec2, Align2, Rect, Stroke, Frame, Margin, RichText, Sense, TextEdit};
 
 use crate::github;
+use crate::hosting::Host;
+use std::sync::{Arc, Weak};
 use crate::i18n::{self, t, Lang};
 use crate::profile::{Config, KEYSTORE};
 use crate::tf;
@@ -37,6 +39,8 @@ pub struct SettingsPage {
     /// GitHub'a bağlanırken girilen token.
     pub token: String,
     pub connecting: bool,
+    browser: Option<(Host, Arc<()>)>,
+    pub oauth_error: Option<String>,
     bb_email: String,
     bb_token: String,
     pub bb_connecting: bool,
@@ -47,10 +51,12 @@ pub struct SettingsPage {
 
 impl SettingsPage {
     pub fn new(profile: usize, section: Section) -> Self {
-        Self { section, profile, token: String::new(), connecting: false, bb_token: String::new(), bb_email: String::new(), bb_connecting: false, bb_error: None, confirm_delete: None }
+        Self { section, profile, browser: None, oauth_error: None, token: String::new(), connecting: false, bb_token: String::new(), bb_email: String::new(), bb_connecting: false, bb_error: None, confirm_delete: None }
     }
 
     pub fn clear_credentials(&mut self) {
+        self.browser = None;
+        self.oauth_error = None;
         self.token.clear();
         self.bb_email.clear();
         self.bb_token.clear();
@@ -61,6 +67,7 @@ impl SettingsPage {
 }
 
 pub enum SettingsAction {
+    Browser { host: Host, id: String, session: Weak<()> },
     Exit,
     /// Config değişti, kaydedilmeli.
     Changed,
@@ -504,46 +511,82 @@ fn bitbucket_scopes(ui: &mut egui::Ui, out: &mut Vec<SettingsAction>) {
     });
 }
 
+fn browser_login(ui: &mut egui::Ui, page: &mut SettingsPage, host: Host, id: &str, out: &mut Vec<SettingsAction>) {
+    if page.browser.as_ref().is_some_and(|(active, _)| *active == host) {
+        ui.horizontal_wrapped(|ui| {
+            ui.spinner();
+            ui.label(t("Waiting for approval in your browser…"));
+            if ui.button(t("Cancel")).clicked() {
+                page.browser = None;
+            }
+        });
+        return;
+    }
+    let label = match host {
+        Host::GitHub => t("Sign in with GitHub"),
+        Host::Bitbucket => t("Sign in with Bitbucket"),
+    };
+    let ready = page.browser.is_none() && !page.connecting && !page.bb_connecting;
+    let button = egui::Button::new(RichText::new(format!("{label}   {}", icons::ARROW_SQUARE_OUT)).color(theme::c().bg))
+        .fill(theme::c().accent).min_size(vec2(200.0, 32.0));
+    if ui.add_enabled(ready, button).clicked() {
+        page.clear_credentials();
+        let attempt = Arc::new(());
+        out.push(SettingsAction::Browser { host, id: id.to_owned(), session: Arc::downgrade(&attempt) });
+        page.browser = Some((host, attempt));
+    }
+}
+
 fn integrations_section(ui: &mut egui::Ui, page: &mut SettingsPage, config: &mut Config, has_token: bool, out: &mut Vec<SettingsAction>) {
     let p = &config.profiles[page.profile];
     title(ui, t("Integrations"), &tf!("Accounts connected to the '{name}' profile. Each profile uses its own account, so work and personal accounts never mix.", name = p.name));
+    if let Some(error) = &page.oauth_error {
+        ui.label(RichText::new(error).color(theme::c().red));
+    }
     card(ui, |ui| {
         heading(ui, &format!("{}  Bitbucket Cloud", icons::CLOUD));
         ui.separator();
-        if !p.bitbucket_email.is_empty() {
+        if p.has_bitbucket() {
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(format!("{}  {}", icons::CHECK_CIRCLE, p.bitbucket_name)).color(theme::c().green));
-                ui.label(RichText::new(&p.bitbucket_email).color(theme::c().text_dim));
+                ui.label(RichText::new(if p.bitbucket_email.is_empty() { "OAuth" } else { &p.bitbucket_email }).color(theme::c().text_dim));
                 if ui.button(t("Disconnect")).clicked() {
                     out.push(SettingsAction::DisconnectBitbucket(p.id.clone()));
                 }
             });
-            ui.collapsing(t("Bitbucket token scopes"), |ui| bitbucket_scopes(ui, out));
+            if !p.bitbucket_email.is_empty() {
+                browser_login(ui, page, Host::Bitbucket, &p.id, out);
+                ui.collapsing(t("Bitbucket token scopes"), |ui| bitbucket_scopes(ui, out));
+            }
             return;
         }
-        bitbucket_scopes(ui, out);
-        ui.separator();
-        ui.label(t("Atlassian account email"));
-        ui.add(TextEdit::singleline(&mut page.bb_email).hint_text("name@example.com").desired_width(360.0));
-        ui.label(t("Bitbucket API token"));
-        ui.horizontal_wrapped(|ui| {
-            let field = ui.add(TextEdit::singleline(&mut page.bb_token).password(true).desired_width(360.0));
-            let email = page.bb_email.trim();
-            let ok = !page.bb_connecting && email.contains('@') && !email.contains(':') && !page.bb_token.trim().is_empty();
-            if ui.add_enabled(ok, egui::Button::new(t("Connect to Bitbucket"))).clicked()
-                || (ok && field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
-                page.bb_error = None;
-                page.bb_connecting = true;
-                out.push(SettingsAction::ConnectBitbucket {
-                    id: p.id.clone(), email: email.to_owned(), token: page.bb_token.trim().to_owned(),
-                });
-                page.bb_token.clear();
+        browser_login(ui, page, Host::Bitbucket, &p.id, out);
+        if page.browser.is_some() { return; }
+        ui.collapsing(t("Use a Bitbucket API token"), |ui| {
+            bitbucket_scopes(ui, out);
+            ui.separator();
+            ui.label(t("Atlassian account email"));
+            ui.add(TextEdit::singleline(&mut page.bb_email).hint_text("name@example.com").desired_width(360.0));
+            ui.label(t("Bitbucket API token"));
+            ui.horizontal_wrapped(|ui| {
+                let field = ui.add(TextEdit::singleline(&mut page.bb_token).password(true).desired_width(360.0));
+                let email = page.bb_email.trim();
+                let ok = !page.bb_connecting && email.contains('@') && !email.contains(':') && !page.bb_token.trim().is_empty();
+                if ui.add_enabled(ok, egui::Button::new(t("Connect to Bitbucket"))).clicked()
+                    || (ok && field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
+                    page.bb_error = None;
+                    page.bb_connecting = true;
+                    out.push(SettingsAction::ConnectBitbucket {
+                        id: p.id.clone(), email: email.to_owned(), token: page.bb_token.trim().to_owned(),
+                    });
+                    page.bb_token.clear();
+                }
+                if page.bb_connecting { ui.spinner(); }
+            });
+            if let Some(error) = &page.bb_error {
+                ui.label(RichText::new(error).color(theme::c().red));
             }
-            if page.bb_connecting { ui.spinner(); }
         });
-        if let Some(error) = &page.bb_error {
-            ui.label(RichText::new(error).color(theme::c().red));
-        }
     });
     ui.add_space(10.0);
     card(ui, |ui| {
@@ -558,13 +601,14 @@ fn integrations_section(ui: &mut egui::Ui, page: &mut SettingsPage, config: &mut
                 ui.vertical(|ui| {
                     ui.set_width((ui.available_width() - 340.0).max(110.0));
                     ui.add(egui::Label::new(RichText::new(&p.github_name).font(theme::semibold(16.0)).color(theme::c().text_strong)).truncate());
-                    ui.label(RichText::new(format!("@{}", p.github_user)).color(theme::c().text_dim));
+                    let method = if p.github_oauth { " · OAuth" } else { "" };
+                    ui.label(RichText::new(format!("@{}{method}", p.github_user)).color(theme::c().text_dim));
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button(t("Disconnect")).clicked() {
+                    if ui.add_enabled(!page.connecting, egui::Button::new(t("Disconnect"))).clicked() {
                         out.push(SettingsAction::Disconnect(p.id.clone()));
                     }
-                    if ui.add_enabled(!page.connecting, egui::Button::new(t("Refresh"))).on_hover_text(t("Fetch account info and emails again")).clicked() {
+                    if ui.add_enabled(!page.connecting && page.browser.is_none(), egui::Button::new(t("Refresh"))).on_hover_text(t("Fetch account info and emails again")).clicked() {
                         page.connecting = true;
                         out.push(SettingsAction::Connect { profile_id: p.id.clone(), token: None });
                     }
@@ -578,43 +622,47 @@ fn integrations_section(ui: &mut egui::Ui, page: &mut SettingsPage, config: &mut
                 ui.add_space(8.0);
                 ui.label(RichText::new(format!("{}: {}", t("Emails"), p.github_emails.join(", "))).small().color(theme::c().text_dim));
             }
+            if !p.github_oauth { browser_login(ui, page, Host::GitHub, &p.id, out); }
             return;
         }
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(format!("{} {}", icons::PROHIBIT, t("Not connected"))).color(theme::c().red));
-            if has_token {
+        if has_token {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(format!("{} {}", icons::PROHIBIT, t("Not connected"))).color(theme::c().red));
                 ui.label(RichText::new(t("· a token is saved but the account info hasn't been fetched")).color(theme::c().text_dim));
-                if ui.add_enabled(!page.connecting, egui::Button::new(t("Verify"))).clicked() {
+                if ui.add_enabled(!page.connecting && page.browser.is_none(), egui::Button::new(t("Verify"))).clicked() {
                     page.connecting = true;
                     out.push(SettingsAction::Connect { profile_id: p.id.clone(), token: None });
                 }
-            }
-        });
-        ui.add_space(10.0);
-        ui.label(t("Personal access token"));
-        ui.horizontal(|ui| {
-            let r = ui.add(TextEdit::singleline(&mut page.token).password(true).hint_text(t("ghp_… or github_pat_…")).desired_width(360.0));
-            let ok = !page.token.trim().is_empty() && !page.connecting;
-            if ui.add_enabled(ok, egui::Button::new(format!("{}  {}", icons::GITHUB_LOGO, t("Connect to GitHub")))).clicked()
-                || (ok && r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
-            {
-                page.connecting = true;
-                out.push(SettingsAction::Connect { profile_id: p.id.clone(), token: Some(page.token.trim().to_owned()) });
-            }
-            if page.connecting {
-                ui.spinner();
-            }
-        });
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            if ui.link(format!("{} {}", t("Create token"), icons::ARROW_SQUARE_OUT)).clicked() {
-                out.push(SettingsAction::OpenUrl(TOKEN_URL.into()));
-            }
-            ui.label(RichText::new(t("(scopes: repo, read:org, user:email — sign in with this profile's GitHub account)")).small().color(theme::c().text_dim));
+            });
+        }
+        browser_login(ui, page, Host::GitHub, &p.id, out);
+        if page.browser.is_some() { return; }
+        ui.collapsing(t("Use a GitHub personal access token"), |ui| {
+            ui.label(t("Personal access token"));
+            ui.horizontal(|ui| {
+                let r = ui.add(TextEdit::singleline(&mut page.token).password(true).hint_text(t("ghp_… or github_pat_…")).desired_width(360.0));
+                let ok = !page.token.trim().is_empty() && !page.connecting;
+                if ui.add_enabled(ok, egui::Button::new(format!("{}  {}", icons::GITHUB_LOGO, t("Connect to GitHub")))).clicked()
+                    || (ok && r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                {
+                    page.connecting = true;
+                    out.push(SettingsAction::Connect { profile_id: p.id.clone(), token: Some(page.token.trim().to_owned()) });
+                }
+                if page.connecting {
+                    ui.spinner();
+                }
+            });
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if ui.link(format!("{} {}", t("Create token"), icons::ARROW_SQUARE_OUT)).clicked() {
+                    out.push(SettingsAction::OpenUrl(TOKEN_URL.into()));
+                }
+                ui.label(RichText::new(t("(scopes: repo, read:org, user:email — sign in with this profile's GitHub account)")).small().color(theme::c().text_dim));
+            });
         });
     });
     ui.add_space(10.0);
-    ui.label(RichText::new(tf!("The token is stored in {store}; it's used for HTTPS push/pull, pull requests and avatars.", store = KEYSTORE)).small().color(theme::c().text_dim));
+    ui.label(RichText::new(tf!("Browser sign-in and renewal use gitcachalot.emrekesler.com.tr. Tokens are stored in {store}.", store = KEYSTORE)).small().color(theme::c().text_dim));
     ui.add_space(10.0);
     identity_note(ui, p);
 }

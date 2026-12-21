@@ -15,7 +15,7 @@ use crate::conflict_view::{self, ConflictView};
 use crate::diff_view::{self, DiffView};
 use crate::dialog::{self, Foot, Kind};
 use crate::github::{self, PrRequest};
-use crate::{bitbucket, hosting::{self, Host}};
+use crate::{oauth, bitbucket, hosting::{self, Host}};
 use crate::gk_import::{self, GkProfile};
 use crate::profile::{self, Config, Profile, UiState, Workspace};
 use crate::avatar::Avatars;
@@ -201,6 +201,7 @@ impl RepoTab {
 }
 
 enum Msg {
+    OAuth { id: String, session: std::sync::Weak<()>, result: Result<(oauth::Account, String), String> },
     Loaded { tab: u64, result: Result<Arc<RepoSnapshot>, String> },
     Details { tab: u64, id: Oid, result: Result<CommitDetails, String> },
     MultiChanges { tab: u64, ids: Vec<Oid>, result: Result<gc_git::Changes, String> },
@@ -219,7 +220,7 @@ enum Msg {
     /// Workspace klasörü tarandı.
     Scanned { folder: PathBuf, repos: Vec<RepoInfo> },
     /// GitHub token'ı doğrulandı (ya da reddedildi).
-    GithubAccount { profile_id: String, token: String, result: Result<github::Account, String> },
+    GithubAccount { profile_id: String, token: Option<String>, result: Result<github::Account, String> },
     /// Güncelleme kontrolü bitti; `manual`: kullanıcı istedi (sonuç her durumda bildirilir).
     UpdateChecked { manual: bool, result: Result<Option<update::Available>, String> },
     /// macOS'ta kurulum bitti (Windows'ta kurulum başlayınca süreç zaten kapanır).
@@ -238,7 +239,7 @@ pub struct GcApp {
     status: Option<(String, bool)>,
     /// Gösterilen bildirimin metni ve ilk görüldüğü an (başarı bildirimleri kendiliğinden kapanır).
     status_seen: Option<(String, f64)>,
-    tokens: HashMap<String, Option<String>>,
+    tokens: HashMap<String, bool>,
     exe: PathBuf,
     was_focused: bool,
     /// "New Tab" (giriş sayfası) sekmesi açık mı / önde mi.
@@ -598,30 +599,38 @@ impl GcApp {
             SettingsAction::Exit => self.settings = None,
             SettingsAction::Changed => self.save_config(),
             SettingsAction::OpenUrl(url) => open_external(&url),
+            SettingsAction::Browser { host, id, session } => {
+                self.spawn(ctx, move || Msg::OAuth { result: oauth::login(host, &session), id, session });
+            }
             SettingsAction::ConnectBitbucket { id, email, token } => {
                 self.spawn(ctx, move || Msg::BitbucketAccount { result: bitbucket::account(&email, &token), id, email, token });
             }
             SettingsAction::DisconnectBitbucket(id) => {
+                if let Some(page) = &mut self.settings { page.clear_credentials(); }
                 self.set_bitbucket(ctx, &id, String::new(), String::new(), "");
             }
             SettingsAction::Connect { profile_id, token } => {
-                let Some(token) = token.or_else(|| self.token_for(&profile_id)) else {
-                    self.status = Some((tr("This profile has no saved token").into(), true));
-                    if let Some(page) = &mut self.settings {
-                        page.connecting = false;
-                    }
-                    return;
-                };
-                self.spawn(ctx, move || Msg::GithubAccount { result: github::account(&token), profile_id, token });
+                self.spawn(ctx, move || {
+                    let result = match token.as_deref() {
+                        Some(value) => github::account(value),
+                        None => oauth::access(Host::GitHub, &profile_id).and_then(|value| {
+                            github::account(value.as_deref().ok_or(tr("This profile has no saved token"))?)
+                        }),
+                    };
+                    Msg::GithubAccount { result, profile_id, token }
+                });
             }
             SettingsAction::Disconnect(id) => {
-                if let Err(e) = profile::token_set(&id, "") {
+                if let Some(page) = &mut self.settings { page.clear_credentials(); }
+                if let Err(e) = oauth::save(Host::GitHub, &id, "") {
                     self.status = Some((tf!("Couldn't delete the token: {e}", e), true));
+                    return;
                 }
                 self.tokens.remove(&id);
                 if let Some(p) = self.config.profiles.iter_mut().find(|p| p.id == id) {
                     (p.github_user, p.github_name, p.github_avatar) = Default::default();
                     p.github_emails.clear();
+                    p.github_oauth = false;
                 }
                 self.save_config();
             }
@@ -638,14 +647,17 @@ impl GcApp {
                 if i == self.config.active || self.config.profiles.len() < 2 {
                     return;
                 }
-                if !self.config.profiles[i].bitbucket_email.is_empty()
-                    && let Err(e) = profile::save_bitbucket_token(&self.config.profiles[i].id, "")
+                if self.config.profiles[i].has_bitbucket()
+                    && let Err(e) = oauth::save(Host::Bitbucket, &self.config.profiles[i].id, "")
                 {
                     self.status = Some((tf!("Couldn't delete the token: {e}", e), true));
                     return;
                 }
+                if let Err(e) = oauth::save(Host::GitHub, &self.config.profiles[i].id, "") {
+                    self.status = Some((tf!("Couldn't delete the token: {e}", e), true));
+                    return;
+                }
                 let p = self.config.profiles.remove(i);
-                let _ = profile::token_set(&p.id, "");
                 self.tokens.remove(&p.id);
                 self.config.workspaces.retain(|w| w.profile.as_deref() != Some(p.id.as_str()));
                 if self.config.active > i {
@@ -674,7 +686,7 @@ impl GcApp {
 
     fn set_bitbucket(&mut self, ctx: &egui::Context, id: &str, email: String, name: String, token: &str) {
         let Some(p) = self.config.profiles.iter_mut().find(|p| p.id == id) else { return };
-        if let Err(e) = profile::save_bitbucket_token(id, token) {
+        if let Err(e) = oauth::save(Host::Bitbucket, id, token) {
             self.status = Some((format!("Bitbucket · {e}"), true));
             return;
         }
@@ -691,7 +703,7 @@ impl GcApp {
         }
     }
 
-    fn github_connected(&mut self, ctx: &egui::Context, profile_id: String, token: String, result: Result<github::Account, String>) {
+    fn github_connected(&mut self, ctx: &egui::Context, profile_id: String, token: Option<String>, result: Result<github::Account, String>) {
         if let Some(page) = &mut self.settings {
             page.connecting = false;
         }
@@ -702,12 +714,14 @@ impl GcApp {
                 return;
             }
         };
-        if let Err(e) = profile::token_set(&profile_id, &token) {
+        if let Some(token) = token.as_deref()
+            && let Err(e) = oauth::save(Host::GitHub, &profile_id, token) {
             self.status = Some((tf!("Couldn't save the token: {e}", e), true));
             return;
         }
-        self.tokens.insert(profile_id.clone(), Some(token));
+        self.tokens.insert(profile_id.clone(), true);
         let Some(p) = self.config.profiles.iter_mut().find(|p| p.id == profile_id) else { return };
+        if let Some(value) = token { p.github_oauth = value.starts_with(oauth::PREFIX); }
         // Kimlik boşsa hesaptan doldur; dolu kimliğe dokunma (kullanıcı bilerek farklı e-posta seçmiş olabilir).
         if p.git_name.trim().is_empty() {
             p.git_name = acc.name.clone();
@@ -748,24 +762,18 @@ impl GcApp {
         self.save_tabs();
     }
 
-    fn token(&mut self) -> Option<String> {
-        let id = self.config.profile().id.clone();
-        self.token_for(&id)
-    }
-
-    /// Profilin token'ı; anahtar deposu bir kez okunup önbelleğe alınır.
-    fn token_for(&mut self, id: &str) -> Option<String> {
-        self.tokens.entry(id.to_owned()).or_insert_with(|| profile::token_get(id)).clone()
+    fn has_token(&mut self, id: &str) -> bool {
+        *self.tokens.entry(id.to_owned()).or_insert_with(|| profile::token_get(id).is_some())
     }
 
     fn git_env(&mut self) -> GitEnv {
-        let token = self.token();
+        let connected = self.has_token(&self.config.profile().id.clone());
         let p = self.config.profile();
         let set = |s: &str| (!s.trim().is_empty()).then(|| s.trim().to_owned());
         GitEnv {
             identity: set(&p.git_name).zip(set(&p.git_email)),
-            https: token.map(|t| (set(&p.github_user).unwrap_or_else(|| "x-access-token".into()), t)),
-            bitbucket_profile: (!p.bitbucket_email.is_empty()).then(|| p.id.clone()),
+            https: connected.then(|| (set(&p.github_user).unwrap_or_else(|| "x-access-token".into()), p.id.clone())),
+            bitbucket_profile: p.has_bitbucket().then(|| p.id.clone()),
             ssh_key: set(&p.ssh_key).map(PathBuf::from),
             helper_exe: self.exe.clone(),
         }
@@ -1019,6 +1027,22 @@ impl GcApp {
                     self.ws_scanning.remove(&folder);
                     self.ws_repos.insert(folder, repos);
                 }
+                Msg::OAuth { id, session, result } => {
+                    let Some(page) = &mut self.settings else { continue };
+                    if session.strong_count() == 0 || self.config.profiles.get(page.profile).is_none_or(|p| p.id != id) {
+                        continue;
+                    }
+                    page.clear_credentials();
+                    if result.is_ok() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    }
+                    match result {
+                        Ok((oauth::Account::Github(acc), token)) => self.github_connected(ctx, id, Some(token), Ok(acc)),
+                        Ok((oauth::Account::Bitbucket(name), token)) => self.set_bitbucket(ctx, &id, String::new(), name, &token),
+                        Err(e) => page.oauth_error = Some(e),
+                    }
+                }
                 Msg::BitbucketAccount { id, email, token, result } => {
                     let Some(page) = &mut self.settings else { continue };
                     if !page.bb_connecting || self.config.profiles.get(page.profile).is_none_or(|p| p.id != id) {
@@ -1030,7 +1054,11 @@ impl GcApp {
                         Err(e) => page.bb_error = Some(e),
                     }
                 }
-                Msg::GithubAccount { profile_id, token, result } => self.github_connected(ctx, profile_id, token, result),
+                Msg::GithubAccount { profile_id, token, result } => {
+                    if self.settings.as_ref().is_some_and(|page| page.connecting && self.config.profiles.get(page.profile).is_some_and(|p| p.id == profile_id)) {
+                        self.github_connected(ctx, profile_id, token, result);
+                    }
+                }
                 Msg::UpdateChecked { manual, result } => {
                     self.update = match result {
                         Ok(Some(a)) => UpdateState::Available(a),
@@ -2035,20 +2063,17 @@ impl GcApp {
             t.prs_error = None;
             return;
         };
-        match host {
-            Host::GitHub => {
-                let token = self.token();
-                self.spawn(ctx, move || Msg::Prs { tab, generation, result: github::list_prs(token.as_deref(), &owner, &repo) });
-            }
-            Host::Bitbucket => {
-                let p = self.config.profile();
-                let (id, email) = (p.id.clone(), p.bitbucket_email.clone());
-                self.spawn(ctx, move || {
-                    let token = if email.is_empty() { None } else { profile::bitbucket_token(&id) };
-                    Msg::Prs { tab, generation, result: bitbucket::list_prs(&email, token.as_deref(), &owner, &repo) }
+        let p = self.config.profile();
+        let (id, email) = (p.id.clone(), p.bitbucket_email.clone());
+        let connected = p.has_bitbucket();
+        self.spawn(ctx, move || {
+            let result = if host == Host::Bitbucket && !connected { Ok(None) } else { oauth::access(host, &id) }
+                .and_then(|token| match host {
+                    Host::GitHub => github::list_prs(token.as_deref(), &owner, &repo),
+                    Host::Bitbucket => bitbucket::list_prs(&email, token.as_deref(), &owner, &repo),
                 });
-            }
-        }
+            Msg::Prs { tab, generation, result }
+        });
     }
 
     fn submit_pr(&mut self, ctx: &egui::Context, tab_id: u64, head: String, base: String, title: String, body: String) {
@@ -2060,29 +2085,31 @@ impl GcApp {
             }
         };
         let Some((host, owner, repo)) = remote else { return fail(self, tr("Unsupported pull request remote")) };
-        let email = self.config.profile().bitbucket_email.clone();
-        let token = match host {
-            Host::GitHub => self.token(),
-            Host::Bitbucket => profile::bitbucket_token(&self.config.profile().id).filter(|_| !email.is_empty()),
-        };
-        let Some(token) = token else {
-            return fail(self, match host {
+        let p = self.config.profile();
+        let (id, email) = (p.id.clone(), p.bitbucket_email.clone());
+        let connected = p.has_bitbucket();
+        self.spawn(ctx, move || Msg::Pr(oauth::access(host, &id).and_then(|token| {
+            let token = token.filter(|_| host == Host::GitHub || connected).ok_or(match host {
                 Host::GitHub => tr("Enter a GitHub token in the profile settings"),
                 Host::Bitbucket => tr("Connect Bitbucket Cloud in Integrations."),
-            });
-        };
-        let req = PrRequest { token, owner, repo, head, base, title, body };
-        self.spawn(ctx, move || Msg::Pr(match host {
-            Host::GitHub => github::create_pr(&req),
-            Host::Bitbucket => bitbucket::create_pr(&email, &req),
-        }));
+            })?;
+            let req = PrRequest { token, owner, repo, head, base, title, body };
+            match host {
+                Host::GitHub => github::create_pr(&req),
+                Host::Bitbucket => bitbucket::create_pr(&email, &req),
+            }
+        })));
     }
 }
 
 impl eframe::App for GcApp {
+    // A minimized window still runs logic, but may skip ui until restored.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.handle_messages(ctx);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        self.handle_messages(&ctx);
 
         // Asıl yenileme dosya izleyicisinden gelir; pencereye dönünce ve F5 yedek olarak kalır.
         let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
@@ -2098,7 +2125,7 @@ impl eframe::App for GcApp {
         if let Some(mut page) = self.settings.take() {
             self.status_bar(ui);
             let id = self.config.profiles[page.profile.min(self.config.profiles.len() - 1)].id.clone();
-            let has_token = self.token_for(&id).is_some();
+            let has_token = self.has_token(&id);
             let classic = self.config.ui.classic_graph;
             let out = settings::show(ui, &mut page, &mut self.config, has_token);
             if self.config.ui.classic_graph != classic {
@@ -2172,12 +2199,13 @@ impl eframe::App for GcApp {
         self.banner(ui, &mut actions);
         self.status_bar(ui);
 
-        let token = self.token();
+        let id = self.config.profile().id.clone();
+        let profile = self.has_token(&id).then_some(id);
         let github = self.tabs[i].snap.as_ref().and_then(|s| {
             let (_, url) = hosting::primary(s)?;
             github::parse_github(url)
         });
-        self.avatars.set_context(github, token);
+        self.avatars.set_context(github, profile);
         self.avatars.poll();
         let win_w = ui.available_width();
         let content = ui.available_rect_before_wrap();
@@ -2465,13 +2493,17 @@ fn tab_widget(ui: &mut egui::Ui, label: &str, icon: &str, selected: bool, max_w:
 
 /// URL veya dosyayı varsayılan uygulamayla açar (kabuk ayrıştırması olmadan).
 fn open_external(target: &str) {
+    let _ = launch_browser(target);
+}
+
+pub(crate) fn launch_browser(target: &str) -> Result<(), String> {
     #[cfg(windows)]
     let cmd = std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", target]).spawn();
     #[cfg(target_os = "macos")]
     let cmd = std::process::Command::new("open").arg(target).spawn();
     #[cfg(all(unix, not(target_os = "macos")))]
     let cmd = std::process::Command::new("xdg-open").arg(target).spawn();
-    let _ = cmd;
+    cmd.map(|_| ()).map_err(|e| e.to_string())
 }
 
 fn open_terminal(dir: &Path) {

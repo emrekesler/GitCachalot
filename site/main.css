@@ -1,0 +1,94 @@
+*{box-sizing:border-box}
+:root{color-scheme:dark;--sea:#45e1c8;--line:#203341;--muted:#a2b3c4;scroll-behavior:smooth;scroll-padding-top:24px}
+body{margin:0;background:#080f19;color:#f2f7fb;font:16px/1.55 "Segoe UI",Arial,sans-serif}
+a,button{font:inherit;color:inherit;text-decoration:none;cursor:pointer}
+button{background:none;border:0;padding:0}
+button:disabled{opacity:.25;cursor:default}
+:focus-visible{outline:3px solid #ffaf62;outline-offset:3px}
+svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.symbols{position:absolute;width:0;height:0}
+.wrap{width:min(1160px,90%);margin:auto}
+header{border-bottom:1px solid #ffffff13;background:#080f19}
+nav,.brand,.actions,.links,.git,.buttons,.buttons a,.tools,.tools div,.tools button,footer{display:flex;align-items:center}
+nav,footer,.tools{justify-content:space-between}
+nav{height:76px}
+.brand{gap:10px;font-weight:700;font-size:22px;letter-spacing:-.9px}
+.links{gap:35px;color:#bac8d5;font-size:15px;font-weight:500}
+.actions{gap:22px}
+#language{color:#b6cad8;font-size:13px;font-weight:650;padding:6px}
+.git,.secondary{border:1px solid #344553;border-radius:9px;background:#121e2b}
+.git{gap:9px;padding:8px 15px;font-size:14px;font-weight:600}
+.git svg:last-child{width:14px;color:var(--muted)}
+a:hover,#language:hover,.controls button:enabled:hover{color:var(--sea)}
+.hero{position:relative;text-align:center;padding:64px 4% 48px;isolation:isolate}
+.hero:before,.hero:after{content:"";position:absolute;pointer-events:none;z-index:-1;inset:0 0 -140px}
+.hero:before{background:radial-gradient(ellipse at 50% 100%,#03565563,transparent 69%),radial-gradient(#38556b58 .9px,transparent 1px) center top/24px 24px;mask-image:linear-gradient(#0008,#000 68%,transparent)}
+.hero:after{background:url(./sea.svg) center top/100% 100% no-repeat}
+.release{display:inline-flex;align-items:center;gap:11px;padding:5px 14px;border:1px solid #254351;border-radius:25px;background:#0c1c27;color:#bed2dc;font-size:13px}
+.release i{width:6px;height:6px;border-radius:50%;background:var(--sea);box-shadow:0 0 9px #4cffd9}
+.release b{font:600 13px Consolas,monospace;color:var(--sea);padding-right:10px;border-right:1px solid #30515a}
+.release span:last-child{font-size:20px;line-height:1}
+h1,h2,h3,p{margin:0}
+h1{font-size:clamp(48px,5.45vw,86px);letter-spacing:-.061em;font-weight:720;line-height:1.1;margin:21px auto}
+em{font-style:normal;color:var(--sea);background:linear-gradient(106deg,#66edd0,#27c4d4);background-clip:text;-webkit-text-fill-color:transparent}
+.hero p{max-width:610px;margin:auto;color:#b6c6d6;font-size:clamp(17px,1.41vw,20px);line-height:1.55;text-wrap:balance}
+.buttons{justify-content:center;gap:12px;margin:29px auto 13px}
+.buttons a{padding:0 22px;height:51px;border-radius:10px;font-weight:600;gap:11px}
+.primary{background:var(--sea);color:#051b22;box-shadow:0 4px 30px #31dbc223}
+.primary:hover{background:#86f3df;color:#051b22}
+small,footer{font-size:14px;color:var(--muted)}
+.screen{position:relative;background:#101b27;border:1px solid #34505b;box-shadow:0 30px 76px #0006,0 0 0 6px #4cbfc009;border-radius:18px;padding:0 9px 9px}
+.tools{height:60px;padding:0 9px}
+.tools div{gap:6px}
+.tools button{font-size:14px;font-weight:550;gap:8px;border-radius:7px;height:36px;padding:0 14px;color:#acbdd0}
+.tools button:hover{background:#223041}
+.tabs button[aria-pressed=true]{background:#123737;color:var(--sea)}
+.tools .controls button{padding:0 8px}
+.controls button:last-child:before{content:"";height:18px;border-left:1px solid #36454e;margin-right:8px}
+#shot{display:block;cursor:zoom-in;width:100%;overflow:hidden;border-radius:10px;background:#1a1f26}
+#shot img{display:block;width:100%;height:auto}
+dialog{padding:0;border:0;border-radius:10px;max-width:98vw;max-height:96vh;overflow:auto}
+dialog::backdrop{background:#020911ed}
+dialog img{display:block;max-width:97vw;max-height:95vh}
+#close{position:fixed;right:15px;top:14px;width:42px;height:42px;border:1px solid var(--line);border-radius:50%;background:#122234;font-size:24px}
+#features{padding:88px 0}
+h2{font-size:clamp(32px,3vw,46px);letter-spacing:-.045em;line-height:1.2}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:48px;margin-top:42px}
+article svg{color:var(--sea);width:28px;height:28px}
+article:nth-child(2) svg{color:#ff9659}
+article:nth-child(3) svg{color:#69b7ff}
+h3{margin:12px 0 8px;font-size:21px;letter-spacing:-.02em}
+p{color:#adbdcb}
+#name{display:flex;align-items:center;justify-content:center;gap:36px;padding:48px 0;border-block:1px solid var(--line);background:radial-gradient(ellipse at 20% 50%,#0d272f,transparent 55%)}
+#name h2{font-size:clamp(26px,3vw,36px)}
+#name p{max-width:65ch;margin-top:12px}
+footer{padding:30px 0;gap:10px;flex-wrap:wrap}
+@media(max-width:1000px){
+ .hero:after{background-size:125% 100%;opacity:.65}
+ .grid{gap:24px}
+ .hero p{max-width:545px}
+}
+@media(max-width:760px){
+ .links{display:none}.brand{font-size:19px;gap:6px}.brand img{width:34px;height:34px}nav{height:65px}
+ .git{padding:7px 10px}.git svg:last-child{display:none}.actions{gap:8px}
+ .hero{padding:43px 4% 34px}.hero:after{background-size:154% 90%;background-position:center bottom;opacity:.4}
+ h1{font-size:clamp(41px,10.5vw,64px);letter-spacing:-.055em;margin:20px auto}h1 em{display:block}
+ .hero p{font-size:16px;max-width:410px}.buttons{gap:8px;margin-top:23px}
+ .buttons a{font-size:14px;padding:0 13px;gap:7px;height:46px}
+ .secondary svg,.tools button svg{display:none}.controls button svg{display:block;width:17px}
+ .hero small{font-size:12px}
+ .screen{padding:0 4px 4px;border-radius:12px;width:95%}.tools{padding:0 2px;height:45px}
+ .tools button{padding:0 7px;font-size:12px;height:30px}.tools div{gap:0}.controls button:last-child:before{display:none}
+ .tools .controls button{padding:0 6px}
+ .grid{grid-template-columns:1fr;gap:28px;margin-top:26px}
+ #features{padding:48px 0}
+ #name{flex-direction:column;text-align:center;gap:16px;padding:32px 0}
+ #name img{width:80px;height:80px}
+ dialog img{max-width:none;width:1100px;max-height:none}
+}
+@media(max-width:410px){
+ .buttons a{font-size:13px;padding:0 10px}
+ .tools button{padding:0 5px;font-size:11px}
+ .hero small{font-size:11px}
+}
+@media(prefers-reduced-motion:reduce){:root{scroll-behavior:auto}}
