@@ -197,33 +197,86 @@ impl Config {
     }
 }
 
-fn entry(profile_id: &str) -> Option<keyring::Entry> {
-    keyring::Entry::new(KEYRING_SERVICE, &format!("github:{profile_id}")).ok()
+fn entry(user: &str) -> Result<keyring::Entry, String> {
+    keyring::Entry::new(KEYRING_SERVICE, user).map_err(|e| e.to_string())
 }
 
 pub fn token_get(profile_id: &str) -> Option<String> {
-    read_token(entry(profile_id)?)
+    read_token(&format!("github:{profile_id}"))
 }
 
 /// Boş token kaydı siler.
 pub fn token_set(profile_id: &str, token: &str) -> Result<(), String> {
-    let e = entry(profile_id).ok_or(t("couldn't open the credential store"))?;
-    store_token(e, token)
-}
-
-fn bitbucket_entry(id: &str) -> Result<keyring::Entry, String> {
-    keyring::Entry::new(KEYRING_SERVICE, &format!("bitbucket:{id}")).map_err(|e| e.to_string())
+    store_token(&format!("github:{profile_id}"), token)
 }
 
 pub fn bitbucket_token(id: &str) -> Option<String> {
-    read_token(bitbucket_entry(id).ok()?)
+    read_token(&format!("bitbucket:{id}"))
 }
 
-fn read_token(e: keyring::Entry) -> Option<String> {
+pub fn save_bitbucket_token(id: &str, token: &str) -> Result<(), String> {
+    store_token(&format!("bitbucket:{id}"), token)
+}
+
+/// Windows caps one credential at 2560 bytes. Longer OAuth grants are split over numbered entries
+/// in slot `a` or `b`; the main entry then holds `gc-parts-v1:<slot>:<count>`.
+#[cfg(windows)]
+mod parts {
+    use super::{delete, entry};
+
+    pub const PREFIX: &str = "gc-parts-v1:";
+    pub const LIMIT: usize = 2560;
+    // More than the 32 KiB sign-in reply limit needs.
+    const MAX: usize = 16;
+
+    fn name(user: &str, slot: &str, i: usize) -> String {
+        format!("{user}:{slot}{i}")
+    }
+
+    pub fn read(user: &str, header: &[u8]) -> Option<Vec<u8>> {
+        let (slot, count) = std::str::from_utf8(header).ok()?.strip_prefix(PREFIX)?.split_once(':')?;
+        let mut all = Vec::new();
+        for i in 0..count.parse().ok()? {
+            all.extend(entry(&name(user, slot, i)).ok()?.get_secret().ok()?);
+        }
+        Some(all)
+    }
+
+    /// Fills the unused slot before switching the main entry, so readers and failed writes keep the old grant.
+    pub fn store(user: &str, token: &str) -> Result<(), String> {
+        let chunks = token.as_bytes().chunks(LIMIT);
+        let count = chunks.len();
+        if count > MAX {
+            return Err(crate::i18n::t("couldn't open the credential store").into());
+        }
+        let main = entry(user)?;
+        let in_a = main.get_secret().is_ok_and(|h| h.starts_with(format!("{PREFIX}a:").as_bytes()));
+        let slot = if in_a { "b" } else { "a" };
+        for (i, chunk) in chunks.enumerate() {
+            entry(&name(user, slot, i))?.set_secret(chunk).map_err(|e| e.to_string())?;
+        }
+        main.set_secret(format!("{PREFIX}{slot}:{count}").as_bytes()).map_err(|e| e.to_string())
+    }
+
+    pub fn clear(user: &str) -> Result<(), String> {
+        for slot in ["a", "b"] {
+            for i in 0..MAX {
+                delete(&name(user, slot, i))?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn read_token(user: &str) -> Option<String> {
+    let e = entry(user).ok()?;
     // Windows passwords are UTF-16. Store the longer access + refresh pair as UTF-8.
     #[cfg(windows)]
     {
-        let bytes = e.get_secret().ok()?;
+        let mut bytes = e.get_secret().ok()?;
+        if bytes.starts_with(parts::PREFIX.as_bytes()) {
+            bytes = parts::read(user, &bytes)?;
+        }
         if bytes.starts_with(crate::oauth::PREFIX.as_bytes()) {
             return String::from_utf8(bytes).ok();
         }
@@ -235,22 +288,31 @@ fn read_token(e: keyring::Entry) -> Option<String> {
     e.get_password().ok().filter(|t| !t.is_empty())
 }
 
-pub fn save_bitbucket_token(id: &str, token: &str) -> Result<(), String> {
-    store_token(bitbucket_entry(id)?, token)
+fn delete(user: &str) -> Result<(), String> {
+    match entry(user)?.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
-fn store_token(e: keyring::Entry, token: &str) -> Result<(), String> {
+fn store_token(user: &str, token: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    if token.starts_with(crate::oauth::PREFIX) && token.len() > parts::LIMIT {
+        return parts::store(user, token);
+    }
     if token.is_empty() {
-        return match e.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(e) => Err(e.to_string()),
-        };
+        delete(user)?;
+    } else {
+        let e = entry(user)?;
+        #[cfg(windows)]
+        let saved = if token.starts_with(crate::oauth::PREFIX) { e.set_secret(token.as_bytes()) } else { e.set_password(token) };
+        #[cfg(not(windows))]
+        let saved = e.set_password(token);
+        saved.map_err(|e| e.to_string())?;
     }
     #[cfg(windows)]
-    if token.starts_with(crate::oauth::PREFIX) {
-        return e.set_secret(token.as_bytes()).map_err(|e| e.to_string());
-    }
-    e.set_password(token).map_err(|e| e.to_string())
+    parts::clear(user)?;
+    Ok(())
 }
 
 /// Token'ların saklandığı yerin kullanıcıya gösterilen adı.
@@ -265,6 +327,25 @@ pub const KEYSTORE: &str = if cfg!(windows) {
 #[cfg(test)]
 mod tests {
     use super::{Config, UiState};
+
+    #[cfg(windows)]
+    #[test]
+    fn long_oauth_grants_fit_in_the_windows_credential_store() {
+        use super::{entry, read_token, store_token};
+        let user = format!("test:{}", std::process::id());
+        let long = |c: &str, n| format!("{}{}", crate::oauth::PREFIX, c.repeat(n));
+        // Growing, rotating, shrinking, a manual token, then disconnect.
+        let results: Vec<_> = [long("x", 9000), long("y", 6000), long("z", 7000), long("s", 10), "manual".into(), long("w", 3000), String::new()]
+            .into_iter()
+            .map(|token| (store_token(&user, &token), read_token(&user), token))
+            .collect();
+        let left = ["a0", "a1", "b0", "b1"].iter().any(|p| entry(&format!("{user}:{p}")).unwrap().get_secret().is_ok());
+        for (saved, back, token) in results {
+            saved.unwrap();
+            assert_eq!(back.unwrap_or_default(), token);
+        }
+        assert!(!left);
+    }
 
     #[test]
     fn graph_choice_survives_restart_and_old_settings_still_load() {
