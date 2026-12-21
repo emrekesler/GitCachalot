@@ -17,7 +17,7 @@ const files = {
   "whale.png": "logo/icons/256x256.png",
   "_headers": "site/_headers",
 };
-for (const name of ["graph-dark", "graph-light", "graph-classic", "diff-dark", "diff-light"]) {
+for (const name of ["graph-sea", "graph-dark", "graph-light", "graph-classic", "diff-sea", "diff-dark", "diff-light"]) {
   files[name + ".png"] = "docs/screenshots/" + name + ".png";
 }
 mkdirSync(out, { recursive: true });

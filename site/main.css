@@ -1,7 +1,11 @@
-/* Hallmark · genre: modern-minimal · theme: custom · idea: "The client comes apart in space, and every feature is one of its parts to pick up" · vibe: "a product taken apart on a table" · paper: the site's own night sea, or any of the app's themes · accent: sea green, logo orange · faces: Open Sans · hero: the real app window exploded in depth, assembled by scrolling · nav: one bar · footer: the whale on logo orange · job: understand, then download · redesign: full · v2.0.0
+/* Hallmark · genre: modern-minimal · theme: custom · idea: "The client comes apart in space, and every feature is one of its parts to pick up" · vibe: "a product taken apart on a table" · paper: the site's own night sea, or any of the app's themes · accent: sea green, logo orange · faces: Open Sans · hero: the real app window exploded in depth, assembled by scrolling · nav: one bar · footer: the whale on logo orange · job: understand, then download · redesign: polish · v2.0.0
  * Hallmark · pre-emit critique: P5 H4 E4 S5 R4 V5 · weakest: R, so each scene moves only to show what the feature does
  * Hallmark · waive 1 · Open Sans ships inside the app (crates/app/assets/fonts) · the scenes are parts of that app, so they use its face
  * Hallmark · waive 84 · the owner asked for 3D, interactive parts of the app · the hero and #preview use real captures, the scenes rebuild one feature each
+ * Hallmark · waive 80 · the lanes behind the hero and the bricks are the app's own commit graph and commits · they are the subject, not an illustration of it
+ * Hallmark · waive 39b · branch labels keep the app's height · each has a larger invisible target around it
+ * Hallmark · waive 44c · the window is taken apart in depth, so its box and its visual centre differ · the owner approved the pose
+ * Hallmark · waive 77 · 79 · the staging sheets and the lanes under the hero fill the space the linter measures as empty
  * Hallmark · dropped arrow, expand, layers, shot, split, zoom · the icons and the preview button gave way to the 3D screens */
 @font-face{font-family:"Open Sans";src:url(../crates/app/assets/fonts/OpenSans-Regular.ttf) format("truetype");font-weight:400;font-display:swap}
 @font-face{font-family:"Open Sans";src:url(../crates/app/assets/fonts/OpenSans-Semibold.ttf) format("truetype");font-weight:600;font-display:swap}
@@ -96,6 +100,9 @@ header{position:sticky;top:0;z-index:20;background:var(--bg);border-bottom:1px s
 .scene.far{opacity:0}
 .scene.far>.world{--in:1}
 .near>.world{transition-duration:1.3s}
+/* A world is a plane of its own. Without this it swallows clicks meant for the parts that stand behind it. */
+.world{pointer-events:none}
+.world>*{pointer-events:auto}
 .turning .world{transition-duration:.12s}
 /* A slab has a face, a lower edge and a side edge. */
 .slab{--d:22px;position:relative;transform-style:preserve-3d;background:var(--face,var(--slab));box-shadow:0 0 0 1px var(--border),0 40px 70px var(--shade)}
@@ -111,6 +118,7 @@ header{position:sticky;top:0;z-index:20;background:var(--bg);border-bottom:1px s
 .hero{--p:0;--q:calc(1 - var(--p));position:relative;height:230svh}
 .hero>.wrap{position:absolute;inset:0 0 auto;z-index:2;pointer-events:none}
 .hero .copy{width:min(620px,48%);padding-top:clamp(40px,9svh,108px);pointer-events:auto}
+.hero h1{font-size:clamp(38px,4.3vw,72px)}
 .hero .copy p{font-size:20px;margin:20px 0 28px;max-width:34ch}
 .pin{position:sticky;top:64px;height:calc(100svh - 64px);overflow:clip}
 /* Behind it, commits run along the lanes. A zero-length dash with round caps is the moving dot. */
@@ -125,9 +133,10 @@ header{position:sticky;top:0;z-index:20;background:var(--bg);border-bottom:1px s
 .flow .tail{--end:-46}.flow .head{--end:-50}
 .pin .scene{position:relative;height:100%;display:grid;place-items:center;perspective:2200px;cursor:default}
 #app{width:min(1240px,calc(100% - 80px),calc((100svh - 130px)*1.92));aspect-ratio:1660/862;transition-duration:.25s;transition-timing-function:ease-out;
- transform:translate(calc(var(--q)*var(--tx,18%)),calc(var(--q)*2%)) scale(calc(1 - var(--q)*.4)) rotateX(calc(var(--q)*(14deg - var(--my)*5deg))) rotateY(calc(var(--q)*(var(--mx)*6deg - 28deg)))}
+ transform:translate(calc(var(--q)*var(--tx,18%)),calc(var(--q)*2%)) scale(calc(1 - var(--q)*var(--away,.4))) rotateX(calc(var(--q)*(14deg - var(--my)*5deg))) rotateY(calc(var(--q)*(var(--mx)*6deg - 28deg)))}
 .piece{position:absolute;--lift:0px;--up:0px;--dx:0px;--dy:0px;background-image:url(../docs/screenshots/graph-light.png);transition:transform .35s var(--ease);transform:translate3d(calc(var(--q)*var(--dx)),calc(var(--q)*var(--dy)),calc(var(--q)*var(--lift) + var(--up)));box-shadow:0 0 0 1px var(--border),calc(var(--q)*20px) calc(var(--q)*50px) calc(var(--q)*60px) var(--shade)}
 [data-theme$=dark] .piece{background-image:url(../docs/screenshots/graph-dark.png)}
+[data-theme=sea-dark] .piece{background-image:url(../docs/screenshots/graph-sea.png)}
 .piece::before{content:"";position:absolute;left:0;right:0;top:100%;height:calc(var(--q)*14px);transform-origin:top;transform:rotateX(-90deg);background:var(--text-disabled)}
 .piece::after{content:"";position:absolute;top:0;bottom:0;left:100%;width:calc(var(--q)*14px);transform-origin:left;transform:rotateY(90deg);background:var(--border)}
 .piece{transform-style:preserve-3d;animation:bob 6s ease-in-out infinite alternate}
@@ -165,10 +174,11 @@ section.wide:not(.hero){padding-block:80px}
 .key{display:inline-flex;align-items:center;gap:8px;min-height:48px;padding:0 16px;border-radius:8px;background:var(--panel-hi);color:var(--text-strong);font-size:15px;box-shadow:0 6px 0 var(--border),0 12px 16px var(--shade)}
 .key:enabled:hover{background:var(--row-selected)}
 .key:enabled:active{transform:translateY(5px);box-shadow:0 1px 0 var(--border)}
-.key:disabled{color:var(--text-disabled)}
+.key:disabled{color:var(--text-dim);background:none;box-shadow:inset 0 0 0 1px var(--border)}
 
 /* Graph: the lanes hover over the slab and leave a shadow on it. */
 #features .scene{padding:0 0 40px}
+@media(min-width:1101px){#features .scene{margin-top:-48px}}
 #log{--rx:26deg;width:min(1080px,94%);margin:auto}
 .rows{padding:16px 0}
 .rows ol,.rows li{transform-style:preserve-3d}
@@ -186,6 +196,8 @@ section.wide:not(.hero){padding-block:80px}
 .chip{--face:color-mix(in srgb,var(--c) 22%,var(--bg));display:inline-flex;align-items:center;gap:4px;height:28px;padding:0 8px;border-radius:6px;background:var(--face);color:color-mix(in srgb,var(--c) 60%,var(--text-strong));font-size:14px;white-space:nowrap;flex:none}
 .chip svg{width:14px;height:14px}
 .chip[data-branch]{transform:translateZ(14px);cursor:grab;box-shadow:0 0 0 1px var(--c),-3px 12px 10px var(--shade);transition:transform .25s var(--ease)}
+/* A bigger target than the label looks. */
+.chip[data-branch]::after{content:"";position:absolute;inset:-6px -4px}
 .chip[data-branch]:hover{transform:translateZ(48px)}
 .chip[aria-current]{background:var(--c);color:var(--bg);font-weight:600}
 .chip.far{color:var(--text-dim);background:none}
@@ -261,7 +273,7 @@ button.line:hover{transform:translateZ(26px);box-shadow:0 12px 18px var(--shade)
 .brick span{flex:1;min-width:0;font-weight:600;color:var(--text-strong);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .brick select{min-height:44px;padding:0 8px;border-radius:6px;background:var(--input);color:var(--text);border:1px solid var(--text-disabled)}
 .brick.squash,.brick.fixup{height:44px}
-.brick.drop-it{--bx:3%;--bz:-190px;--br:4deg;opacity:.6}
+.brick.drop-it{--bx:5%;--bz:50px;--br:3deg;opacity:.7}
 .brick.drop-it span{text-decoration:line-through}
 .icon{display:inline-grid;place-items:center;width:44px;height:44px;border-radius:6px;flex:none}
 .icon:disabled{color:var(--text-disabled)}
@@ -276,7 +288,7 @@ button.line:hover{transform:translateZ(26px);box-shadow:0 12px 18px var(--shade)
 #clash button.line{background:var(--warning-bg)}
 #clash button[aria-pressed=true]{background:var(--add-bg);box-shadow:inset 0 0 0 2px var(--green)}
 .slot{box-shadow:inset 0 0 0 2px var(--orange);color:var(--text-dim)}
-#clash .solid{display:block;margin:16px 20px 4px}
+#clash .solid{display:block;white-space:nowrap;margin:16px 20px 4px}
 
 /* Profiles: two cards. The relief on each is drawn from its key, the way ssh-keygen draws one. */
 #profiles .scene{padding:88px 0 60px;perspective:1700px}
@@ -310,6 +322,7 @@ button.line:hover{transform:translateZ(26px);box-shadow:0 12px 18px var(--shade)
 .wall span{display:block;height:44px;padding:8px 16px 0 104px;font-size:15px;white-space:nowrap}
 .wall span:nth-of-type(2){background:var(--row-selected);color:var(--selected-text)}
 .wall:nth-child(n)::after{content:none}
+#cube:not(.spin) .wall:not(.now){visibility:hidden}
 
 /* Real captures. */
 #preview .copy{display:flex;flex-wrap:wrap;align-items:end;justify-content:space-between;gap:20px}
@@ -318,7 +331,7 @@ button.line:hover{transform:translateZ(26px);box-shadow:0 12px 18px var(--shade)
 #shots{width:min(1040px,82%);aspect-ratio:1660/862;margin:auto}
 #shots button{position:absolute;inset:0;transition:transform .8s var(--ease),filter .8s;transform:translate3d(calc(var(--i)*46%),0,calc(var(--far)*-420px)) rotateY(calc(var(--i)*-42deg));filter:brightness(calc(1 - var(--far)*.25));box-shadow:0 0 0 1px var(--border),0 40px 70px var(--shade)}
 #shots [data-i="0"]{--i:0;--far:0;cursor:zoom-in}#shots [data-i="1"]{--i:1;--far:1}#shots [data-i="-1"]{--i:-1;--far:1}
-#shots img{width:100%;height:100%}
+#shots img{width:100%;height:100%;object-fit:cover;object-position:top}
 .note{font-size:14px;color:var(--text-dim)}
 #preview dl{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:32px}
 #preview dt{font-weight:600;font-size:20px;color:var(--text-strong)}
@@ -348,7 +361,11 @@ dialog::backdrop{background:var(--scrim)}
 #big img{max-width:97vw;max-height:95dvh;width:auto}
 #close{position:fixed;right:16px;top:16px;width:44px;height:44px;border-radius:50%;background:var(--panel);color:var(--text-strong);font-size:24px}
 
+@media(max-width:1400px){#app{--away:.47;--tx:17%}}
 @media(max-width:1100px){
+ #app{--away:.54;--tx:20%}
+ .wide .copy{display:block}
+ .wide .copy>:is(.keys,.opts){margin-top:24px}
  .line code{font-size:12px}
  .links{display:none}
  section:not(.hero)>.wrap:has(>.copy+.scene),section.flip>.wrap:has(>.copy+.scene){grid-template-columns:minmax(0,1fr);gap:48px}
@@ -387,8 +404,6 @@ dialog::backdrop{background:var(--scrim)}
  #clash>:last-child{order:1}
  #clash>:nth-child(2){order:2;transform:none}
  .leaf{left:0;width:88%;transform:translate3d(calc(var(--i)*20px),calc(var(--i)*-22px),calc(var(--i)*-120px))}
- .wide .copy{display:block}
- .wide .copy>:is(.keys,.opts){margin-top:24px}
  .lump{padding:0 16px;gap:12px}
  .trunk{left:calc(7% + 26px)}
  .lump strong{font-size:18px}
@@ -400,7 +415,8 @@ dialog::backdrop{background:var(--scrim)}
  #cube{height:330px}
  .wall span{padding-left:92px;font-size:13px}
  #profiles .scene{padding-top:60px}
- .pass{padding:16px;gap:12px;font-size:14px}
+ .pass{padding:16px;grid-template-columns:minmax(0,1fr);font-size:14px}
+ .relief{position:absolute;right:16px;bottom:16px}
  .who strong{font-size:20px}
  .relief>span{grid-template-columns:repeat(9,8px);gap:4px}
  .relief i{height:8px}

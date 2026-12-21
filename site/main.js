@@ -274,7 +274,7 @@ function swapCards() {
 
 /* Themes, in the order they sit around the block. */
 const themes = [["sea-dark", "Night Sea", "Gece Denizi"], ["studio-light", "Studio Light", "Stüdyo Açık"], ["studio-dark", "Studio Dark", "Stüdyo Koyu"], ["light", "Light", "Açık"], ["dark", "Dark", "Koyu"]];
-let turn = 0;
+let turn = 0, spinning = null;
 const dark = () => root.dataset.theme.endsWith("dark");
 function drawCube() {
   const msgs = ["Keep cache for 300 s", "Document the API", "Find nearby places", "Set request limits", "Load map tiles", "Start Atlas API"];
@@ -286,6 +286,7 @@ function paint() {
   const at = ((turn % 5) + 5) % 5;
   root.dataset.theme = themes[at][0];
   $("#cube .turn").style.setProperty("--at", turn);
+  $$(".wall").forEach((w, i) => w.classList.toggle("now", i === at));
   $$("#swatches button").forEach((b, i) => b.setAttribute("aria-pressed", String(i === at)));
   $("#theme use").setAttribute("href", dark() ? "#sun" : "#moon");
   $("#theme").ariaLabel = dark() ? t("Light theme", "Açık tema") : t("Dark theme", "Koyu tema");
@@ -305,7 +306,7 @@ function drawShot() {
   $$("#shots button").forEach((b, i) => {
     const img = b.firstElementChild, name = b.dataset.shot;
     b.dataset.i = [0, 1, -1][(i - at + 3) % 3];
-    const src = new URL((name === "classic" ? "graph-classic" : name + (dark() ? "-dark" : "-light")) + ".png", img.src).href;
+    const src = new URL((name === "classic" ? "graph-classic" : name + (themes[0][0] === root.dataset.theme ? "-sea" : dark() ? "-dark" : "-light")) + ".png", img.src).href;
     if (img.src !== src) img.src = src;
     img.alt = alts[name][english ? 0 : 1];
   });
@@ -363,7 +364,13 @@ const does = {
   theme(v) {
     if ((turn - v) % 5 === 0) return;
     const cube = $("#cube"), flat = getComputedStyle(cube).transform;
-    if (!still.matches) cube.animate([{ transform: flat }, { transform: "translateZ(calc(var(--w)*-1.7)) rotateX(-14deg)", offset: .45 }, { transform: flat }], { duration: 1100, easing: "ease-in-out" });
+    if (!still.matches) {
+      cube.classList.add("spin");
+      const spin = cube.animate([{ transform: flat }, { transform: "translateZ(calc(var(--w)*-1.7)) rotateX(-14deg)", offset: .45 }, { transform: flat }], { duration: 1100, easing: "ease-in-out" });
+      // Only the last of several quick turns may hide the sides again.
+      spinning = spin;
+      spin.onfinish = () => { if (spinning === spin) cube.classList.remove("spin"); };
+    }
     turn += ((+v - turn) % 5 + 7) % 5 - 2; paint(); },
 };
 $("#theme").onclick = () => does.theme(dark() ? 1 : 0);
