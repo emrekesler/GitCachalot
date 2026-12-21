@@ -67,6 +67,7 @@
 "Merging" = "Merge ediliyor"
 "Rebasing" = "Rebase ediliyor"
 "Aborting" = "İşlem iptal ediliyor"
+"Resetting" = "Reset yapılıyor"
 "Pulling" = "Pull yapılıyor"
 "Undoing" = "Geri alınıyor"
 "Redoing" = "Yineleniyor"
@@ -87,6 +88,9 @@
 "Rebase skip" = "Rebase skip"
 "Rebase abort" = "Rebase abort"
 "Merge abort" = "Merge abort"
+"Cherry-pick {sha}" = "Cherry-pick {sha}"
+"Revert {sha}" = "Revert {sha}"
+"Reset ({mode}) to {sha}" = "Reset ({mode}): {sha}"
 "Stage" = "Stage"
 "Unstage" = "Unstage"
 "Took ours" = "Ours seçildi"
@@ -216,7 +220,7 @@
 "Rebase '{cur}' onto '{name}'" = "'{cur}' branch'ini '{name}' üzerine rebase et"
 "Interactive rebase '{cur}' onto '{name}'…" = "Interactive rebase: '{cur}' → '{name}'…"
 "Create pull request…" = "Pull request oluştur…"
-"Copy name" = "Adı kopyala"
+"Copy branch name" = "Branch adını kopyala"
 
 # ---- Commit list ----
 "BRANCH / TAG" = "BRANCH / TAG"
@@ -231,6 +235,14 @@
 "Rebase '{cur}' onto this commit" = "'{cur}' branch'ini bu commit üzerine rebase et"
 "Interactive rebase: commits after this one…" = "Interactive rebase: bu commit'ten sonrası…"
 "Copy SHA" = "SHA kopyala"
+"Cherry-pick commit" = "Commit'i cherry-pick et"
+"Reset '{cur}' to this commit" = "'{cur}' bu commit'e reset"
+"Soft: keep the changes, staged" = "Soft: değişiklikler stage'de kalsın"
+"Mixed: keep the changes, unstaged" = "Mixed: değişiklikler kalsın, stage'den çıksın"
+"Hard: discard all changes" = "Hard: tüm değişiklikleri at"
+"Your uncommitted changes" = "Commit'lenmemiş değişikliklerin"
+"Revert commit" = "Commit'i geri al (revert)"
+"Squash {n} commits into one" = "{n} commit'i tek commit'te birleştir (squash)"
 
 # ---- Right panel ----
 "{n} file changes on" = "{n} dosya değişikliği:"

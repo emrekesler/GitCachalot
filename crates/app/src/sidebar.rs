@@ -384,6 +384,13 @@ pub fn branch_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, b: &Branch, actions: 
             ui.close();
         }
     };
+    // En sık kullanılan en üstte; remote branch'te remote adı olmadan (`origin/x` → `x`).
+    let plain = match &b.remote {
+        Some(r) => name.strip_prefix(&format!("{r}/")).unwrap_or(name),
+        None => name,
+    };
+    item(ui, t("Copy branch name").into(), Action::Copy(plain.to_owned()));
+    ui.separator();
     let is_local = b.remote.is_none();
     if !b.is_head {
         let checkout = if is_local { Op::Checkout(name.clone()) } else { Op::CheckoutRemote(name.clone()) };
@@ -408,7 +415,6 @@ pub fn branch_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, b: &Branch, actions: 
         item(ui, t("Create pull request…").into(), Action::Dialog(pr));
     }
     ui.separator();
-    item(ui, t("Copy name").into(), Action::Copy(name.clone()));
     if is_local && !b.is_head && ui.button(t("Delete…")).clicked() {
         actions.push(delete_dialog(snap, &[b]));
         ui.close();

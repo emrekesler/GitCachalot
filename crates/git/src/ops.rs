@@ -41,6 +41,14 @@ pub struct TodoItem {
     pub message: String,
 }
 
+/// `git reset` türü: soft değişiklikleri stage'de, mixed çalışma dizininde bırakır; hard siler.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResetMode {
+    Soft,
+    Mixed,
+    Hard,
+}
+
 /// UI'nın tetiklediği yazma işlemleri. Hepsi git CLI ile yürür.
 #[derive(Debug, Clone)]
 pub enum Op {
@@ -65,6 +73,13 @@ pub enum Op {
     RebaseAbort,
     MergeContinue,
     MergeAbort,
+    CherryPick(Oid),
+    /// Commit'in tersini yeni bir commit olarak ekler.
+    Revert(Oid),
+    /// Çakışmada kalan cherry-pick/revert'i iptal eder (`revert`: hangisi).
+    SequenceAbort { revert: bool },
+    /// Checkout edilmiş branch'i (ya da HEAD'i) commit'e taşır.
+    Reset { to: Oid, mode: ResetMode },
     Stage(Vec<String>),
     StageAll,
     Unstage(Vec<String>),
@@ -133,6 +148,9 @@ impl Op {
                 | Op::RebaseBranch { .. }
                 | Op::InteractiveRebase { .. }
                 | Op::Pull { .. }
+                | Op::CherryPick(_)
+                | Op::Revert(_)
+                | Op::Reset { .. }
         )
     }
 }
@@ -239,6 +257,17 @@ pub fn run_op(repo: &Path, env: &GitEnv, op: &Op) -> Result<String, OpError> {
         Op::RebaseAbort => git(&["rebase", "--abort"]),
         Op::MergeContinue => git(&["commit", "--no-edit"]),
         Op::MergeAbort => git(&["merge", "--abort"]),
+        Op::CherryPick(id) => git(&["cherry-pick", &id.to_string()]),
+        Op::Revert(id) => git(&["revert", "--no-edit", &id.to_string()]),
+        Op::SequenceAbort { revert } => git(&[if *revert { "revert" } else { "cherry-pick" }, "--abort"]),
+        Op::Reset { to, mode } => {
+            let flag = match mode {
+                ResetMode::Soft => "--soft",
+                ResetMode::Mixed => "--mixed",
+                ResetMode::Hard => "--hard",
+            };
+            git(&["reset", flag, &to.to_string()])
+        }
         Op::Stage(paths) => git(&with_paths(&["add", "-A", "--"], paths)),
         Op::StageAll => git(&["add", "-A"]),
         Op::Unstage(paths) => git(&with_paths(&["restore", "--staged", "--"], paths)),
@@ -429,6 +458,47 @@ mod apply_tests {
         let (before, _) = undoable(Op::DeleteBranches(vec!["yeni".into()]));
         restore(&before, false);
         assert_eq!(ref_state(&dir).unwrap(), before);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Gerçek repoda: reset türleri değişiklikleri doğru yerde bırakır; cherry-pick ve revert commit ekler.
+    #[test]
+    fn reset_cherry_pick_and_revert() {
+        let dir = std::env::temp_dir().join(format!("gc-reset-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        Repository::init(&dir).unwrap();
+        let env = GitEnv { identity: Some(("t".into(), "t@example.com".into())), ..GitEnv::default() };
+        let run = |op: Op| run_op(&dir, &env, &op).unwrap();
+        // stderr'deki satır sonu uyarıları (Windows'ta LF→CRLF) çıktıya karışmasın: yalnız ilk satır.
+        let out = |args: &[&str]| git(&dir, &env, false, args, &[], None).unwrap().lines().next().unwrap_or("").to_owned();
+        let head = || Oid::from_str(out(&["rev-parse", "HEAD"]).trim()).unwrap();
+        let commit = |text: &str| {
+            std::fs::write(dir.join("f.txt"), text).unwrap();
+            run(Op::Commit { message: text.trim().into(), amend: false, all: true });
+            head()
+        };
+        let first = commit("1\n");
+        commit("2\n");
+        run(Op::Reset { to: first, mode: ResetMode::Soft });
+        assert_eq!((head(), out(&["diff", "--cached", "--name-only"])), (first, "f.txt".into()));
+        run(Op::Reset { to: first, mode: ResetMode::Mixed });
+        assert_eq!(out(&["diff", "--cached", "--name-only"]), "");
+        assert_eq!(out(&["diff", "--name-only"]), "f.txt");
+        run(Op::Reset { to: first, mode: ResetMode::Hard });
+        assert_eq!(out(&["status", "--porcelain"]), "");
+
+        // Yan branch'teki commit'i ana branch'e al, sonra geri al.
+        let main = out(&["branch", "--show-current"]);
+        run(Op::CreateBranch { name: "yan".into(), at: "HEAD".into(), checkout: true });
+        std::fs::write(dir.join("g.txt"), "g\n").unwrap();
+        run(Op::Commit { message: "g".into(), amend: false, all: true });
+        let side = head();
+        run(Op::Checkout(main));
+        run(Op::CherryPick(side));
+        assert!(dir.join("g.txt").exists());
+        run(Op::Revert(head()));
+        assert!(!dir.join("g.txt").exists());
+        assert_eq!(out(&["rev-list", "--count", "HEAD"]), "3");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

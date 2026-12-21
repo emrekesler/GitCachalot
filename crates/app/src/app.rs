@@ -9,7 +9,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
 use eframe::egui::{self, vec2, Align, Color32, Frame, Layout, Margin, RichText, Sense, TextEdit};
-use gc_git::{short, CommitDetails, DiffSource, FileDiff, GitEnv, Oid, Op, OpError, RepoOp, RepoSnapshot, TodoAction, TodoItem};
+use gc_git::{short, CommitDetails, DiffSource, FileDiff, GitEnv, Oid, Op, OpError, RepoOp, RepoSnapshot, ResetMode, TodoAction, TodoItem};
 
 use crate::conflict_view::{self, ConflictView};
 use crate::diff_view::{self, DiffView};
@@ -1330,6 +1330,11 @@ impl GcApp {
                         btn(ui, tr("Commit merge"), conflicts == 0, Op::MergeContinue);
                         btn(ui, tr("Abort"), true, Op::MergeAbort);
                     }
+                    // Tek commit'lik cherry-pick/revert, çakışmalar çözülünce commit'lenerek biter.
+                    RepoOp::CherryPick | RepoOp::Revert => {
+                        btn(ui, tr("Continue"), conflicts == 0, Op::MergeContinue);
+                        btn(ui, tr("Abort"), true, Op::SequenceAbort { revert: snap.op == RepoOp::Revert });
+                    }
                     _ => {}
                 }
             });
@@ -2033,6 +2038,17 @@ fn op_label(op: &Op) -> String {
         Op::RebaseAbort => tr("Rebase abort").into(),
         Op::MergeContinue => tr("Commit merge").into(),
         Op::MergeAbort => tr("Merge abort").into(),
+        Op::CherryPick(id) => tf!("Cherry-pick {sha}", sha = short(*id)),
+        Op::Revert(id) => tf!("Revert {sha}", sha = short(*id)),
+        Op::SequenceAbort { .. } => tr("Abort").into(),
+        Op::Reset { to, mode } => {
+            let mode = match mode {
+                ResetMode::Soft => "soft",
+                ResetMode::Mixed => "mixed",
+                ResetMode::Hard => "hard",
+            };
+            tf!("Reset ({mode}) to {sha}", mode, sha = short(*to))
+        }
         Op::Stage(_) | Op::StageAll | Op::ApplyPatch { cached: true, reverse: false, .. } => tr("Stage").into(),
         Op::Unstage(_) | Op::UnstageAll | Op::ApplyPatch { cached: true, .. } => tr("Unstage").into(),
         Op::TakeSide { ours: true, .. } => tr("Took ours").into(),
@@ -2053,7 +2069,8 @@ fn overlay_text(op: &Op) -> Option<&'static str> {
         Op::Checkout(_) | Op::CheckoutRemote(_) | Op::CheckoutDetached(_) | Op::CreateBranch { checkout: true, .. } => tr("Checking out branch"),
         Op::CheckoutAndMerge { .. } | Op::Merge(_) | Op::MergeContinue => tr("Merging"),
         Op::Rebase(_) | Op::RebaseBranch { .. } | Op::InteractiveRebase { .. } | Op::RebaseContinue | Op::RebaseSkip => tr("Rebasing"),
-        Op::RebaseAbort | Op::MergeAbort => tr("Aborting"),
+        Op::RebaseAbort | Op::MergeAbort | Op::SequenceAbort { .. } => tr("Aborting"),
+        Op::Reset { .. } => tr("Resetting"),
         Op::Pull { .. } => tr("Pulling"),
         Op::Restore { undo: true, .. } => tr("Undoing"),
         Op::Restore { undo: false, .. } => tr("Redoing"),

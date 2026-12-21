@@ -5,7 +5,7 @@
 use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Painter, Pos2, Rect, Sense, Stroke, StrokeKind};
 use eframe::epaint::text::{LayoutJob, TextWrapping};
 use eframe::epaint::QuadraticBezierShape;
-use gc_git::{short, Commit, Oid, RefKind, RefLabel, RepoSnapshot};
+use gc_git::{short, Commit, Oid, Op, RefKind, RefLabel, RepoSnapshot, ResetMode, TodoAction, TodoItem};
 use gc_graph::Row;
 
 use crate::app::{branch_dnd, Action, Dialog, DragBranch};
@@ -462,10 +462,86 @@ fn commit_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, c: &Commit, actions: &mut
     };
     item(ui, t("Create branch here…").into(), Action::Dialog(branch));
     item(ui, t("Checkout (detached HEAD)").into(), Action::Op(gc_git::Op::CheckoutDetached(c.id)));
-    item(ui, tf!("Rebase '{cur}' onto this commit", cur), Action::Op(gc_git::Op::Rebase(sha.clone())));
+    ui.separator();
+
+    // Merge commit'lerde hangi ebeveyne göre alınacağı belirsiz; o yüzden yalnız tek ebeveynliler.
+    let single = c.parents.len() == 1;
+    let enabled_item = |ui: &mut egui::Ui, text: String, enabled: bool, a: Action, actions: &mut Vec<Action>| {
+        if ui.add_enabled(enabled, egui::Button::new(text)).clicked() {
+            actions.push(a);
+            ui.close();
+        }
+    };
+    enabled_item(ui, t("Cherry-pick commit").into(), single, Action::Op(Op::CherryPick(c.id)), actions);
+    ui.menu_button(tf!("Reset '{cur}' to this commit", cur), |ui| {
+        for (label, mode) in [
+            (t("Soft: keep the changes, staged"), ResetMode::Soft),
+            (t("Mixed: keep the changes, unstaged"), ResetMode::Mixed),
+            (t("Hard: discard all changes"), ResetMode::Hard),
+        ] {
+            if ui.button(label).clicked() {
+                let op = Op::Reset { to: c.id, mode };
+                // Hard reset commit'lenmemiş değişiklikleri siler; Undo onları geri getiremez.
+                actions.push(if mode == ResetMode::Hard && snap.has_wip() {
+                    Action::Dialog(Dialog::ConfirmDiscard { what: t("Your uncommitted changes").into(), op })
+                } else {
+                    Action::Op(op)
+                });
+                ui.close();
+            }
+        }
+    });
+    enabled_item(ui, t("Revert commit").into(), single, Action::Op(Op::Revert(c.id)), actions);
+    ui.separator();
+
+    let mut item = |ui: &mut egui::Ui, text: String, a: Action| {
+        if ui.button(text).clicked() {
+            actions.push(a);
+            ui.close();
+        }
+    };
+    item(ui, tf!("Rebase '{cur}' onto this commit", cur), Action::Op(Op::Rebase(sha.clone())));
     item(ui, t("Interactive rebase: commits after this one…").into(), Action::StartInteractive(sha.clone()));
+    if let Some(items) = squash_items(snap, c.id) {
+        let onto = c.parents[0].to_string();
+        item(ui, tf!("Squash {n} commits into one", n = items.len()), Action::Op(Op::InteractiveRebase { onto, items }));
+    }
     ui.separator();
     item(ui, t("Copy SHA").into(), Action::Copy(sha));
+}
+
+/// `id`'den HEAD'e kadar olan commit'leri (ikisi dahil) tek commit'e birleştirecek rebase listesi.
+/// Yalnız `id` HEAD'in ilk-ebeveyn zincirindeyse, aradaki hiçbir commit merge değilse ve `id`'nin
+/// ebeveyni varsa; en az iki commit gerekir. Mesajlar git'in varsayılanıyla art arda eklenir.
+fn squash_items(snap: &RepoSnapshot, id: Oid) -> Option<Vec<TodoItem>> {
+    let mut chain = Vec::new();
+    let mut cur = snap.head_id?;
+    loop {
+        let c = &snap.commits[*snap.index_of.get(&cur)?];
+        if c.parents.len() != 1 {
+            return None;
+        }
+        chain.push(c);
+        if cur == id {
+            break;
+        }
+        cur = c.parents[0];
+    }
+    if chain.len() < 2 {
+        return None;
+    }
+    let items = chain
+        .iter()
+        .rev()
+        .enumerate()
+        .map(|(i, c)| TodoItem {
+            action: if i == 0 { TodoAction::Pick } else { TodoAction::Squash },
+            id: c.id,
+            summary: c.summary.clone(),
+            message: String::new(),
+        })
+        .collect();
+    Some(items)
 }
 
 #[cfg(test)]
