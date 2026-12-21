@@ -1945,7 +1945,8 @@ impl eframe::App for GcApp {
         let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
         let refresh = (focused && !self.was_focused) || ctx.input(|i| i.key_pressed(egui::Key::F5));
         self.was_focused = focused;
-        if refresh && !self.tabs.is_empty() && !self.start_active {
+        // Yükleme sürerken atlanır: açılışta pencere odak kazanınca repo ikinci kez yükleniyordu.
+        if refresh && !self.tabs.is_empty() && !self.start_active && !self.tabs[self.active].loading {
             self.reload(&ctx, self.active);
         }
 
