@@ -67,10 +67,90 @@ pub fn check() -> Result<Option<Available>, String> {
         .map_err(|e| e.to_string())
 }
 
-/// İndirir, imzayı doğrular ve kurar. Windows'ta kurulum başlayınca süreç kapanır (geri dönmez);
-/// macOS'ta paket değiştirilir, ardından `relaunch` çağrılmalı.
-pub fn install(update: &Update) -> Result<(), String> {
-    update.download_and_install().map_err(|e| e.to_string())
+#[derive(Clone, Copy)]
+pub enum Progress {
+    Downloading { received: u64, total: Option<u64> },
+    Verifying,
+    Installing,
+}
+
+pub fn install(update: &Update, report: impl Fn(Progress)) -> Result<(), String> {
+    use std::cell::Cell;
+    use std::time::{Duration, Instant};
+
+    let received = Cell::new(0_u64);
+    let last = Cell::new(Instant::now());
+    let bytes = update.download_extended(
+        |chunk, total| {
+            let n = received.get() + chunk as u64;
+            if received.get() == 0 || last.get().elapsed() >= Duration::from_millis(100) || total == Some(n) {
+                report(Progress::Downloading { received: n, total });
+                last.set(Instant::now());
+            }
+            received.set(n);
+        },
+        || report(Progress::Verifying),
+    ).map_err(|e| e.to_string())?;
+    // download_extended yalnızca imza doğrulandıktan sonra baytları döndürür.
+    report(Progress::Installing);
+    #[cfg(windows)]
+    if matches!(update.format, cargo_packager_updater::UpdateFormat::Nsis) {
+        return launch_nsis(&bytes).map_err(|e| e.to_string());
+    }
+    update.install(bytes).map_err(|e| e.to_string())
+}
+
+// Kütüphanenin Windows kurulumu PowerShell başlar başlamaz uygulamayı kapatır.
+// Bizim NSIS paketi kullanıcı bazlıdır. /P ilerlemeyi gösterir, /R uygulamayı yeniden açar.
+#[cfg(windows)]
+fn launch_nsis(bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut file = tempfile::Builder::new().prefix("GitCachalot-").suffix(".exe").tempfile()?;
+    file.write_all(bytes)?;
+    let path = file.into_temp_path();
+    let mut installer = std::process::Command::new(&path).args(["/P", "/R"]).spawn()?;
+    wait_for_window(&mut installer)?;
+    std::process::exit(0);
+}
+
+#[cfg(windows)]
+fn wait_for_window(child: &mut std::process::Child) -> std::io::Result<()> {
+    use std::time::{Duration, Instant};
+    use windows_sys::Win32::Foundation::{HWND, LPARAM};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowThreadProcessId, IsWindowVisible};
+
+    unsafe extern "system" fn check(hwnd: HWND, data: LPARAM) -> i32 {
+        let mut owner = 0;
+        // EnumWindows çağrı boyunca aynı iş parçacığında çalışır. data aşağıdaki pid'yi gösterir.
+        unsafe {
+            let pid = &mut *(data as *mut u32);
+            GetWindowThreadProcessId(hwnd, &mut owner);
+            if owner == *pid && IsWindowVisible(hwnd) != 0 {
+                *pid = 0;
+                return 0;
+            }
+        }
+        1
+    }
+
+    let start = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Err(std::io::Error::other(format!("{} ({status})", crate::i18n::t("The installer exited before showing its window."))));
+        }
+        let mut pid = child.id();
+        // SAFETY: pid, eşzamanlı EnumWindows çağrısı tamamlanana kadar geçerli.
+        unsafe { EnumWindows(Some(check), std::ptr::addr_of_mut!(pid) as LPARAM); }
+        if pid == 0 {
+            return Ok(());
+        }
+        if start.elapsed() >= Duration::from_secs(90) {
+            child.kill()?;
+            child.wait()?;
+            return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, crate::i18n::t("The installer window did not open in time.")));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 /// macOS: güncellenen `.app` paketini yeniden açıp bu süreci kapatır.
@@ -84,6 +164,38 @@ pub fn relaunch() {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
+    #[test]
+    fn waits_for_installer_window() {
+        use std::time::{Duration, Instant};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WS_POPUP, WS_VISIBLE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW};
+
+        // Kurulum yerine aynı test sürecini gecikmeli, ekran dışı bir pencereyle başlat.
+        if std::env::var_os("GC_WINDOW_TEST_CHILD").is_some() {
+            std::thread::sleep(Duration::from_millis(400));
+            unsafe {
+                let window = CreateWindowExW(
+                    WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, windows_sys::core::w!("STATIC"), std::ptr::null(),
+                    WS_POPUP | WS_VISIBLE, -3000, -3000, 1, 1,
+                    std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null(),
+                );
+                assert!(!window.is_null());
+                std::thread::sleep(Duration::from_secs(1));
+                DestroyWindow(window);
+            }
+            return;
+        }
+        let start = Instant::now();
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "update::tests::waits_for_installer_window"])
+            .env("GC_WINDOW_TEST_CHILD", "1")
+            .spawn().unwrap();
+        super::wait_for_window(&mut child).unwrap();
+        assert!(start.elapsed() >= Duration::from_millis(400));
+        assert!(child.wait().unwrap().success());
+        assert!(super::wait_for_window(&mut child).is_err());
+    }
+
     /// Uçtan uca: imzalı paketi yerel bir manifest üzerinden bulur, indirir ve imzasını doğrular
     /// (kurmaz). `GITCACHALOT_UPDATE_MANIFEST` bir test manifestini göstermeli; yayın öncesi elle çalıştırılır:
     /// `cargo test -p gitcachalot update -- --ignored`.

@@ -119,7 +119,7 @@ fn resolve(req: &Request) -> (Option<String>, bool) {
     // sorulamadıysa (GitHub dışı repo, ağ hatası, token'sız istek sınırı) sonraki açılışta yeniden denenir.
     // Sıfır SHA: commit'i olmayan kişi (co-author); commit API'si yalnız ana yazarı döndürdüğü için
     // e-postayla GitHub'daki herkese açık commit'lerden aranır.
-    let lookup = if req.sha.is_zero() {
+    let lookup = if req.sha.is_zero() && req.github.is_some() {
         Some(github_avatar_by_email(&req.email, req.token.as_deref()))
     } else {
         req.github.as_ref().map(|(owner, repo)| github_avatar(owner, repo, req.sha, req.token.as_deref()))

@@ -259,6 +259,38 @@ pub fn semibold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(SEMIBOLD.into()))
 }
 
+pub const COPY_WIDTH: f32 = 110.0;
+
+pub fn copy_button(ui: &mut egui::Ui, text: &str, tooltip: &str) {
+    use crate::i18n::t;
+
+    let id = ui.next_auto_id().with(("copied", text));
+    let now = ui.input(|i| i.time);
+    let copied = ui.data(|d| d.get_temp::<f64>(id)).is_some_and(|until| now < until);
+    let p = c();
+    let (icon, label, color) = if copied {
+        (icons::CHECK, t("Copied"), p.green)
+    } else {
+        (icons::COPY, t("Copy"), p.accent)
+    };
+    let button = egui::Button::new(egui::RichText::new(format!("{icon}  {label}")).font(semibold(13.0)).color(color))
+        .min_size(egui::vec2(COPY_WIDTH, 28.0))
+        .corner_radius(6)
+        .stroke(egui::Stroke::new(1.0, color.gamma_multiply(0.65)));
+    ui.scope(|ui| {
+        ui.spacing_mut().button_padding = egui::vec2(7.0, 4.0);
+        ui.visuals_mut().widgets.inactive.weak_bg_fill = p.bg;
+        ui.visuals_mut().widgets.hovered.weak_bg_fill = p.row_selected;
+        let response = ui.add(button).on_hover_text(tooltip).on_hover_cursor(egui::CursorIcon::PointingHand);
+        if response.clicked() {
+            ui.ctx().copy_text(text.to_owned());
+            ui.data_mut(|d| d.insert_temp(id, now + 1.5));
+            ui.ctx().request_repaint();
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(1500));
+        }
+    });
+}
+
 pub fn apply(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
     let regular = Arc::new(FontData::from_static(include_bytes!("../assets/fonts/OpenSans-Regular.ttf")));

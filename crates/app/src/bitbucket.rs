@@ -1,0 +1,105 @@
+//! Bitbucket Cloud REST v2. Git HTTPS uses a different username from REST.
+use base64::{Engine, engine::general_purpose::STANDARD};
+use serde_json::{Value, json};
+
+use crate::github::{PrRequest, PullRequest};
+use crate::i18n::t;
+
+const API: &str = "https://api.bitbucket.org/2.0";
+
+fn request(path: &str, auth: Option<(&str, &str)>, body: Option<Value>) -> Result<Value, String> {
+    let url = format!("{API}/{path}");
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .timeout_global(Some(std::time::Duration::from_secs(15)))
+        .build().into();
+    let credentials = auth.map(|(email, token)| format!("Basic {}", STANDARD.encode(format!("{email}:{token}"))));
+    let response = match body {
+        Some(data) => agent.post(&url)
+            .header("Authorization", credentials.ok_or(t("Connect Bitbucket Cloud in Integrations."))?)
+            .send_json(data),
+        None => {
+            let mut req = agent.get(&url);
+            if let Some(value) = credentials {
+                req = req.header("Authorization", value);
+            }
+            req.call()
+        }
+    };
+    let mut resp = response.map_err(|e| e.to_string())?;
+    let status = resp.status().as_u16();
+    if path == "user" && matches!(status, 401 | 403) {
+        return Err(format!("Bitbucket {status} · {}", t("Check your Atlassian email and make sure your scoped API token includes read:user:bitbucket.")));
+    }
+    if matches!(status, 401 | 403 | 404) {
+        return Err(format!("Bitbucket {status} · {}", t("Check the Atlassian email, API token and access permissions.")));
+    }
+    let data: Value = resp.body_mut().read_json().map_err(|_| format!("Bitbucket {status}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("Bitbucket {status} · {}", data["error"]["message"].as_str().unwrap_or(t("unknown error"))));
+    }
+    Ok(data)
+}
+
+pub fn account(email: &str, token: &str) -> Result<String, String> {
+    let user = request("user", Some((email, token)), None)?;
+    user["display_name"].as_str().or(user["nickname"].as_str()).map(str::to_owned)
+        .ok_or_else(|| t("Invalid Bitbucket response").into())
+}
+
+fn web_url(pr: &Value) -> Option<String> {
+    pr["links"]["html"]["href"].as_str().filter(|s| s.starts_with("https://bitbucket.org/")).map(str::to_owned)
+}
+
+fn parse_prs(data: &Value) -> Result<Vec<PullRequest>, String> {
+    let values = data["values"].as_array().ok_or(t("Invalid Bitbucket response"))?;
+    Ok(values.iter().filter_map(|pr| Some(PullRequest {
+        number: pr["id"].as_u64()?,
+        title: pr["title"].as_str()?.into(),
+        head: pr["source"]["branch"]["name"].as_str()?.into(),
+        base: pr["destination"]["branch"]["name"].as_str()?.into(),
+        author: pr["author"]["display_name"].as_str().unwrap_or_default().into(),
+        draft: pr["draft"].as_bool().unwrap_or(false),
+        url: web_url(pr)?,
+    })).collect())
+}
+
+pub fn list_prs(email: &str, token: Option<&str>, owner: &str, repo: &str) -> Result<Vec<PullRequest>, String> {
+    let path = format!("repositories/{owner}/{repo}/pullrequests?state=OPEN&pagelen=100");
+    parse_prs(&request(&path, token.map(|tok| (email, tok)), None)?)
+}
+
+fn payload(req: &PrRequest) -> Value {
+    json!({
+        "title": req.title, "description": req.body,
+        "source": {"branch": {"name": req.head}},
+        "destination": {"branch": {"name": req.base}},
+    })
+}
+
+pub fn create_pr(email: &str, req: &PrRequest) -> Result<String, String> {
+    let path = format!("repositories/{}/{}/pullrequests", req.owner, req.repo);
+    let pr = request(&path, Some((email, &req.token)), Some(payload(req)))?;
+    web_url(&pr).ok_or_else(|| t("Invalid Bitbucket response").into())
+}
+
+#[test]
+fn pull_request_mapping() {
+    let req = PrRequest {
+        token: "secret".into(), owner: "a".into(), repo: "b".into(), head: "feature/test".into(),
+        base: "main".into(), title: "Update".into(), body: "Changes".into(),
+    };
+    let mut pr = payload(&req);
+    assert_eq!(pr["source"]["branch"]["name"], "feature/test");
+    assert_eq!(pr["destination"]["branch"]["name"], "main");
+    assert!(!pr.to_string().contains("secret"));
+    pr["id"] = json!(7);
+    pr["links"] = json!({"html":{"href":"https://bitbucket.org/a/b/pull-requests/7"}});
+    let list = parse_prs(&json!({"values":[pr, {}]})).unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].head, req.head);
+    assert_eq!(list[0].base, req.base);
+    assert!(parse_prs(&json!({})).is_err());
+    assert!(web_url(&json!({"links":{"html":{"href":"file:///tmp/test"}}})).is_none());
+}

@@ -22,6 +22,7 @@ impl Cx<'_> {
     /// Branch için açık PR (local: aynı ad; remote: önekten sonrası aynı).
     fn pr_for(&self, b: &Branch) -> Option<&PullRequest> {
         let name = match &b.remote {
+            Some(remote) if crate::hosting::primary(self.snap)?.0 != *remote => return None,
             Some(remote) => remote_leaf(&b.name, remote),
             None => b.name.as_str(),
         };
@@ -331,7 +332,7 @@ fn branch_row(ui: &mut egui::Ui, name: &str, b: &Branch, depth: usize, cx: &Cx, 
     r.context_menu(|ui| branch_menu(ui, snap, b, actions));
 }
 
-/// Açık PR'lar: tıklayınca branch'i graph'ta gösterir, çift tıklayınca GitHub'da açar.
+/// Açık PR'lar: tıklayınca branch'i graph'ta gösterir, çift tıklayınca tarayıcıda açar.
 fn pr_list(ui: &mut egui::Ui, cx: &Cx, error: Option<&str>, actions: &mut Vec<Action>) {
     if let Some(e) = error {
         ui.add_space(4.0);
@@ -357,7 +358,7 @@ fn pr_list(ui: &mut egui::Ui, cx: &Cx, error: Option<&str>, actions: &mut Vec<Ac
         row.icon_color = if pr.draft { theme::c().text_dim } else { theme::c().green };
         let r = row.show(ui);
         let draft = if pr.draft { format!(" ({})", t("draft")) } else { String::new() };
-        let r = r.on_hover_text(format!("{} → {}{draft}\n@{}\n{}", pr.head, pr.base, pr.author, t("Double-click: open on GitHub")));
+        let r = r.on_hover_text(format!("{} → {}{draft}\n@{}\n{}", pr.head, pr.base, pr.author, t("Double-click to open in browser")));
         if r.clicked()
             && let Some(b) = branch
         {
@@ -367,7 +368,7 @@ fn pr_list(ui: &mut egui::Ui, cx: &Cx, error: Option<&str>, actions: &mut Vec<Ac
             actions.push(Action::OpenUrl(pr.url.clone()));
         }
         r.context_menu(|ui| {
-            if ui.button(t("Open on GitHub")).clicked() {
+            if ui.button(t("Open in browser")).clicked() {
                 actions.push(Action::OpenUrl(pr.url.clone()));
                 ui.close();
             }
@@ -413,8 +414,7 @@ pub fn branch_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, b: &Branch, actions: 
         item(ui, t("Push").into(), Action::PushCurrent);
         item(ui, t("Pull").into(), Action::Op(Op::Pull { rebase: false }));
     }
-    let has_github = snap.remotes.iter().any(|(_, url)| github::parse_github(url).is_some());
-    if is_local && has_github {
+    if is_local && crate::hosting::repository(snap).is_some() {
         ui.separator();
         let pr = Dialog::CreatePr {
             head: name.clone(),

@@ -4,12 +4,8 @@ use crate::i18n::t;
 
 /// `owner/repo` çıkarır. https, `git@github.com:`, `ssh://` ve `github.com-is` gibi ssh host alias'larını tanır.
 pub fn parse_github(url: &str) -> Option<(String, String)> {
-    let rest = url.split_once("github.com")?.1;
-    let rest = rest.trim_start_matches(|c: char| c != ':' && c != '/');
-    let rest = rest.trim_start_matches([':', '/']).trim_end_matches('/');
-    let rest = rest.strip_suffix(".git").unwrap_or(rest);
-    let (owner, repo) = rest.split_once('/')?;
-    (!owner.is_empty() && !repo.is_empty()).then(|| (owner.to_owned(), repo.to_owned()))
+    let (host, owner, repo) = crate::hosting::parse(url)?;
+    (host == crate::hosting::Host::GitHub).then_some((owner, repo))
 }
 
 /// Tüm GitHub API istekleri: HTTP hata kodları `Err` sayılmaz (çağıran bakar) ve ağ takılırsa

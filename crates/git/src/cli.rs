@@ -5,6 +5,7 @@ use std::process::{Command, Stdio};
 /// git'in çağırdığı kendi exe'mizin modlarını seçen sabitler.
 pub const ASKPASS_USER_ENV: &str = "GC_ASKPASS_USER";
 pub const ASKPASS_TOKEN_ENV: &str = "GC_ASKPASS_TOKEN";
+pub const BITBUCKET_PROFILE_ENV: &str = "GC_BITBUCKET_PROFILE";
 pub const TODO_ENV: &str = "GC_REBASE_TODO";
 pub const SEQ_EDITOR_ARG: &str = "--seq-editor";
 
@@ -16,6 +17,7 @@ pub struct GitEnv {
     /// GitHub HTTPS için (kullanıcı, token). Varsa github.com'un credential helper'ı devre dışı,
     /// askpass bizde; diğer sunucular sistemin helper'ıyla (örn. Git Credential Manager) devam eder.
     pub https: Option<(String, String)>,
+    pub bitbucket_profile: Option<String>,
     pub ssh_key: Option<PathBuf>,
     /// GIT_ASKPASS ve GIT_SEQUENCE_EDITOR olarak kullanılan kendi exe'miz.
     pub helper_exe: PathBuf,
@@ -47,6 +49,11 @@ impl GitEnv {
                     .env("GIT_ASKPASS", &self.helper_exe)
                     .env(ASKPASS_USER_ENV, user)
                     .env(ASKPASS_TOKEN_ENV, token);
+            }
+            if let Some(id) = &self.bitbucket_profile {
+                cmd.args(["-c", "credential.https://bitbucket.org.helper="])
+                    .env("GIT_ASKPASS", &self.helper_exe)
+                    .env(BITBUCKET_PROFILE_ENV, id);
             }
             if let Some(key) = &self.ssh_key {
                 cmd.env("GIT_SSH_COMMAND", format!("ssh -i \"{}\" -o IdentitiesOnly=yes", slash(key)));
@@ -84,27 +91,29 @@ pub fn slash(p: &Path) -> String {
 }
 
 /// `GIT_ASKPASS` modu: git'in sorduğu kullanıcı adı / şifre istemine cevap verir.
-/// Token yalnız github.com'a verilir; başka sunucunun sorusuna cevap verilmez.
-pub fn askpass_main(args: &[String]) -> i32 {
+/// Yalnız HTTPS istemindeki sunucuya ait kimlik bilgisini kullan.
+pub fn askpass_main(args: &[String], bitbucket_token: fn(&str) -> Option<String>) -> i32 {
     let prompt = args.get(1).map(|s| s.to_lowercase()).unwrap_or_default();
-    if prompt_host(&prompt) != Some("github.com") {
-        return 1;
-    }
-    let var = if prompt.starts_with("username") { ASKPASS_USER_ENV } else { ASKPASS_TOKEN_ENV };
-    match std::env::var(var) {
-        Ok(v) => {
-            println!("{v}");
-            0
-        }
-        Err(_) => 1,
-    }
+    let user = prompt.starts_with("username for 'https://");
+    if !user && !prompt.starts_with("password for 'https://") { return 1; }
+    let value = match prompt_host(&prompt) {
+        Some("github.com") => std::env::var(if user { ASKPASS_USER_ENV } else { ASKPASS_TOKEN_ENV }).ok(),
+        Some("bitbucket.org") => std::env::var(BITBUCKET_PROFILE_ENV).ok().and_then(|id| {
+            if user { Some("x-bitbucket-api-token-auth".into()) } else { bitbucket_token(&id) }
+        }),
+        _ => None,
+    };
+    let Some(value) = value else { return 1 };
+    println!("{value}");
+    0
 }
 
 /// git'in istemindeki sunucu: `Password for 'https://user@github.com': ` → `github.com`.
 fn prompt_host(prompt: &str) -> Option<&str> {
-    let rest = prompt.split_once("://")?.1;
-    let rest = rest.rsplit_once('@').filter(|(u, _)| !u.contains('/')).map_or(rest, |(_, h)| h);
-    rest.split(['/', '\'', ':']).next()
+    let rest = prompt.split_once("https://")?.1;
+    let authority = rest.split(['/', '\'', '?', '#']).next()?;
+    let host = authority.rsplit('@').next()?;
+    Some(host.strip_suffix(":443").unwrap_or(host))
 }
 
 /// `GIT_SEQUENCE_EDITOR` modu: UI'da hazırlanan rebase todo listesini git'in dosyasına yazar.
@@ -123,7 +132,12 @@ mod tests {
     use super::prompt_host;
 
     #[test]
-    fn askpass_answers_only_github() {
+    fn askpass_matches_exact_https_host() {
+        assert_eq!(prompt_host("password for 'https://me@bitbucket.org': "), Some("bitbucket.org"));
+        assert_ne!(prompt_host("password for 'https://bitbucket.org:1234': "), Some("bitbucket.org"));
+        assert_ne!(prompt_host("password for 'https://bitbucket.org.evil.io': "), Some("bitbucket.org"));
+        assert_ne!(prompt_host("password for 'https://evil.io/a@bitbucket.org': "), Some("bitbucket.org"));
+        assert_eq!(prompt_host("password for 'http://bitbucket.org': "), None);
         assert_eq!(prompt_host("password for 'https://x-access-token@github.com': "), Some("github.com"));
         assert_eq!(prompt_host("username for 'https://github.com': "), Some("github.com"));
         assert_eq!(prompt_host("password for 'https://user@dev.azure.com': "), Some("dev.azure.com"));

@@ -10,8 +10,6 @@ use crate::i18n::{t, Lang};
 use crate::tf;
 
 const KEYRING_SERVICE: &str = "GitCachalot";
-/// Eski ad; ayarlar ve token'lar ilk açılışta buradan taşınır.
-const OLD_NAME: &str = "GitRustaken";
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -22,6 +20,8 @@ pub struct Profile {
     pub git_name: String,
     pub git_email: String,
     pub github_user: String,
+    pub bitbucket_email: String,
+    pub bitbucket_name: String,
     /// Bağlı GitHub hesabının görünen adı ve avatarı (Entegrasyonlar'da token doğrulanınca dolar).
     pub github_name: String,
     pub github_avatar: String,
@@ -133,16 +133,6 @@ impl Config {
 
     /// Ayarlar ve (varsa) kullanıcıya gösterilecek uyarı.
     pub fn load() -> (Self, Option<String>) {
-        // Eski addan bir kerelik taşıma: yeni dosya yoksa eskisini kopyala (eski dosya yerinde kalır).
-        if let (Some(new), Some(dir)) = (Self::path(), dirs::config_dir()) {
-            let old = dir.join(OLD_NAME).join("config.toml");
-            if !new.exists() && old.exists() {
-                if let Some(parent) = new.parent() {
-                    let _ = std::fs::create_dir_all(parent);
-                }
-                let _ = std::fs::copy(old, &new);
-            }
-        }
         match Self::path() {
             Some(p) => Self::load_from(&p),
             None => (Config::default(), None),
@@ -200,30 +190,38 @@ impl Config {
     }
 }
 
-fn entry_in(service: &str, profile_id: &str) -> Option<keyring::Entry> {
-    keyring::Entry::new(service, &format!("github:{profile_id}")).ok()
-}
-
 fn entry(profile_id: &str) -> Option<keyring::Entry> {
-    entry_in(KEYRING_SERVICE, profile_id)
+    keyring::Entry::new(KEYRING_SERVICE, &format!("github:{profile_id}")).ok()
 }
 
 pub fn token_get(profile_id: &str) -> Option<String> {
-    let found = entry(profile_id)?.get_password().ok().filter(|t| !t.is_empty());
-    found.or_else(|| {
-        // Eski addaki token'ı yeni ada taşı (eskisi silinmez).
-        let old = entry_in(OLD_NAME, profile_id)?.get_password().ok().filter(|t| !t.is_empty())?;
-        let _ = token_set(profile_id, &old);
-        Some(old)
-    })
+    entry(profile_id)?.get_password().ok().filter(|t| !t.is_empty())
 }
 
 /// Boş token kaydı siler.
 pub fn token_set(profile_id: &str, token: &str) -> Result<(), String> {
     let e = entry(profile_id).ok_or(t("couldn't open the credential store"))?;
+    store_token(e, token)
+}
+
+fn bitbucket_entry(id: &str) -> Result<keyring::Entry, String> {
+    keyring::Entry::new(KEYRING_SERVICE, &format!("bitbucket:{id}")).map_err(|e| e.to_string())
+}
+
+pub fn bitbucket_token(id: &str) -> Option<String> {
+    bitbucket_entry(id).ok()?.get_password().ok().filter(|t| !t.is_empty())
+}
+
+pub fn save_bitbucket_token(id: &str, token: &str) -> Result<(), String> {
+    store_token(bitbucket_entry(id)?, token)
+}
+
+fn store_token(e: keyring::Entry, token: &str) -> Result<(), String> {
     if token.is_empty() {
-        let _ = e.delete_credential();
-        return Ok(());
+        return match e.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(e) => Err(e.to_string()),
+        };
     }
     e.set_password(token).map_err(|e| e.to_string())
 }

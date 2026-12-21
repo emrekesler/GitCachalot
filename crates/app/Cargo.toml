@@ -6,6 +6,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+base64 = "0.22.1"
 cargo-packager-updater = "0.2.3"
 chrono = { version = "0.4.46", default-features = false, features = ["clock", "std"] }
 dirs = "7.0.0"
@@ -24,6 +25,10 @@ syntect = { version = "5.3.0", default-features = false, features = ["default-sy
 sys-locale = "0.3.2"
 toml = "1.2.3"
 ureq = { version = "3.6.0", features = ["json"] }
+
+[target.'cfg(windows)'.dependencies]
+tempfile = "3.27"
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
 
 # Windows: embed the icon in the exe (shown by Explorer, the taskbar and shortcuts).
 [target.'cfg(windows)'.build-dependencies]

@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod bitbucket;
+mod hosting;
 mod avatar;
 mod conflict_view;
 mod dialog;
@@ -28,8 +30,8 @@ fn main() {
     if args.get(1).map(String::as_str) == Some(gc_git::SEQ_EDITOR_ARG) {
         std::process::exit(gc_git::sequence_editor_main(&args));
     }
-    if std::env::var_os(gc_git::ASKPASS_TOKEN_ENV).is_some() {
-        std::process::exit(gc_git::askpass_main(&args));
+    if std::env::var_os(gc_git::ASKPASS_TOKEN_ENV).is_some() || std::env::var_os(gc_git::BITBUCKET_PROFILE_ENV).is_some() {
+        std::process::exit(gc_git::askpass_main(&args, profile::bitbucket_token));
     }
 
     let options = eframe::NativeOptions {

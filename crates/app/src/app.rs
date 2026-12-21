@@ -15,6 +15,7 @@ use crate::conflict_view::{self, ConflictView};
 use crate::diff_view::{self, DiffView};
 use crate::dialog::{self, Foot, Kind};
 use crate::github::{self, PrRequest};
+use crate::{bitbucket, hosting::{self, Host}};
 use crate::gk_import::{self, GkProfile};
 use crate::profile::{self, Config, Profile, UiState, Workspace};
 use crate::avatar::Avatars;
@@ -172,7 +173,8 @@ pub struct RepoTab {
     before: Option<gc_git::RefState>,
     pub undo: Vec<UndoEntry>,
     pub redo: Vec<UndoEntry>,
-    /// origin GitHub ise açık PR'lar; alınamadıysa sebebi.
+    pr_generation: u64,
+    /// Desteklenen remote için açık PR'lar; alınamadıysa sebebi.
     pub prs: Arc<Vec<github::PullRequest>>,
     pub prs_error: Option<String>,
 }
@@ -206,7 +208,8 @@ enum Msg {
     OpDone { tab: u64, op: Op, result: Result<String, OpError> },
     RebaseList { tab: u64, onto: String, result: Result<Vec<(Oid, String, String)>, String> },
     Pr(Result<String, String>),
-    Prs { tab: u64, result: Result<Vec<github::PullRequest>, String> },
+    BitbucketAccount { id: String, email: String, token: String, result: Result<String, String> },
+    Prs { tab: u64, generation: u64, result: Result<Vec<github::PullRequest>, String> },
     History { tab: u64, file: String, result: Result<Vec<gc_git::HistoryEntry>, String> },
     Blame { tab: u64, file: String, result: Result<(Vec<gc_git::BlameLine>, Vec<crate::highlight::Spans>), String> },
     /// Clone veya init bitti; başarılıysa repo sekmede açılır.
@@ -220,6 +223,7 @@ enum Msg {
     /// Güncelleme kontrolü bitti; `manual`: kullanıcı istedi (sonuç her durumda bildirilir).
     UpdateChecked { manual: bool, result: Result<Option<update::Available>, String> },
     /// macOS'ta kurulum bitti (Windows'ta kurulum başlayınca süreç zaten kapanır).
+    UpdateProgress(update::Progress),
     UpdateInstalled(Result<(), String>),
 }
 
@@ -258,7 +262,7 @@ enum UpdateState {
     None,
     Checking,
     Available(update::Available),
-    Installing,
+    Installing(update::Progress),
     /// macOS: yeni paket yerinde, yeniden başlatılmayı bekliyor.
     Restart,
 }
@@ -351,6 +355,7 @@ impl GcApp {
             redo: Vec::new(),
             prs: Arc::default(),
             prs_error: None,
+            pr_generation: 0,
             ui: TabUi::default(),
         });
         let i = self.tabs.len() - 1;
@@ -593,6 +598,12 @@ impl GcApp {
             SettingsAction::Exit => self.settings = None,
             SettingsAction::Changed => self.save_config(),
             SettingsAction::OpenUrl(url) => open_external(&url),
+            SettingsAction::ConnectBitbucket { id, email, token } => {
+                self.spawn(ctx, move || Msg::BitbucketAccount { result: bitbucket::account(&email, &token), id, email, token });
+            }
+            SettingsAction::DisconnectBitbucket(id) => {
+                self.set_bitbucket(ctx, &id, String::new(), String::new(), "");
+            }
             SettingsAction::Connect { profile_id, token } => {
                 let Some(token) = token.or_else(|| self.token_for(&profile_id)) else {
                     self.status = Some((tr("This profile has no saved token").into(), true));
@@ -618,12 +629,19 @@ impl GcApp {
                 let id = self.config.new_profile_id();
                 self.config.profiles.push(Profile { id, name: tr("New profile").into(), ..Default::default() });
                 if let Some(page) = &mut self.settings {
+                    page.clear_credentials();
                     (page.profile, page.section) = (self.config.profiles.len() - 1, Section::Profile);
                 }
                 self.save_config();
             }
             SettingsAction::DeleteProfile(i) => {
                 if i == self.config.active || self.config.profiles.len() < 2 {
+                    return;
+                }
+                if !self.config.profiles[i].bitbucket_email.is_empty()
+                    && let Err(e) = profile::save_bitbucket_token(&self.config.profiles[i].id, "")
+                {
+                    self.status = Some((tf!("Couldn't delete the token: {e}", e), true));
                     return;
                 }
                 let p = self.config.profiles.remove(i);
@@ -634,6 +652,7 @@ impl GcApp {
                     self.config.active -= 1;
                 }
                 if let Some(page) = &mut self.settings {
+                    page.clear_credentials();
                     page.profile = self.config.active;
                 }
                 self.status = Some((tf!("Deleted the '{name}' profile", name = p.name), false));
@@ -648,6 +667,25 @@ impl GcApp {
                         Ok(()) => open_external(&dir.to_string_lossy()),
                         Err(e) => self.status = Some((tf!("Couldn't create the themes folder: {e}", e = e.to_string()), true)),
                     }
+                }
+            }
+        }
+    }
+
+    fn set_bitbucket(&mut self, ctx: &egui::Context, id: &str, email: String, name: String, token: &str) {
+        let Some(p) = self.config.profiles.iter_mut().find(|p| p.id == id) else { return };
+        if let Err(e) = profile::save_bitbucket_token(id, token) {
+            self.status = Some((format!("Bitbucket · {e}"), true));
+            return;
+        }
+        p.bitbucket_email = email;
+        p.bitbucket_name = name;
+        self.save_config();
+        if self.config.profile().id == id {
+            for i in 0..self.tabs.len() {
+                if matches!(self.tabs[i].snap.as_deref().and_then(hosting::repository), Some((Host::Bitbucket, ..))) {
+                    self.tabs[i].prs = Arc::default();
+                    self.load_prs(ctx, i);
                 }
             }
         }
@@ -727,6 +765,7 @@ impl GcApp {
         GitEnv {
             identity: set(&p.git_name).zip(set(&p.git_email)),
             https: token.map(|t| (set(&p.github_user).unwrap_or_else(|| "x-access-token".into()), t)),
+            bitbucket_profile: (!p.bitbucket_email.is_empty()).then(|| p.id.clone()),
             ssh_key: set(&p.ssh_key).map(PathBuf::from),
             helper_exe: self.exe.clone(),
         }
@@ -809,7 +848,7 @@ impl GcApp {
                     let tx = self.tx.clone();
                     let t = &mut self.tabs[i];
                     t.loading = false;
-                    let first_load = t.snap.is_none();
+                    let mut refresh_prs = false;
                     match result {
                         Ok(s) => {
                             if t.selected.is_some_and(|id| !s.index_of.contains_key(&id)) {
@@ -832,6 +871,11 @@ impl GcApp {
                                 // shortcut: izlenemeyen dosya sistemlerinde (bazı ağ sürücüleri) yalnızca odak/F5 ile yenilenir.
                                 t.watcher = gc_git::watch(&s.workdir, &s.git_dir, notify).ok();
                             }
+                            refresh_prs = t.snap.as_deref().and_then(hosting::primary) != hosting::primary(&s);
+                            if refresh_prs {
+                                t.prs = Arc::default();
+                                t.prs_error = None;
+                            }
                             t.snap = Some(s);
                             t.error = None;
                         }
@@ -845,7 +889,7 @@ impl GcApp {
                     if let Some(id) = details_for {
                         self.load_details(ctx, i, id);
                     }
-                    if first_load && self.tabs[i].snap.is_some() {
+                    if refresh_prs {
                         self.load_prs(ctx, i);
                     }
                     if pending {
@@ -962,9 +1006,10 @@ impl GcApp {
                         }
                     }
                 }
-                Msg::Prs { tab, result } => {
+                Msg::Prs { tab, generation, result } => {
                     let Some(i) = self.tab_index(tab) else { continue };
                     let t = &mut self.tabs[i];
+                    if generation != t.pr_generation { continue; }
                     match result {
                         Ok(prs) => (t.prs, t.prs_error) = (Arc::new(prs), None),
                         Err(e) => t.prs_error = Some(e),
@@ -973,6 +1018,17 @@ impl GcApp {
                 Msg::Scanned { folder, repos } => {
                     self.ws_scanning.remove(&folder);
                     self.ws_repos.insert(folder, repos);
+                }
+                Msg::BitbucketAccount { id, email, token, result } => {
+                    let Some(page) = &mut self.settings else { continue };
+                    if !page.bb_connecting || self.config.profiles.get(page.profile).is_none_or(|p| p.id != id) {
+                        continue;
+                    }
+                    page.bb_connecting = false;
+                    match result {
+                        Ok(name) => self.set_bitbucket(ctx, &id, email, name, &token),
+                        Err(e) => page.bb_error = Some(e),
+                    }
                 }
                 Msg::GithubAccount { profile_id, token, result } => self.github_connected(ctx, profile_id, token, result),
                 Msg::UpdateChecked { manual, result } => {
@@ -992,6 +1048,7 @@ impl GcApp {
                         }
                     };
                 }
+                Msg::UpdateProgress(progress) => self.update = UpdateState::Installing(progress),
                 Msg::UpdateInstalled(result) => match result {
                     Ok(()) => self.update = UpdateState::Restart,
                     Err(e) => {
@@ -1432,7 +1489,7 @@ impl GcApp {
                     let label = match &self.update {
                         UpdateState::Available(a) => Some(tf!("v{version} available — Update", version = a.version())),
                         UpdateState::Restart => Some(tr("Restart to finish updating").to_owned()),
-                        UpdateState::Installing => {
+                        UpdateState::Installing(_) => {
                             ui.label(RichText::new(tr("Updating…")).small().color(theme::BRAND));
                             ui.spinner();
                             None
@@ -1463,7 +1520,7 @@ impl GcApp {
 
     /// Arka planda yeni sürüme bakar; `manual` ise sonuç (güncelse de) bildirilir.
     fn check_updates(&mut self, ctx: &egui::Context, manual: bool) {
-        if matches!(self.update, UpdateState::Checking | UpdateState::Installing) {
+        if matches!(self.update, UpdateState::Checking | UpdateState::Installing(_)) {
             return;
         }
         self.update = UpdateState::Checking;
@@ -1472,8 +1529,18 @@ impl GcApp {
 
     /// Onaylanan güncellemeyi indirip kurar.
     fn install_update(&mut self, ctx: &egui::Context) {
-        let UpdateState::Available(update::Available::Install(u)) = std::mem::replace(&mut self.update, UpdateState::Installing) else { return };
-        self.spawn(ctx, move || Msg::UpdateInstalled(update::install(&u)));
+        if !matches!(self.update, UpdateState::Available(update::Available::Install(_))) {
+            return;
+        }
+        let initial = update::Progress::Downloading { received: 0, total: None };
+        let UpdateState::Available(update::Available::Install(u)) = std::mem::replace(&mut self.update, UpdateState::Installing(initial)) else { unreachable!() };
+        let tx = self.tx.clone();
+        let repaint = ctx.clone();
+        ctx.request_repaint();
+        self.spawn(ctx, move || Msg::UpdateInstalled(update::install(&u, |step| {
+            let _ = tx.send(Msg::UpdateProgress(step));
+            repaint.request_repaint();
+        })));
     }
 
     /// GitKraken gibi sol altta bildirim: başarı yeşil ve 4 sn sonra kapanır; hata kırmızı,
@@ -1501,7 +1568,7 @@ impl GcApp {
         let title = lines.next().unwrap_or_default().to_owned();
         // Ayrıntı kesilmez: uzun git çıktısı kaydırılır, seçilip kopyalanabilir.
         let detail = lines.collect::<Vec<_>>().join("\n");
-        let (mut close, mut copy) = (false, false);
+        let mut close = false;
         egui::Area::new(egui::Id::unique("toast"))
             .anchor(egui::Align2::LEFT_BOTTOM, vec2(12.0, -34.0))
             .order(egui::Order::Foreground)
@@ -1513,19 +1580,40 @@ impl GcApp {
                     .inner_margin(Margin { left: 56, right: 10, top: 10, bottom: 10 });
                 let rect = frame
                     .show(ui, |ui| {
-                        ui.set_max_width(480.0);
+                        let title_font = theme::semibold(15.0);
+                        let title_width = ui.painter().layout_no_wrap(title.clone(), title_font.clone(), accent).size().x;
+                        let detail_width = if detail.is_empty() {
+                            0.0
+                        } else {
+                            ui.painter().layout(detail.clone(), egui::FontId::proportional(13.0), accent, 480.0).size().x
+                        };
+                        let header_width = title_width + 38.0; // Kapatma düğmesi ve aralık
+                        let with_copy = header_width + theme::COPY_WIDTH + ui.spacing().item_spacing.x;
+                        let inline = err && detail.is_empty() && with_copy <= 480.0;
+                        let width = if inline { with_copy } else if err { header_width.max(theme::COPY_WIDTH) } else { header_width };
+                        ui.set_width(width.max(detail_width).ceil().min(480.0));
                         ui.horizontal(|ui| {
-                            ui.add(egui::Label::new(RichText::new(&title).font(theme::semibold(15.0)).color(theme::c().text_strong)).wrap());
-                            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 close = ui.add(egui::Button::new(RichText::new(icons::X).size(14.0)).frame(false)).clicked();
-                                if err {
-                                    copy = ui.add(egui::Button::new(RichText::new(icons::COPY).size(14.0)).frame(false)).on_hover_text(tr("Copy error")).clicked();
+                                if inline {
+                                    theme::copy_button(ui, &msg, tr("Copy error"));
                                 }
+                                ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                                    ui.add(egui::Label::new(RichText::new(&title).font(title_font).color(theme::c().text_strong)).wrap());
+                                });
                             });
                         });
                         if !detail.is_empty() {
                             egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
                                 ui.add(egui::Label::new(RichText::new(&detail).size(13.0).color(theme::c().text_dim)).wrap().selectable(true));
+                            });
+                        }
+                        if err && !inline {
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    theme::copy_button(ui, &msg, tr("Copy error"));
+                                });
                             });
                         }
                     })
@@ -1536,15 +1624,42 @@ impl GcApp {
                 ui.painter().rect_filled(bar, egui::CornerRadius { nw: 6, sw: 6, ne: 0, se: 0 }, accent);
                 ui.painter().text(bar.center(), egui::Align2::CENTER_CENTER, icon, egui::FontId::proportional(22.0), Color32::WHITE);
             });
-        if copy {
-            ctx.copy_text(msg);
-        }
         if close {
             self.status = None;
         }
     }
 
     fn dialogs(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
+        if let UpdateState::Installing(progress) = self.update {
+            egui::Modal::new(egui::Id::unique("update_progress")).show(ctx, |ui| {
+                ui.set_width(410.0);
+                dialog::head(ui, icons::ARROW_CIRCLE_UP, tr("Updating GitCachalot"), None);
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(match progress {
+                        update::Progress::Downloading { received: 0, .. } => tr("Connecting to the download server…"),
+                        update::Progress::Downloading { .. } => tr("Downloading update…"),
+                        update::Progress::Verifying => tr("Verifying the update signature…"),
+                        update::Progress::Installing if cfg!(windows) => tr("Opening the installer…"),
+                        update::Progress::Installing => tr("Installing update…"),
+                    });
+                });
+                if let update::Progress::Downloading { received, total } = progress {
+                    let mb = received as f64 / 1_000_000.0;
+                    if let Some(size) = total.filter(|&n| n > 0) {
+                        let fraction = (received as f32 / size as f32).min(1.0);
+                        ui.add(egui::ProgressBar::new(fraction).text(format!("{mb:.1} / {:.1} MB   ·   {:.0}%", size as f64 / 1_000_000.0, fraction * 100.0)));
+                    } else if received > 0 {
+                        ui.label(format!("{mb:.1} MB"));
+                    }
+                }
+                if cfg!(windows) {
+                    ui.add_space(8.0);
+                    ui.label(RichText::new(tr("GitCachalot will close when the installer opens and restart after installation.")).color(theme::c().text_dim));
+                }
+            });
+            return;
+        }
         let Some((tab_id, mut dialog)) = self.dialog.take() else { return };
         let mut keep = true;
         let mut submit_pr = None;
@@ -1688,7 +1803,10 @@ impl GcApp {
                         .iter()
                         .find(|t| t.id == tab_id)
                         .and_then(|t| t.snap.as_ref())
-                        .map(|s| s.branches.iter().filter_map(|b| b.name.strip_prefix("origin/").map(str::to_owned)).collect())
+                        .and_then(|s| {
+                            let prefix = format!("{}/", hosting::primary(s)?.0);
+                            Some(s.branches.iter().filter_map(|b| b.name.strip_prefix(&prefix).map(str::to_owned)).collect())
+                        })
                         .unwrap_or_default();
                     egui::Grid::new("pr_dialog").num_columns(2).spacing(vec2(10.0, 8.0)).show(ui, |ui| {
                         ui.label(tr("Base"));
@@ -1726,7 +1844,7 @@ impl GcApp {
                     dialog::head(ui, icons::CLOUD_ARROW_DOWN, tr("Clone repo"), Some(tr("Private repos use the active profile's token or SSH key.")));
                     egui::Grid::new("clone_dialog").num_columns(2).spacing(vec2(10.0, 8.0)).show(ui, |ui| {
                         ui.label(tr("URL"));
-                        ui.add(TextEdit::singleline(url).hint_text("https://github.com/org/repo.git").desired_width(400.0));
+                        ui.add(TextEdit::singleline(url).hint_text("https://bitbucket.org/workspace/repo.git").desired_width(400.0));
                         ui.end_row();
                         ui.label(tr("Folder"));
                         ui.horizontal(|ui| {
@@ -1739,9 +1857,10 @@ impl GcApp {
                         });
                         ui.end_row();
                     });
-                    let name = gc_git::repo_dir_name(url.trim());
+                    let clone_url = hosting::clone_url(url);
+                    let name = gc_git::repo_dir_name(&clone_url);
                     let dest = Path::new(parent.as_str()).join(&name);
-                    let exists = !name.is_empty() && dest.exists();
+                    let exists = !*sending && !name.is_empty() && dest.exists();
                     let note = if exists { tf!("{path} already exists", path = dest.display()) } else { tf!("Target: {path}", path = dest.display()) };
                     ui.add_space(4.0);
                     ui.label(RichText::new(note).small().color(if exists { theme::c().red } else { theme::c().text_dim }));
@@ -1755,7 +1874,7 @@ impl GcApp {
                     match dialog::foot(ui, &[(tr("Clone"), Kind::Primary, ok)], true) {
                         Foot::Pick(_) => {
                             *sending = true;
-                            submit_clone = Some((PathBuf::from(parent.as_str()), url.trim().to_owned(), name));
+                            submit_clone = Some((PathBuf::from(parent.as_str()), clone_url, name));
                         }
                         Foot::Cancel => keep = false,
                         Foot::None => {}
@@ -1907,32 +2026,56 @@ impl GcApp {
         }
     }
 
-    /// origin (yoksa ilk remote) GitHub ise açık PR'ları arka planda çeker.
     fn load_prs(&mut self, ctx: &egui::Context, i: usize) {
-        let token = self.token();
-        let t = &self.tabs[i];
-        let Some(snap) = &t.snap else { return };
-        let remote = snap.remotes.iter().find(|(n, _)| n == "origin").or(snap.remotes.first());
-        let Some((owner, repo)) = remote.and_then(|(_, url)| github::parse_github(url)) else { return };
-        let tab = t.id;
-        self.spawn(ctx, move || Msg::Prs { tab, result: github::list_prs(token.as_deref(), &owner, &repo) });
+        let t = &mut self.tabs[i];
+        t.pr_generation += 1;
+        let (tab, generation) = (t.id, t.pr_generation);
+        let Some((host, owner, repo)) = t.snap.as_deref().and_then(hosting::repository) else {
+            t.prs = Arc::default();
+            t.prs_error = None;
+            return;
+        };
+        match host {
+            Host::GitHub => {
+                let token = self.token();
+                self.spawn(ctx, move || Msg::Prs { tab, generation, result: github::list_prs(token.as_deref(), &owner, &repo) });
+            }
+            Host::Bitbucket => {
+                let p = self.config.profile();
+                let (id, email) = (p.id.clone(), p.bitbucket_email.clone());
+                self.spawn(ctx, move || {
+                    let token = if email.is_empty() { None } else { profile::bitbucket_token(&id) };
+                    Msg::Prs { tab, generation, result: bitbucket::list_prs(&email, token.as_deref(), &owner, &repo) }
+                });
+            }
+        }
     }
 
     fn submit_pr(&mut self, ctx: &egui::Context, tab_id: u64, head: String, base: String, title: String, body: String) {
-        let remote = self.tab_index(tab_id).and_then(|i| self.tabs[i].snap.clone()).and_then(|s| {
-            let (_, url) = s.remotes.iter().find(|(n, _)| n == "origin").or(s.remotes.first())?;
-            github::parse_github(url)
-        });
+        let remote = self.tab_index(tab_id).and_then(|i| self.tabs[i].snap.as_deref()).and_then(hosting::repository);
         let fail = |app: &mut Self, msg: &str| {
             app.status = Some((msg.into(), true));
             if let Some((_, Dialog::CreatePr { sending, .. })) = &mut app.dialog {
                 *sending = false;
             }
         };
-        let Some((owner, repo)) = remote else { return fail(self, tr("origin isn't a GitHub repo")) };
-        let Some(token) = self.token() else { return fail(self, tr("Enter a GitHub token in the profile settings")) };
+        let Some((host, owner, repo)) = remote else { return fail(self, tr("Unsupported pull request remote")) };
+        let email = self.config.profile().bitbucket_email.clone();
+        let token = match host {
+            Host::GitHub => self.token(),
+            Host::Bitbucket => profile::bitbucket_token(&self.config.profile().id).filter(|_| !email.is_empty()),
+        };
+        let Some(token) = token else {
+            return fail(self, match host {
+                Host::GitHub => tr("Enter a GitHub token in the profile settings"),
+                Host::Bitbucket => tr("Connect Bitbucket Cloud in Integrations."),
+            });
+        };
         let req = PrRequest { token, owner, repo, head, base, title, body };
-        self.spawn(ctx, move || Msg::Pr(github::create_pr(&req)));
+        self.spawn(ctx, move || Msg::Pr(match host {
+            Host::GitHub => github::create_pr(&req),
+            Host::Bitbucket => bitbucket::create_pr(&email, &req),
+        }));
     }
 }
 
@@ -2031,7 +2174,7 @@ impl eframe::App for GcApp {
 
         let token = self.token();
         let github = self.tabs[i].snap.as_ref().and_then(|s| {
-            let (_, url) = s.remotes.iter().find(|(n, _)| n == "origin").or(s.remotes.first())?;
+            let (_, url) = hosting::primary(s)?;
             github::parse_github(url)
         });
         self.avatars.set_context(github, token);
@@ -2208,7 +2351,7 @@ fn push_op(s: &RepoSnapshot) -> Option<Op> {
     let set_upstream = match &b.upstream {
         Some(_) => None,
         None => {
-            let (remote, _) = s.remotes.iter().find(|(n, _)| n == "origin").or(s.remotes.first())?;
+            let (remote, _) = hosting::primary(s)?;
             Some((remote.clone(), b.name.clone()))
         }
     };

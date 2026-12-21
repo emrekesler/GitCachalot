@@ -11,7 +11,7 @@
 - Undo / redo based on ref snapshots
 - Diff viewer: syntax highlighting, split / inline, file view, blame, file history
 - Profiles with separate identities, SSH keys and GitHub accounts
-- GitHub pull requests: list, badges, create
+- GitHub and Bitbucket Cloud pull requests: list, badges, create
 - Start page with recent repositories and workspaces
 - File watching for live updates
 - Settings screen, persistent UI state and window geometry

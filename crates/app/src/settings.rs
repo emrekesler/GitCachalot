@@ -37,13 +37,26 @@ pub struct SettingsPage {
     /// GitHub'a bağlanırken girilen token.
     pub token: String,
     pub connecting: bool,
+    bb_email: String,
+    bb_token: String,
+    pub bb_connecting: bool,
+    pub bb_error: Option<String>,
     /// Silme onayı bekleyen profil.
     pub confirm_delete: Option<usize>,
 }
 
 impl SettingsPage {
     pub fn new(profile: usize, section: Section) -> Self {
-        Self { section, profile, token: String::new(), connecting: false, confirm_delete: None }
+        Self { section, profile, token: String::new(), connecting: false, bb_token: String::new(), bb_email: String::new(), bb_connecting: false, bb_error: None, confirm_delete: None }
+    }
+
+    pub fn clear_credentials(&mut self) {
+        self.token.clear();
+        self.bb_email.clear();
+        self.bb_token.clear();
+        self.bb_connecting = false;
+        self.bb_error = None;
+        self.connecting = false;
     }
 }
 
@@ -54,6 +67,8 @@ pub enum SettingsAction {
     /// Token'ı doğrula; geçerliyse profile bağla. `None`: anahtar deposundaki token'ı doğrula.
     Connect { profile_id: String, token: Option<String> },
     Disconnect(String),
+    ConnectBitbucket { id: String, email: String, token: String },
+    DisconnectBitbucket(String),
     AddProfile,
     DeleteProfile(usize),
     Activate(usize),
@@ -126,7 +141,7 @@ fn nav(ui: &mut egui::Ui, page: &mut SettingsPage, config: &Config, out: &mut Ve
             for (i, p) in config.profiles.iter().enumerate() {
                 if ui.selectable_label(i == page.profile, format!("{}{}", p.name, active(i))).clicked() {
                     page.profile = i;
-                    page.token.clear();
+                    page.clear_credentials();
                     page.confirm_delete = None;
                 }
             }
@@ -438,7 +453,7 @@ fn profiles_section(ui: &mut egui::Ui, page: &mut SettingsPage, config: &mut Con
                     }
                     if ui.button(t("Edit")).clicked() {
                         page.profile = i;
-                        page.token.clear();
+                        page.clear_credentials();
                         page.section = Section::Profile;
                     }
                 });
@@ -466,9 +481,71 @@ fn profiles_section(ui: &mut egui::Ui, page: &mut SettingsPage, config: &mut Con
 
 const TOKEN_URL: &str = "https://github.com/settings/tokens/new?scopes=repo,read:org,user:email&description=GitCachalot";
 
+fn bitbucket_scopes(ui: &mut egui::Ui, out: &mut Vec<SettingsAction>) {
+    ui.horizontal_wrapped(|ui| {
+        if ui.link(format!("{} {}", t("Create API token with scopes"), icons::ARROW_SQUARE_OUT)).clicked() {
+            out.push(SettingsAction::OpenUrl("https://id.atlassian.com/manage-profile/security/api-tokens".into()));
+        }
+        ui.label(t("Select Bitbucket and choose the scopes you need."));
+    });
+    egui::Grid::new("bitbucket_scopes").spacing(vec2(16.0, 4.0)).show(ui, |ui| {
+        for (scope, purpose) in [
+            ("read:user:bitbucket", t("Verify account (required)")),
+            ("read:repository:bitbucket", t("Clone and pull over HTTPS")),
+            ("write:repository:bitbucket", t("Push over HTTPS")),
+            ("read:pullrequest:bitbucket", t("List pull requests")),
+            ("write:pullrequest:bitbucket", t("Create pull requests")),
+        ] {
+            ui.monospace(scope);
+            ui.label(RichText::new(purpose).color(theme::c().text_dim));
+            theme::copy_button(ui, scope, t("Copy scope"));
+            ui.end_row();
+        }
+    });
+}
+
 fn integrations_section(ui: &mut egui::Ui, page: &mut SettingsPage, config: &mut Config, has_token: bool, out: &mut Vec<SettingsAction>) {
     let p = &config.profiles[page.profile];
     title(ui, t("Integrations"), &tf!("Accounts connected to the '{name}' profile. Each profile uses its own account, so work and personal accounts never mix.", name = p.name));
+    card(ui, |ui| {
+        heading(ui, &format!("{}  Bitbucket Cloud", icons::CLOUD));
+        ui.separator();
+        if !p.bitbucket_email.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(format!("{}  {}", icons::CHECK_CIRCLE, p.bitbucket_name)).color(theme::c().green));
+                ui.label(RichText::new(&p.bitbucket_email).color(theme::c().text_dim));
+                if ui.button(t("Disconnect")).clicked() {
+                    out.push(SettingsAction::DisconnectBitbucket(p.id.clone()));
+                }
+            });
+            ui.collapsing(t("Bitbucket token scopes"), |ui| bitbucket_scopes(ui, out));
+            return;
+        }
+        bitbucket_scopes(ui, out);
+        ui.separator();
+        ui.label(t("Atlassian account email"));
+        ui.add(TextEdit::singleline(&mut page.bb_email).hint_text("name@example.com").desired_width(360.0));
+        ui.label(t("Bitbucket API token"));
+        ui.horizontal_wrapped(|ui| {
+            let field = ui.add(TextEdit::singleline(&mut page.bb_token).password(true).desired_width(360.0));
+            let email = page.bb_email.trim();
+            let ok = !page.bb_connecting && email.contains('@') && !email.contains(':') && !page.bb_token.trim().is_empty();
+            if ui.add_enabled(ok, egui::Button::new(t("Connect to Bitbucket"))).clicked()
+                || (ok && field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
+                page.bb_error = None;
+                page.bb_connecting = true;
+                out.push(SettingsAction::ConnectBitbucket {
+                    id: p.id.clone(), email: email.to_owned(), token: page.bb_token.trim().to_owned(),
+                });
+                page.bb_token.clear();
+            }
+            if page.bb_connecting { ui.spinner(); }
+        });
+        if let Some(error) = &page.bb_error {
+            ui.label(RichText::new(error).color(theme::c().red));
+        }
+    });
+    ui.add_space(10.0);
     card(ui, |ui| {
         heading(ui, &format!("{}  GitHub", icons::GITHUB_LOGO));
         ui.separator();

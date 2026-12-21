@@ -1717,7 +1717,7 @@ dependencies = [
 
 [[package]]
 name = "gc-git"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "gc-graph",
  "git2",
@@ -1726,7 +1726,7 @@ dependencies = [
 
 [[package]]
 name = "gc-graph"
-version = "0.3.0"
+version = "0.4.0"
 
 [[package]]
 name = "gethostname"
@@ -1779,8 +1779,9 @@ dependencies = [
 
 [[package]]
 name = "gitcachalot"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
+ "base64 0.22.1",
  "cargo-packager-updater",
  "chrono",
  "dirs 7.0.0",
@@ -1797,8 +1798,10 @@ dependencies = [
  "sha2",
  "syntect",
  "sys-locale",
+ "tempfile",
  "toml",
  "ureq",
+ "windows-sys 0.61.2",
  "winresource",
 ]
 

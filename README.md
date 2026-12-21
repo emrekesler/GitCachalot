@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>A fast, native, cross-platform Git GUI client written in Rust.</strong><br>
-  Commit graph, interactive rebase, merge conflict resolution and per-profile GitHub accounts — in a small native app, no Electron.
+  Commit graph, interactive rebase, merge conflict resolution and per-profile GitHub and Bitbucket Cloud accounts — in a small native app, no Electron.
 </p>
 
 <p align="center">
@@ -29,8 +29,8 @@ GitCachalot is a desktop Git client for developers who juggle many repositories 
 - **Partial staging** — stage, unstage or discard single hunks or selected lines.
 - **Diff viewer** — split and inline views, syntax highlighting, full-file view, blame and file history.
 - **Undo / redo** for commits, checkouts, merges, rebases and branch deletions.
-- **Profiles** — separate work and personal profiles, each with its own open tabs, commit identity, SSH key and GitHub account.
-- **GitHub integration** — pull request list, PR badges on branches, create pull requests; tokens live in the OS keychain.
+- **Profiles** — separate work and personal profiles, each with its own open tabs, commit identity, SSH key, GitHub account and Bitbucket Cloud account.
+- **GitHub and Bitbucket Cloud** — list open pull requests, see badges on branches and create pull requests. Tokens live in the OS keychain.
 - **Workspaces** — point at a folder and every repository inside it is listed on the start page.
 - **Live updates** — the working tree is watched; changes show up without refreshing.
 - **Import from GitKraken** — bring over open tabs, recent repositories and git identity.
@@ -52,6 +52,13 @@ Download the file for your system from the [latest release](https://github.com/e
 ### Updates
 
 GitCachalot checks for a new version at startup (or from **Settings → General → Check for updates**). On Windows and macOS, click the update button in the bottom-right corner: the update is downloaded, its signature is verified and it is installed, then the app restarts. On Linux the button opens the download page.
+
+### Bitbucket Cloud
+
+1. Create a [scoped Atlassian API token](https://id.atlassian.com/manage-profile/security/api-tokens) for Bitbucket. Select `read:user:bitbucket` for account verification. For private repositories and PRs, add `read:repository:bitbucket` and `read:pullrequest:bitbucket`. Add `write:repository:bitbucket` for HTTPS pushes and `write:pullrequest:bitbucket` to create PRs.
+2. In **Settings → Integrations → Bitbucket Cloud**, enter your Atlassian account email and API token. Choose **Connect to Bitbucket**.
+3. Open or clone a repository using its HTTPS or SSH URL. SSH uses your existing key. Keep tokens out of clone URLs.
+4. Open **Pull Requests** in the sidebar or right-click a pushed local branch to create a PR. The list shows up to 100 open PRs from `origin` or the first remote when there is no `origin`.
 
 ## Build from source
 
