@@ -356,15 +356,22 @@ dialog::backdrop{background:var(--scrim)}
  #preview dl{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 @media(max-width:760px){
- :root{--k:.6}
+ /* Small screens: every scene starts flat and shows its depth when a finger turns it. Without perspective nothing raised looks bigger at rest. */
+ .world{--rx:0deg!important;--ry:0deg!important;--rz:0deg!important}
+ .scene{perspective:none}
+ #rain .scene{perspective:1000px}
+ .lanes:not(.shadow){transform:translateZ(26px)}
+ .brick.drop-it{--br:0deg;--bx:4%}
+ #shots button{transform:translate3d(calc(var(--i)*30%),0,calc(var(--far)*-1px)) scale(calc(1 - var(--far)*.14))}
  .wrap{padding-inline:20px}
  .links,.prefs a span{display:none}
  .hero{height:auto}
  .hero>.wrap{position:relative}
  .hero .copy{width:auto;padding-top:40px}
- .pin{position:relative;top:0;height:88vw}
- #app{--tx:3%;width:150%}
- .side.piece{--lift:24px;--dx:-26px}.detail.piece{--lift:36px;--dx:34px}.bar.piece{--lift:32px;--dy:-22px}.status.piece{--lift:16px;--dy:18px}.row.piece{--lift:50px}
+ .hero{--q:0}
+ .flow{opacity:1}
+ .pin{position:relative;top:0;height:76vw}
+ #app{width:calc(100% - 40px)}
  section:not(.hero){padding-block:56px}
  section:not(.hero)>.wrap:has(>.copy+.scene){gap:24px}
  .by,#log li code{display:none}
@@ -376,10 +383,8 @@ dialog::backdrop{background:var(--scrim)}
  #stage .sheet:last-child{transform:translateZ(40px);min-height:220px}
  .line code{font-size:11px}
  .line i{width:28px}.line b{width:20px}.line em{width:84px;padding-left:8px}
- .book .slab{transform-origin:bottom;transform:rotateX(-16deg)}
- .book .slab+.slab{transform-origin:top;transform:rotateX(16deg)}
- #clash>:first-child{transform-origin:bottom;transform:rotateX(-18deg)}
- #clash>:last-child{order:1;transform-origin:bottom;transform:rotateX(-18deg)}
+ .book .slab,.book .slab+.slab,#clash>:first-child,#clash>:last-child{transform:none}
+ #clash>:last-child{order:1}
  #clash>:nth-child(2){order:2;transform:none}
  .leaf{left:0;width:88%;transform:translate3d(calc(var(--i)*20px),calc(var(--i)*-22px),calc(var(--i)*-120px))}
  .wide .copy{display:block}
