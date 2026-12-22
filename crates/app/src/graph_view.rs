@@ -346,6 +346,9 @@ fn expand_refs(ui: &egui::Ui, snap: &RepoSnapshot, c: &Commit, resp: &egui::Resp
                         branch_dnd(ui, &r, &DragBranch { name: b.name.clone(), remote: b.remote.is_some() }, true, actions);
                         r.context_menu(|ui| sidebar::branch_menu(ui, snap, b, actions));
                         menu_open |= r.context_menu_opened();
+                    } else if l.kind == RefKind::Tag {
+                        r.context_menu(|ui| sidebar::tag_menu(ui, snap, &l.name, c.id, actions));
+                        menu_open |= r.context_menu_opened();
                     }
                 }
             });
@@ -614,6 +617,15 @@ fn commit_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, c: &Commit, actions: &mut
                 ui.menu_button(&l.name, |ui| sidebar::branch_menu(ui, snap, b, actions));
             }
         }
+        // Çok tag'li commit'te diğer komutlar ekran dışına taşmasın; kalanlar TAGS bölümünde ve etiket listesinde.
+        const MAX_TAGS: usize = 5;
+        let tags: Vec<_> = labels.iter().filter(|l| l.kind == RefKind::Tag).collect();
+        for l in tags.iter().take(MAX_TAGS) {
+            ui.menu_button(format!("{}  {}", icons::TAG, l.name), |ui| sidebar::tag_menu(ui, snap, &l.name, c.id, actions));
+        }
+        if tags.len() > MAX_TAGS {
+            ui.weak(format!("{}  +{}", icons::TAG, tags.len() - MAX_TAGS));
+        }
         ui.separator();
     }
     let cur = snap.head_branch.as_deref().unwrap_or("HEAD");
@@ -631,6 +643,8 @@ fn commit_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, c: &Commit, actions: &mut
         checkout: true,
     };
     item(ui, t("Create branch here…").into(), Action::Dialog(branch));
+    let tag = Dialog::CreateTag { at: c.id, at_label: format!("{} {}", short(c.id), c.summary), name: String::new(), message: String::new() };
+    item(ui, t("Create tag here…").into(), Action::Dialog(tag));
     item(ui, t("Checkout (detached HEAD)").into(), Action::Op(gc_git::Op::CheckoutDetached(c.id)));
     ui.separator();
 

@@ -9,7 +9,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
 use eframe::egui::{self, vec2, Align, Color32, Frame, Layout, Margin, RichText, Sense, TextEdit};
-use gc_git::{short, CommitDetails, DiffSource, FileDiff, GitEnv, Oid, Op, OpError, RepoOp, RepoSnapshot, ResetMode, TodoAction, TodoItem};
+use gc_git::{short, CommitDetails, DiffSource, FileDiff, GitEnv, Oid, Op, OpError, RefKind, RepoOp, RepoSnapshot, ResetMode, TodoAction, TodoItem};
 
 use crate::conflict_view::{self, ConflictView};
 use crate::diff_view::{self, DiffView};
@@ -85,6 +85,9 @@ pub fn branch_dnd(ui: &egui::Ui, resp: &egui::Response, me: &DragBranch, can_sta
 }
 
 pub enum Dialog {
+    CreateTag { at: Oid, at_label: String, name: String, message: String },
+    /// `orphaned`: yalnız bu tag'in tuttuğu commit sayısı; `remote`: "oradan da sil" seçeneği için.
+    ConfirmDeleteTag { name: String, orphaned: usize, remote: Option<String>, on_remote: bool },
     /// Bir branch başka bir branch'in üstüne bırakıldı.
     DropBranch { source: DragBranch, target: DragBranch },
     CreateBranch { at: String, at_label: String, name: String, checkout: bool },
@@ -123,17 +126,18 @@ pub struct TabUi {
     pub edit_msg: Option<(Oid, String, String)>,
     /// Dosya listesi düz yol görünümünde mi (varsayılan GitKraken gibi ağaç).
     pub path_view: bool,
-    /// Kapalı bölüm ve klasörlerin anahtarları; varsayılan her şey açık.
+    /// Kapalı bölüm ve klasörlerin anahtarları; varsayılan her şey açık (TAGS hariç, bkz. `is_open`).
     pub collapsed: HashSet<String>,
     /// Sol paneldeki bölümlerin bir önceki karedeki içerik yüksekliği (alan paylaştırma için).
-    pub section_h: [Option<f32>; 4],
+    pub section_h: [Option<f32>; 5],
     /// Ayraç sürüklenerek kullanıcının verdiği bölüm yükseklikleri.
     pub section_user_h: [Option<f32>; 4],
 }
 
 impl TabUi {
     pub fn is_open(&self, key: &str) -> bool {
-        !self.collapsed.contains(key)
+        // TAGS bölümü varsayılan olarak kapalı: kümede olması açık demek.
+        self.collapsed.contains(key) == (key == TAGS_SECTION)
     }
 
     pub fn toggle(&mut self, key: &str) {
@@ -142,6 +146,9 @@ impl TabUi {
         }
     }
 }
+
+/// Sol panelde varsayılan olarak kapalı gelen bölüm.
+pub const TAGS_SECTION: &str = "sec:tag";
 
 pub struct RepoTab {
     pub id: u64,
@@ -1729,6 +1736,55 @@ impl GcApp {
                         Foot::None => {}
                     }
                 }
+                Dialog::CreateTag { at, at_label, name, message } => {
+                    dialog::head(ui, icons::TAG, tr("New tag"), Some(&tf!("Starting at: {at}", at = at_label)));
+                    let name_edit = ui.add(TextEdit::singleline(name).hint_text(tr("tag name, e.g. v1.2.0")).desired_width(f32::INFINITY));
+                    // Her karede odak istemek mesaj kutusuna geçişi engellerdi.
+                    if ui.memory(|m| m.focused().is_none()) {
+                        name_edit.request_focus();
+                    }
+                    ui.add_space(4.0);
+                    let message_edit = ui.add(TextEdit::multiline(message).hint_text(tr("Message (optional, makes an annotated tag)")).desired_rows(3).desired_width(f32::INFINITY));
+                    let exists = self.tabs.iter().find(|t| t.id == tab_id).and_then(|t| t.snap.as_ref())
+                        .is_some_and(|s| s.refs.values().flatten().any(|l| l.kind == RefKind::Tag && l.name == *name));
+                    if exists {
+                        ui.label(RichText::new(tr("A tag with this name already exists.")).small().color(theme::c().red));
+                    }
+                    let valid = !exists && gc_git::valid_tag_name(name);
+                    match dialog::foot(ui, &[(tr("Create"), Kind::Primary, valid)], !message_edit.has_focus()) {
+                        Foot::Pick(_) => {
+                            let message = Some(message.trim()).filter(|m| !m.is_empty()).map(str::to_owned);
+                            actions.push(Action::Op(Op::CreateTag { name: name.clone(), at: *at, message }));
+                            keep = false;
+                        }
+                        Foot::Cancel => keep = false,
+                        Foot::None => {}
+                    }
+                }
+                Dialog::ConfirmDeleteTag { name, orphaned, remote, on_remote } => {
+                    dialog::head(ui, icons::TRASH, &tf!("Delete tag '{name}'?", name), None);
+                    dialog::warning(ui, tr("A deleted tag can't be brought back with Undo."));
+                    if *orphaned > 0 {
+                        dialog::warning(ui, &tf!("{n} commits are only reachable through this tag and will disappear from the history.", n = orphaned));
+                    }
+                    if let Some(remote) = remote {
+                        ui.add_space(4.0);
+                        ui.checkbox(on_remote, tf!("Also delete it from {remote}", remote));
+                        // Git fetch, remote'ta duran tag'leri kendiliğinden geri indirir.
+                        if !*on_remote {
+                            ui.label(RichText::new(tf!("If the tag is also on {remote}, the next fetch brings it back.", remote)).small().color(theme::c().text_dim));
+                        }
+                    }
+                    match dialog::foot(ui, &[(tr("Delete"), Kind::Danger, true)], false) {
+                        Foot::Pick(_) => {
+                            let remote = remote.clone().filter(|_| *on_remote);
+                            actions.push(Action::Op(Op::DeleteTag { name: name.clone(), remote }));
+                            keep = false;
+                        }
+                        Foot::Cancel => keep = false,
+                        Foot::None => {}
+                    }
+                }
                 Dialog::ForcePush { set_upstream } => {
                     dialog::head(ui, icons::WARNING, tr("Push rejected"), Some(tr("The remote has commits you don't have.")));
                     ui.label(tr("If you rebased, you can force push (--force-with-lease); it's still rejected if someone else pushed in the meantime. If unsure, pull (rebase) first."));
@@ -2307,6 +2363,9 @@ fn op_label(op: &Op) -> String {
             [one] => tf!("Delete branch: {name}", name = one),
             _ => tf!("Delete {n} branches", n = names.len()),
         },
+        Op::CreateTag { name, .. } => tf!("Create tag: {name}", name),
+        Op::PushTag { name, .. } => tf!("Push tag: {name}", name),
+        Op::DeleteTag { name, .. } => tf!("Delete tag: {name}", name),
         Op::Merge(b) => tf!("Merge {branch}", branch = b),
         Op::FastForward(b) => tf!("Fast-forward to {branch}", branch = b),
         Op::Rebase(b) => tf!("Rebase onto {branch}", branch = b),
@@ -2366,6 +2425,8 @@ fn overlay_text(op: &Op) -> Option<&'static str> {
         Op::Pull { .. } => tr("Pulling"),
         Op::Push { force: true, .. } => tr("Force pushing"),
         Op::Push { .. } => tr("Pushing"),
+        Op::PushTag { .. } => tr("Pushing"),
+        Op::DeleteTag { remote: Some(_), .. } => tr("Deleting tag"),
         Op::Restore { undo: true, .. } => tr("Undoing"),
         Op::Restore { undo: false, .. } => tr("Redoing"),
         Op::StashPop(..) | Op::StashApply(..) => tr("Applying stash"),

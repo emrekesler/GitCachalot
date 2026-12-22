@@ -61,6 +61,11 @@ pub enum Op {
     CreateBranch { name: String, at: String, checkout: bool },
     /// Local branch'leri tek komutta siler (`-D`: kayıp riskini UI push'lanmamış commit'e bakarak söyler).
     DeleteBranches(Vec<String>),
+    /// `message` varsa annotated, yoksa lightweight tag.
+    CreateTag { name: String, at: Oid, message: Option<String> },
+    PushTag { remote: String, name: String },
+    /// `remote` verilirse tag önce oradan silinir (oradaki tag farklıysa hiçbir şey silinmez).
+    DeleteTag { name: String, remote: Option<String> },
     /// Fast-forward mümkün olsa da merge commit'i oluşturur.
     Merge(String),
     /// Commit oluşturmadan ilerletir; branch'ler ayrıldıysa git reddeder.
@@ -201,7 +206,7 @@ fn restore(repo: &Path, env: &GitEnv, to: &RefState, soft: bool) -> Result<Strin
 
 impl Op {
     fn network(&self) -> bool {
-        matches!(self, Op::Fetch | Op::Pull { .. } | Op::Push { .. })
+        matches!(self, Op::Fetch | Op::Pull { .. } | Op::Push { .. } | Op::PushTag { .. } | Op::DeleteTag { remote: Some(_), .. })
     }
 }
 
@@ -252,6 +257,19 @@ pub fn run_op(repo: &Path, env: &GitEnv, op: &Op) -> Result<String, OpError> {
         Op::CreateBranch { name, at, checkout: true } => git(&["switch", "-c", name, at]),
         Op::CreateBranch { name, at, checkout: false } => git(&["branch", name, at]),
         Op::DeleteBranches(names) => git(&with_paths(&["branch", "-D", "--"], names)),
+        Op::CreateTag { name, at, message: None } => git(&["tag", "--no-sign", "--", name, &at.to_string()]),
+        // `--cleanup=whitespace`: `#` ile başlayan satırlar mesajdan atılmasın.
+        Op::CreateTag { name, at, message: Some(m) } => {
+            let at = at.to_string();
+            self::git(repo, env, false, &["tag", "-a", "--cleanup=whitespace", "-F", "-", "--", name, &at], &[], Some(m.as_bytes()))
+        }
+        Op::PushTag { remote, name } => git(&["push", remote, &format!("refs/tags/{name}")]),
+        Op::DeleteTag { name, remote } => {
+            if let Some(remote) = remote {
+                delete_remote_tag(repo, env, remote, name)?;
+            }
+            git(&["tag", "-d", "--", name])
+        }
         Op::Merge(b) => git(&["merge", "--no-ff", "--no-edit", b]),
         Op::FastForward(b) => git(&["merge", "--ff-only", b]),
         Op::Rebase(b) => git(&["rebase", b]),
@@ -320,6 +338,30 @@ pub fn run_op(repo: &Path, env: &GitEnv, op: &Op) -> Result<String, OpError> {
         Op::StashDrop(i, id) => git(&["stash", "drop", &stash(i, id)?]),
         Op::Restore { to, soft, .. } => restore(repo, env, to, *soft),
     }
+}
+
+/// Tag remote'ta yoksa bir şey yapmaz; başka bir nesneyi gösteriyorsa (biri taşımışsa) silmeyi reddeder.
+fn delete_remote_tag(repo: &Path, env: &GitEnv, remote: &str, name: &str) -> Result<(), OpError> {
+    let git = |net: bool, args: &[&str]| git(repo, env, net, args, &[], None);
+    let full = format!("refs/tags/{name}");
+    let listed = git(true, &["ls-remote", "--refs", remote, &full])?;
+    let Some(theirs) = listed.lines().find_map(|l| l.split_once('\t').filter(|(_, r)| *r == full).map(|(id, _)| id)) else {
+        return Ok(());
+    };
+    if git(false, &["rev-parse", "--verify", &full])?.lines().next() != Some(theirs) {
+        return Err(OpError {
+            message: "The tag on the remote is different from your local tag, so nothing was deleted.".into(),
+            rejected: false,
+        });
+    }
+    // Lease: kontrol ile silme arasında tag taşınırsa git reddeder.
+    git(true, &["push", &format!("--force-with-lease={full}:{theirs}"), remote, &format!(":{full}")])?;
+    Ok(())
+}
+
+/// Git'in kabul edeceği bir tag adı mı.
+pub fn valid_tag_name(name: &str) -> bool {
+    !name.starts_with('-') && git2::Reference::is_valid_name(&format!("refs/tags/{name}"))
 }
 
 fn with_paths<'a>(head: &[&'a str], paths: &'a [String]) -> Vec<&'a str> {
@@ -651,5 +693,88 @@ mod apply_tests {
         let work = std::fs::read_to_string(&file).unwrap().replace('\r', "");
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(work, "A\nb\nc\nd\n");
+    }
+
+    /// Gerçek repoda ve bare remote'ta: tag oluştur, push et, sil.
+    #[test]
+    fn creates_pushes_and_deletes_tags() {
+        let root = std::env::temp_dir().join(format!("gc-tag-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (dir, bare) = (root.join("work"), root.join("remote.git"));
+        Repository::init(&dir).unwrap();
+        let remote = Repository::init_bare(&bare).unwrap();
+        let env = GitEnv { identity: Some(("t".into(), "t@example.com".into())), ..GitEnv::default() };
+        let run = |op: Op| run_op(&dir, &env, &op);
+        std::fs::write(dir.join("f.txt"), "1\n").unwrap();
+        run(Op::Commit { message: "ilk".into(), amend: false, all: true }).unwrap();
+        git(&dir, &env, false, &["remote", "add", "origin", &slash(&bare)], &[], None).unwrap();
+        let repo = Repository::open(&dir).unwrap();
+        let first = repo.head().unwrap().target().unwrap();
+
+        run(Op::CreateTag { name: "v1".into(), at: first, message: None }).unwrap();
+        run(Op::CreateTag { name: "release/v2".into(), at: first, message: Some("# başlık\n\nayrıntı".into()) }).unwrap();
+        assert_eq!(repo.refname_to_id("refs/tags/v1").unwrap(), first);
+        let tag = repo.find_tag(repo.refname_to_id("refs/tags/release/v2").unwrap()).unwrap();
+        assert_eq!((tag.target_id(), tag.message().unwrap()), (first, Some("# başlık\n\nayrıntı\n")));
+        // Var olan tag'in üzerine yazılmaz.
+        assert!(run(Op::CreateTag { name: "v1".into(), at: first, message: None }).is_err());
+
+        for name in ["v1", "release/v2"] {
+            run(Op::PushTag { remote: "origin".into(), name: name.into() }).unwrap();
+        }
+        assert!(remote.refname_to_id("refs/tags/v1").is_ok());
+
+        // Yalnız yerelde silme remote'a dokunmaz.
+        run(Op::DeleteTag { name: "v1".into(), remote: None }).unwrap();
+        assert!(repo.refname_to_id("refs/tags/v1").is_err());
+        assert!(remote.refname_to_id("refs/tags/v1").is_ok());
+
+        // Annotated tag her iki yerden silinir.
+        run(Op::DeleteTag { name: "release/v2".into(), remote: Some("origin".into()) }).unwrap();
+        assert!(repo.refname_to_id("refs/tags/release/v2").is_err());
+        assert!(remote.refname_to_id("refs/tags/release/v2").is_err());
+
+        // Remote'taki tag farklıysa ikisi de kalır.
+        std::fs::write(dir.join("f.txt"), "2\n").unwrap();
+        run(Op::Commit { message: "iki".into(), amend: false, all: true }).unwrap();
+        let second = repo.head().unwrap().target().unwrap();
+        run(Op::CreateTag { name: "v1".into(), at: second, message: None }).unwrap();
+        assert!(run(Op::DeleteTag { name: "v1".into(), remote: Some("origin".into()) }).is_err());
+        assert_eq!(repo.refname_to_id("refs/tags/v1").unwrap(), second);
+        assert_eq!(remote.refname_to_id("refs/tags/v1").unwrap(), first);
+
+        // Remote'ta olmayan tag: yalnız yerel silinir.
+        run(Op::CreateTag { name: "yerel".into(), at: second, message: None }).unwrap();
+        run(Op::DeleteTag { name: "yerel".into(), remote: Some("origin".into()) }).unwrap();
+        assert!(repo.refname_to_id("refs/tags/yerel").is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Yalnız silinecek tag'den ulaşılan commit'ler sayılır.
+    #[test]
+    fn counts_commits_only_a_tag_keeps() {
+        let dir = std::env::temp_dir().join(format!("gc-tag-orphan-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        Repository::init(&dir).unwrap();
+        let env = GitEnv { identity: Some(("t".into(), "t@example.com".into())), ..GitEnv::default() };
+        let run = |op: Op| run_op(&dir, &env, &op).unwrap();
+        let commit = |n: &str| {
+            std::fs::write(dir.join(n), n).unwrap();
+            run(Op::Commit { message: n.into(), amend: false, all: true });
+            Repository::open(&dir).unwrap().head().unwrap().target().unwrap()
+        };
+        let first = commit("a");
+        let second = commit("b");
+        run(Op::CreateTag { name: "uc".into(), at: second, message: Some("m".into()) });
+        assert_eq!(crate::tag_only_count(&dir, "uc").unwrap(), 0);
+        run(Op::Reset { to: first, mode: ResetMode::Hard });
+        assert_eq!(crate::tag_only_count(&dir, "uc").unwrap(), 1);
+        run(Op::CreateTag { name: "ikinci".into(), at: second, message: None });
+        assert_eq!(crate::tag_only_count(&dir, "uc").unwrap(), 0);
+        assert!(valid_tag_name("v1.0.0") && valid_tag_name("release/v2"));
+        for bad in ["", "-x", "a b", "a..b", "x.lock", "a/"] {
+            assert!(!valid_tag_name(bad), "{bad:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

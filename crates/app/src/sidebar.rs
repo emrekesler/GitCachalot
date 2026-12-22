@@ -3,9 +3,9 @@
 use std::collections::BTreeMap;
 
 use eframe::egui::{self, vec2, RichText, ScrollArea, Stroke, TextEdit};
-use gc_git::{Branch, Oid, Op, RepoSnapshot};
+use gc_git::{Branch, Oid, Op, RefKind, RepoSnapshot};
 
-use crate::app::{branch_dnd, Action, Dialog, DragBranch, TabUi};
+use crate::app::{branch_dnd, Action, Dialog, DragBranch, TabUi, TAGS_SECTION};
 use crate::rows::Row;
 use crate::theme::{self, icons};
 use crate::github::{self, PullRequest};
@@ -39,7 +39,10 @@ pub fn show(ui: &mut egui::Ui, snap: &RepoSnapshot, prs: &[PullRequest], prs_err
     let f = st.filter.to_lowercase();
     let filtering = !f.is_empty();
     let visible = |b: &&Branch| !filtering || b.name.to_lowercase().contains(&f);
-    let matched = snap.branches.iter().filter(visible).count();
+    let mut tags = sorted_tags(snap);
+    let total = snap.branches.len() + tags.len();
+    tags.retain(|(name, _)| !filtering || name.to_lowercase().contains(&f));
+    let matched = snap.branches.iter().filter(visible).count() + tags.len();
 
     // Üst şerit; filtre varken GitKraken gibi mavi: "Filtering eşleşen/toplam" + Clear filter.
     let fill = if filtering { theme::c().accent.gamma_multiply(0.45) } else { theme::c().panel };
@@ -47,7 +50,7 @@ pub fn show(ui: &mut egui::Ui, snap: &RepoSnapshot, prs: &[PullRequest], prs_err
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
             if filtering {
-                ui.label(RichText::new(tf!("Filtering {matched}/{total}", matched, total = snap.branches.len())).size(13.0).color(theme::c().text_strong));
+                ui.label(RichText::new(tf!("Filtering {matched}/{total}", matched, total)).size(13.0).color(theme::c().text_strong));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.add(egui::Button::new(RichText::new(t("Clear filter")).size(13.0)).frame(false)).clicked() {
                         st.filter.clear();
@@ -72,7 +75,8 @@ pub fn show(ui: &mut egui::Ui, snap: &RepoSnapshot, prs: &[PullRequest], prs_err
                     st.filter.clear();
                 }
             }
-            if ui.input(|i| i.key_pressed(egui::Key::Escape)) && edit.has_focus() {
+            // egui, Escape'e basılan karede odağı kutudan kendisi alır.
+            if ui.input(|i| i.key_pressed(egui::Key::Escape)) && edit.lost_focus() {
                 st.filter.clear();
             }
         });
@@ -94,9 +98,11 @@ pub fn show(ui: &mut egui::Ui, snap: &RepoSnapshot, prs: &[PullRequest], prs_err
         (Sec::Remote, "sec:remote", icons::CLOUD, t("REMOTE"), remote_count),
         (Sec::Stash, "sec:stash", icons::TRAY, t("STASHES"), snap.stashes.len()),
         (Sec::Pr, "sec:pr", icons::GIT_PULL_REQUEST, t("PULL REQUESTS"), prs.len()),
+        // En sonda: altında ayraç olmadığı için elle ayarlanan yüksekliği (ayarlarda 4 tane) yok.
+        (Sec::Tag, TAGS_SECTION, icons::TAG, t("TAGS"), tags.len()),
     ];
     // Aramada kapalı bölümlerdeki eşleşmeleri de göster, kayıtlı tercihi koru.
-    let reveal = |sec, count| filtering && count > 0 && matches!(sec, Sec::Local | Sec::Remote);
+    let reveal = |sec, count| filtering && count > 0 && matches!(sec, Sec::Local | Sec::Remote | Sec::Tag);
     let open: Vec<usize> = (0..sections.len()).filter(|&i| {
         let (sec, key, _, _, count) = sections[i];
         st.is_open(key) || reveal(sec, count)
@@ -106,7 +112,7 @@ pub fn show(ui: &mut egui::Ui, snap: &RepoSnapshot, prs: &[PullRequest], prs_err
     let handles = open.len().saturating_sub(1) as f32 * HANDLE_H;
     let wants: Vec<f32> = open
         .iter()
-        .map(|&i| st.section_user_h[i].unwrap_or_else(|| st.section_h[i].unwrap_or(f32::INFINITY).max(SECTION_MIN)))
+        .map(|&i| st.section_user_h.get(i).copied().flatten().unwrap_or_else(|| st.section_h[i].unwrap_or(f32::INFINITY).max(SECTION_MIN)))
         .collect();
     let heights = share_height(&wants, (body - handles).max(0.0));
     let last_open = open.last().copied();
@@ -120,6 +126,7 @@ pub fn show(ui: &mut egui::Ui, snap: &RepoSnapshot, prs: &[PullRequest], prs_err
                 Sec::Remote => remote_tree(ui, st, &remotes, filtering, &cx, actions),
                 Sec::Stash => stash_list(ui, snap, selected, actions),
                 Sec::Pr => pr_list(ui, &cx, prs_error, actions),
+                Sec::Tag => tag_list(ui, snap, &tags, selected, actions),
             });
             st.section_h[i] = Some(out.content_size.y);
             // Sonraki açık bölümle arasında sürüklenebilir ayraç.
@@ -146,6 +153,7 @@ enum Sec {
     Remote,
     Stash,
     Pr,
+    Tag,
 }
 
 const HEADER_H: f32 = 30.0;
@@ -216,6 +224,59 @@ fn stash_list(ui: &mut egui::Ui, snap: &RepoSnapshot, selected: Option<Oid>, act
                 ui.close();
             }
         });
+    }
+}
+
+/// Tag adları ve commit'leri: graph sırasıyla (yeni önce), yüklenmemiş commit'tekiler sonda.
+fn sorted_tags(snap: &RepoSnapshot) -> Vec<(&str, Oid)> {
+    let mut tags: Vec<(&str, Oid)> = snap
+        .refs
+        .iter()
+        .flat_map(|(id, labels)| labels.iter().filter(|l| l.kind == RefKind::Tag).map(|l| (l.name.as_str(), *id)))
+        .collect();
+    let row = |id: &Oid| snap.index_of.get(id).copied().unwrap_or(usize::MAX);
+    tags.sort_by(|a, b| row(&a.1).cmp(&row(&b.1)).then_with(|| b.0.cmp(a.0)));
+    tags
+}
+
+fn tag_list(ui: &mut egui::Ui, snap: &RepoSnapshot, tags: &[(&str, Oid)], selected: Option<Oid>, actions: &mut Vec<Action>) {
+    for &(name, target) in tags {
+        let mut row = Row::new(name, SIZE);
+        row.icon = icons::TAG;
+        if selected == Some(target) {
+            row.bg = Some(theme::c().row_selected);
+            row.text_color = theme::c().selected_text;
+        }
+        let r = row.show(ui);
+        if r.clicked() {
+            actions.push(Action::Reveal(target));
+        }
+        r.context_menu(|ui| tag_menu(ui, snap, name, target, actions));
+    }
+}
+
+/// Tag sağ tık menüsü (sol panel ve graph ortak kullanır).
+pub fn tag_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, name: &str, target: Oid, actions: &mut Vec<Action>) {
+    let remote = crate::hosting::primary(snap).map(|(remote, _)| remote.clone());
+    let mut item = |ui: &mut egui::Ui, text: String, a: Action| {
+        if ui.button(text).clicked() {
+            actions.push(a);
+            ui.close();
+        }
+    };
+    item(ui, t("Copy tag name").into(), Action::Copy(name.to_owned()));
+    ui.separator();
+    item(ui, t("Checkout (detached HEAD)").into(), Action::Op(Op::CheckoutDetached(target)));
+    if let Some(remote) = &remote {
+        let op = Op::PushTag { remote: remote.clone(), name: name.to_owned() };
+        item(ui, tf!("Push tag to {remote}", remote), Action::Op(op));
+    }
+    ui.separator();
+    if ui.button(t("Delete…")).clicked() {
+        let orphaned = gc_git::tag_only_count(&snap.workdir, name).unwrap_or(0);
+        let dialog = Dialog::ConfirmDeleteTag { name: name.to_owned(), orphaned, remote, on_remote: false };
+        actions.push(Action::Dialog(dialog));
+        ui.close();
     }
 }
 
@@ -477,5 +538,44 @@ mod tests {
         assert_eq!(share_height(&[50.0, f32::INFINITY], 300.0), vec![50.0, 250.0]);
         assert_eq!(share_height(&[f32::INFINITY, f32::INFINITY], 300.0), vec![150.0, 150.0]);
         assert_eq!(share_height(&[500.0, 100.0], 300.0), vec![200.0, 100.0]);
+    }
+
+    /// Arayüzsüz çizim: TAGS kapalı ve açıkken sol panel sorunsuz çizilir, sıralama yeni commit önce.
+    #[test]
+    fn draws_tag_section() {
+        use eframe::egui;
+        use gc_git::{GitEnv, Op};
+
+        let dir = std::env::temp_dir().join(format!("gc-tag-section-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let env = GitEnv { identity: Some(("t".into(), "t@example.com".into())), ..GitEnv::default() };
+        gc_git::init_repo(&dir, &env).unwrap();
+        let run = |op: Op| gc_git::run_op(&dir, &env, &op).unwrap();
+        for (file, tag) in [("a", "v1"), ("b", "v2")] {
+            std::fs::write(dir.join(file), file).unwrap();
+            run(Op::Commit { message: file.into(), amend: false, all: true });
+            let head = gc_git::load(&dir, 10).unwrap().head_id.unwrap();
+            run(Op::CreateTag { name: tag.into(), at: head, message: None });
+        }
+        let snap = gc_git::load(&dir, 10).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let names: Vec<_> = super::sorted_tags(&snap).into_iter().map(|(name, _)| name).collect();
+        assert_eq!(names, ["v2", "v1"]);
+
+        let ctx = egui::Context::default();
+        let mut st = super::TabUi::default();
+        assert!(!st.is_open(super::TAGS_SECTION), "varsayılan kapalı");
+        for open in [false, true] {
+            if open {
+                st.toggle(super::TAGS_SECTION);
+            }
+            assert_eq!(st.is_open(super::TAGS_SECTION), open);
+            for _ in 0..2 {
+                ctx.run_ui(egui::RawInput::default(), |ui| super::show(ui, &snap, &[], None, None, &mut st, &mut Vec::new()))
+                    .drop_without_applying_deltas();
+            }
+        }
+        assert!(st.section_h[4].is_some_and(|h| h > 0.0), "açık bölüm çizildi");
     }
 }

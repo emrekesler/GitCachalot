@@ -52,6 +52,7 @@ Open a file from the selected commit to compare both versions side by side. Here
 
 - **Commit graph** — colored lanes, branch and tag labels, avatars, virtualized rendering for long histories.
 - **Branches** — checkout, create, delete (single or a whole folder), drag a branch onto another to merge or rebase.
+- **Tags** — create lightweight or annotated tags, push them and delete them, locally and on the remote.
 - **Interactive rebase** — reorder, pick, reword, edit, squash, fixup and drop commits visually.
 - **Merge conflict resolution** — side-by-side ours / theirs view with per-conflict choices and an editable result.
 - **Partial staging** — stage, unstage or discard single hunks or selected lines.

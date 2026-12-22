@@ -42,7 +42,8 @@ pub fn warning(ui: &mut egui::Ui, text: &str) {
 pub fn foot(ui: &mut egui::Ui, buttons: &[(&str, Kind, bool)], enter: bool) -> Foot {
     ui.add_space(14.0);
     let mut out = Foot::None;
-    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+    // Yükseklik sabit: `with_layout` kalan tüm yüksekliği kaplar, içerik kısalınca pencere küçülmezdi.
+    ui.allocate_ui_with_layout(vec2(ui.available_width(), 30.0), Layout::right_to_left(Align::Center), |ui| {
         for (i, &(label, kind, enabled)) in buttons.iter().enumerate().rev() {
             let (fill, text) = match kind {
                 Kind::Primary => (theme::c().accent, Color32::WHITE),
@@ -65,4 +66,21 @@ pub fn foot(ui: &mut egui::Ui, buttons: &[(&str, Kind, bool)], enter: bool) -> F
         out = Foot::Pick(i);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Düğme satırı kalan yüksekliği kaplamaz; yoksa pencere bir önceki uzun halinde kalır.
+    #[test]
+    fn foot_keeps_its_own_height() {
+        let mut height = 0.0;
+        egui::Context::default()
+            .run_ui(egui::RawInput::default(), |ui| {
+                height = ui.scope(|ui| foot(ui, &[("OK", Kind::Primary, true)], false)).response.rect.height();
+            })
+            .drop_without_applying_deltas();
+        assert!((44.0..80.0).contains(&height), "{height}");
+    }
 }

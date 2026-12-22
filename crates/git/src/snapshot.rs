@@ -377,6 +377,25 @@ pub fn unpushed_count(path: &Path, ids: &[Oid]) -> Result<usize, git2::Error> {
     Ok(walk.count())
 }
 
+/// Yalnız `tag`'den ulaşılabilen (tag silinince geçmişten kaybolacak) commit sayısı.
+pub fn tag_only_count(path: &Path, tag: &str) -> Result<usize, git2::Error> {
+    let repo = Repository::open(path)?;
+    let full = format!("refs/tags/{tag}");
+    let mut walk = repo.revwalk()?;
+    walk.push(repo.find_reference(&full)?.peel_to_commit()?.id())?;
+    if let Ok(head) = repo.head().and_then(|h| h.peel_to_commit()) {
+        walk.hide(head.id())?;
+    }
+    for r in repo.references()?.flatten() {
+        if r.name().ok() != Some(full.as_str())
+            && let Ok(c) = r.peel_to_commit()
+        {
+            walk.hide(c.id())?;
+        }
+    }
+    Ok(walk.count())
+}
+
 /// Interactive rebase için `onto..HEAD` commit'leri: (id, özet, tam mesaj), eskiden yeniye, merge'ler hariç.
 pub fn rebase_commits(path: &Path, onto: &str) -> Result<Vec<(Oid, String, String)>, git2::Error> {
     let repo = Repository::open(path)?;
