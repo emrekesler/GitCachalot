@@ -71,6 +71,8 @@
 "Aborting" = "İşlem iptal ediliyor"
 "Resetting" = "Reset yapılıyor"
 "Pulling" = "Pull yapılıyor"
+"Pushing" = "Push yapılıyor"
+"Force pushing" = "Force push yapılıyor"
 "Undoing" = "Geri alınıyor"
 "Redoing" = "Yineleniyor"
 "Applying stash" = "Stash uygulanıyor"

@@ -2364,6 +2364,8 @@ fn overlay_text(op: &Op) -> Option<&'static str> {
         Op::RebaseAbort | Op::MergeAbort | Op::SequenceAbort { .. } => tr("Aborting"),
         Op::Reset { .. } => tr("Resetting"),
         Op::Pull { .. } => tr("Pulling"),
+        Op::Push { force: true, .. } => tr("Force pushing"),
+        Op::Push { .. } => tr("Pushing"),
         Op::Restore { undo: true, .. } => tr("Undoing"),
         Op::Restore { undo: false, .. } => tr("Redoing"),
         Op::StashPop(..) | Op::StashApply(..) => tr("Applying stash"),
