@@ -256,7 +256,7 @@ fn row(
         cell(&p, cols.sha, y, &short(c.id), FontId::monospace(13.0), dim);
     }
 
-    handle_row(ui, snap, c, &resp, cols.refs, multi, actions);
+    handle_row(ui, snap, c, &resp, cols.refs, false, color, multi, actions);
 }
 
 fn select_action(ui: &egui::Ui, id: Oid) -> Action {
@@ -280,12 +280,91 @@ fn select_action(ui: &egui::Ui, id: Oid) -> Action {
     }
 }
 
+/// Etikete tıklayınca geçilecek branch; tag ve checkout edilmiş branch için yok.
+fn checkout_op(l: &RefLabel) -> Option<Op> {
+    match l.kind {
+        RefKind::Local if !l.is_head => Some(Op::Checkout(l.name.clone())),
+        RefKind::Remote => Some(Op::CheckoutRemote(l.name.clone())),
+        _ => None,
+    }
+}
+
+/// Birden çok etiketli satırda, etiketin üzerine gelince hepsini alt alta açar (GitKraken gibi); tıklanan
+/// branch'e geçilir. `right`: etiketler kolonun sağına yaslı. Liste açıksa `true`.
+#[allow(clippy::too_many_arguments)]
+fn expand_refs(ui: &egui::Ui, snap: &RepoSnapshot, c: &Commit, resp: &egui::Response, refs: (f32, f32), right: bool, color: Color32, actions: &mut Vec<Action>) -> bool {
+    const ITEM_H: f32 = 24.0;
+    const MAX_ITEMS: usize = 12;
+    let Some(entries) = snap.refs.get(&c.id).map(|l| ref_entries(l)).filter(|e| e.len() > 1) else { return false };
+    let ctx = ui.ctx();
+    let id = ui.scope_id().with(("refs", c.id));
+    let layer = egui::LayerId::new(egui::Order::Foreground, id);
+    let menu_open = ctx.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    let over_label = resp.hover_pos().is_some_and(|p| (refs.0..refs.1).contains(&p.x));
+    let over_list = ctx.memory(|m| m.areas().visible_last_frame(&layer).then(|| m.area_rect(id)).flatten())
+        .is_some_and(|r| ctx.input(|i| i.pointer.hover_pos()).is_some_and(|p| r.contains(p)));
+    // Kısa liste tekerlekte kapanır ki graph kaymaya devam etsin; uzun liste kendisi kayar.
+    let scrolling = entries.len() <= MAX_ITEMS && ctx.input(|i| i.smooth_scroll_delta().y != 0.0);
+    let blocked = scrolling || egui::Popup::is_any_open(ctx) || egui::DragAndDrop::has_any_payload(ctx);
+    if !menu_open && (blocked || !(over_label || over_list)) {
+        return false;
+    }
+
+    let (x, pivot) = if right { (refs.1 - 6.0, Align2::RIGHT_TOP) } else { (refs.0 + 4.0, Align2::LEFT_TOP) };
+    let area = egui::Area::new(id).order(egui::Order::Foreground).fade_in(false).pivot(pivot);
+    let shown = area.fixed_pos(pos2(x, resp.rect.center().y - ITEM_H / 2.0)).show(ctx, |ui| {
+        ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+        let frame = egui::Frame::new().fill(theme::c().panel_hi).stroke(Stroke::new(1.0, color)).corner_radius(3);
+        frame.show(ui, |ui| {
+            let galleys: Vec<_> = entries.iter()
+                .map(|(l, text)| {
+                    let ink = if l.is_head { theme::c().text_strong } else { theme::c().text };
+                    ui.painter().layout_no_wrap(text.clone(), FontId::proportional(13.0), ink)
+                })
+                .collect();
+            let width = galleys.iter().map(|g| g.size().x).fold(0.0, f32::max) + 16.0;
+            let mut menu_open = false;
+            egui::ScrollArea::vertical().max_height(ITEM_H * MAX_ITEMS as f32).show(ui, |ui| {
+                for ((l, _), galley) in entries.iter().zip(galleys) {
+                    let op = checkout_op(l);
+                    let (rect, mut r) = ui.allocate_exact_size(vec2(width, ITEM_H), Sense::click_and_drag());
+                    if l.is_head {
+                        ui.painter().rect_filled(rect, 3.0, color.gamma_multiply(0.3));
+                    }
+                    if r.hovered() {
+                        ui.painter().rect_filled(rect, 3.0, color.gamma_multiply(0.45));
+                    }
+                    ui.painter().galley(pos2(rect.left() + 8.0, rect.center().y - galley.size().y / 2.0), galley, color);
+                    if op.is_some() {
+                        r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
+                    }
+                    // Çift tıklamanın ikinci tıklaması aynı işlemi yeniden başlatmasın.
+                    if r.clicked() && !r.double_clicked() {
+                        actions.push(op.map_or_else(|| select_action(ui, c.id), Action::Op));
+                    }
+                    if let Some(b) = snap.branches.iter().find(|b| l.kind != RefKind::Tag && b.name == l.name) {
+                        branch_dnd(ui, &r, &DragBranch { name: b.name.clone(), remote: b.remote.is_some() }, true, actions);
+                        r.context_menu(|ui| sidebar::branch_menu(ui, snap, b, actions));
+                        menu_open |= r.context_menu_opened();
+                    }
+                }
+            });
+            menu_open
+        }).inner
+    });
+    // Sağ tık menüsü listenin dışına taşar; o açıkken liste kapanırsa menü de kaybolur.
+    ctx.data_mut(|d| d.insert_temp(id, shown.inner));
+    true
+}
+
 /// Her iki grafikte de yalnızca dal etiketi sütunu checkout ve sürükleme başlatır.
-fn handle_row(ui: &mut egui::Ui, snap: &RepoSnapshot, c: &Commit, resp: &egui::Response, refs: (f32, f32), multi: &[Oid], actions: &mut Vec<Action>) {
+#[allow(clippy::too_many_arguments)]
+fn handle_row(ui: &mut egui::Ui, snap: &RepoSnapshot, c: &Commit, resp: &egui::Response, refs: (f32, f32), right: bool, color: Color32, multi: &[Oid], actions: &mut Vec<Action>) {
     if resp.clicked() {
         actions.push(select_action(ui, c.id));
     }
-    if resp.hover_pos().is_some_and(|p| (refs.0..refs.1).contains(&p.x))
+    if !expand_refs(ui, snap, c, resp, refs, right, color, actions)
+        && resp.hover_pos().is_some_and(|p| (refs.0..refs.1).contains(&p.x))
         && let Some(labels) = snap.refs.get(&c.id)
     {
         resp.clone().on_hover_ui(|ui| {
@@ -302,12 +381,8 @@ fn handle_row(ui: &mut egui::Ui, snap: &RepoSnapshot, c: &Commit, resp: &egui::R
     }
     // Ref etiketine çift tıklama: o branch'e checkout (ilk etiket; GitKraken gibi).
     let on_refs = resp.interact_pointer_pos().is_some_and(|p| (refs.0..refs.1).contains(&p.x));
-    if resp.double_clicked() && on_refs && let Some(l) = snap.refs.get(&c.id).and_then(|l| l.first()) {
-        match l.kind {
-            RefKind::Local if !l.is_head => actions.push(Action::Op(gc_git::Op::Checkout(l.name.clone()))),
-            RefKind::Remote => actions.push(Action::Op(gc_git::Op::CheckoutRemote(l.name.clone()))),
-            _ => {}
-        }
+    if resp.double_clicked() && on_refs && let Some(op) = snap.refs.get(&c.id).and_then(|l| l.first()).and_then(checkout_op) {
+        actions.push(Action::Op(op));
     }
     resp.context_menu(|ui| {
         if multi.len() > 1 && multi.contains(&c.id) {
@@ -331,11 +406,11 @@ fn cell(p: &Painter, (x0, x1): (f32, f32), y: f32, text: &str, font: FontId, col
     p.with_clip_rect(clip).galley(pos2(x0, y - galley.size().y / 2.0), galley, color);
 }
 
-/// İlk ref'i hap şeklinde, kalanları "+N" olarak çizer; local ile aynı isimli remote tek hapta birleşir
+/// Gösterilecek etiketler ve yazıları; local ile aynı isimli remote tek etikette birleşir
 /// (GitKraken gibi: ✓ ad 💻 ☁).
-fn draw_refs(p: &Painter, rect: Rect, cols: &Cols, labels: &[RefLabel], color: Color32, node_x: f32) {
+fn ref_entries(labels: &[RefLabel]) -> Vec<(&RefLabel, String)> {
     let remote_short = |l: &RefLabel| l.name.split_once('/').map(|(_, n)| n.to_owned());
-    let mut shown: Vec<String> = Vec::new();
+    let mut shown = Vec::new();
     for l in labels {
         let text = match l.kind {
             RefKind::Local => {
@@ -357,9 +432,15 @@ fn draw_refs(p: &Painter, rect: Rect, cols: &Cols, labels: &[RefLabel], color: C
             }
             RefKind::Tag => format!("{} {}", icons::TAG, l.name),
         };
-        shown.push(text);
+        shown.push((l, text));
     }
-    let Some(first) = shown.first() else { return };
+    shown
+}
+
+/// İlk ref'i hap şeklinde, kalanları "+N" olarak çizer.
+fn draw_refs(p: &Painter, rect: Rect, cols: &Cols, labels: &[RefLabel], color: Color32, node_x: f32) {
+    let shown = ref_entries(labels);
+    let Some((_, first)) = shown.first() else { return };
     let extra = shown.len() - 1;
     let y = rect.center().y;
     let font = FontId::proportional(13.0);
@@ -745,5 +826,63 @@ mod squash_tests {
         assert_eq!(plan, [(TodoAction::Reword, "b", "yeni b"), (TodoAction::Pick, "c", ""), (TodoAction::Pick, "d", "")]);
         assert!(!super::is_pushed(&snap, id("b")), "upstream yok");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod expand_refs_tests {
+    use super::*;
+    use gc_git::GitEnv;
+
+    /// Aynı commit'teki iki branch: üzerine gelince liste açılır, ikinciye tıklayınca bir kez checkout; ayrılınca kapanır.
+    #[test]
+    fn opens_on_hover_and_checks_out_on_click() {
+        let dir = std::env::temp_dir().join(format!("gc-expand-refs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let env = GitEnv { identity: Some(("t".into(), "t@example.com".into())), ..GitEnv::default() };
+        gc_git::init_repo(&dir, &env).unwrap();
+        std::fs::write(dir.join("f.txt"), "a").unwrap();
+        let run = |op: Op| gc_git::run_op(&dir, &env, &op).unwrap();
+        run(Op::Commit { message: "a".into(), amend: false, all: true });
+        run(Op::CreateBranch { name: "diger".into(), at: "HEAD".into(), checkout: false });
+        let snap = gc_git::load(&dir, 10).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let ctx = egui::Context::default();
+        let mut row = Rect::NOTHING;
+        let mut frame = |events: Vec<egui::Event>| {
+            let mut actions = Vec::new();
+            let mut open = false;
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))), events, ..Default::default() };
+            ctx.run_ui(input, |ui| {
+                let (rect, resp) = ui.allocate_exact_size(vec2(600.0, ROW_H), Sense::click_and_drag());
+                row = rect;
+                let refs = (rect.left(), rect.left() + 200.0);
+                open = expand_refs(ui, &snap, &snap.commits[0], &resp, refs, false, Color32::RED, &mut actions);
+            })
+            .drop_without_applying_deltas();
+            (open, actions, row)
+        };
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+
+        let (open, _, row) = frame(vec![]);
+        assert!(!open);
+        let first = pos2(row.left() + 20.0, row.center().y);
+        for _ in 0..3 {
+            frame(vec![egui::Event::PointerMoved(first)]);
+        }
+        let second = first + vec2(0.0, 24.0);
+        assert!(!row.contains(second), "ikinci satır commit satırının dışında");
+        assert!(frame(vec![egui::Event::PointerMoved(second)]).0);
+        let mut ops = Vec::new();
+        for pressed in [true, false, true, false] {
+            ops.extend(frame(vec![button(second, pressed)]).1);
+        }
+        assert!(matches!(&ops[..], [Action::Op(Op::Checkout(b))] if b == "diger"), "{} işlem", ops.len());
+
+        let away = pos2(500.0, 400.0);
+        frame(vec![egui::Event::PointerMoved(away)]);
+        assert!(!frame(vec![egui::Event::PointerMoved(away)]).0);
     }
 }

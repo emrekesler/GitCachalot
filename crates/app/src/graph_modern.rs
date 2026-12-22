@@ -436,7 +436,7 @@ fn row(
             return true;
         }
     }
-    handle_row(ui, snap, c, &resp, cols.refs, multi, actions);
+    handle_row(ui, snap, c, &resp, cols.refs, true, color, multi, actions);
     resp.clicked()
 }
 
