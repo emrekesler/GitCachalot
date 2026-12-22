@@ -6,7 +6,7 @@ use gc_git::{short, Commit, Oid, RefKind, RefLabel, RepoSnapshot};
 use gc_graph::Row;
 
 use crate::app::Action;
-use super::{cell, column_widths, handle_row, resize_columns, wip_cell, ColWidths};
+use super::{cell, column_widths, handle_row, resize_columns, scroll_offset, text_painter, wip_cell, ColWidths};
 use crate::avatar::{self, Avatars};
 use crate::i18n::t;
 
@@ -190,10 +190,10 @@ pub(crate) fn show(
     let n = snap.commits.len();
     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
     let footer = if n > 0 { 54.0 } else { 0.0 };
-    let mut area = egui::ScrollArea::vertical().id_salt(("new_graph", tab.id))
-        .max_height((ui.available_height() - footer).max(ROW_H)).auto_shrink(false);
+    let height = (ui.available_height() - footer).max(ROW_H);
+    let mut area = egui::ScrollArea::vertical().id_salt(("new_graph", tab.id)).max_height(height).auto_shrink(false);
     if let Some(index) = tab.scroll_to.take().filter(|&i| i < n) {
-        area = area.vertical_scroll_offset((index as f32 * ROW_H - 120.0).max(0.0));
+        area = area.vertical_scroll_offset(scroll_offset(index, n, ROW_H, height));
     }
     let selected = tab.selected.and_then(|id| snap.index_of.get(&id).copied()).map(|i| {
         let slot = tab.merge_parent.filter(|(id, _)| Some(*id) == tab.selected).map_or(1, |(_, s)| s);
@@ -216,7 +216,8 @@ pub(crate) fn show(
             let focus = route.as_ref().map(|r| r.focus(i, hit.is_some())).unwrap_or_default();
             let commit = &snap.commits[i];
             let pick = hit.filter(|_| hovered_row == Some(i));
-            if row(ui, snap, commit, &graph.rows[i], &cols, &focus, &tab.multi, tab.selected, &tab.ui.summary, avatars, actions, pick) {
+            let faded = tab.search.as_ref().is_some_and(|s| s.fades(i));
+            if row(ui, snap, commit, &graph.rows[i], &cols, &focus, &tab.multi, tab.selected, faded, &tab.ui.summary, avatars, actions, pick) {
                 tab.merge_parent = pick.and_then(|(j, slot)| slot.map(|s| (snap.commits[j].id, s)));
             }
         }
@@ -362,6 +363,7 @@ fn row(
     focus: &Focus,
     multi: &[Oid],
     selected: Option<Oid>,
+    faded: bool,
     wip_summary: &str,
     avatars: &mut Avatars,
     actions: &mut Vec<Action>,
@@ -372,6 +374,7 @@ fn row(
     let color = lane_color(g.col);
     let node = pos2(cols.lane_x(g.col), rect.center().y);
     let is_sel = if multi.is_empty() { selected == Some(c.id) } else { multi.contains(&c.id) };
+    let tp = text_painter(&p, faded && !is_sel);
 
     let track = Rect::from_x_y_ranges(cols.graph.0..=cols.graph.1, rect.y_range());
     if is_sel {
@@ -383,7 +386,7 @@ fn row(
         p.rect_filled(rect.shrink2(vec2(4.0, 1.0)), 7.0, theme::c().row_hover);
     }
     let labels = snap.refs.get(&c.id);
-    let rp = p.with_clip_rect(Rect::from_x_y_ranges(cols.refs.0..=cols.refs.1 - 2.0, rect.y_range()));
+    let rp = tp.with_clip_rect(Rect::from_x_y_ranges(cols.refs.0..=cols.refs.1 - 2.0, rect.y_range()));
     let gp = p.with_clip_rect(track);
     if let Some(labels) = labels {
         let inner = rect.shrink2(vec2(0.0, (ROW_H - ROW_INNER) / 2.0));
@@ -407,26 +410,28 @@ fn row(
     let dim = if is_sel { theme::c().selected_text } else { theme::c().text_dim };
     let body = FontId::proportional(FONT);
     if c.is_wip() {
-        wip_cell(&p, cols.msg, y, body, (text, dim), wip_summary, snap);
+        wip_cell(&tp, cols.msg, y, body, (text, dim), wip_summary, snap);
     } else {
         let title = if is_sel { theme::semibold(FONT) } else { body.clone() };
-        cell(&p, cols.msg, y, &c.summary, title, text);
+        cell(&tp, cols.msg, y, &c.summary, title, text);
         if cols.author.1 - cols.author.0 >= 30.0 {
             let url = avatars.url(ui.ctx(), &c.email, c.id);
             let r = Rect::from_center_size(pos2(cols.author.0 + 16.0, y), vec2(22.0, 22.0));
+            ui.set_opacity(tp.opacity());
             avatar::paint(ui, r, url.as_deref(), &c.author, color);
+            ui.set_opacity(p.opacity());
             if cols.author.1 - cols.author.0 >= 60.0 {
-                cell(&p, (cols.author.0 + 34.0, cols.author.1), y, &c.author, FontId::proportional(13.0), dim);
+                cell(&tp, (cols.author.0 + 34.0, cols.author.1), y, &c.author, FontId::proportional(13.0), dim);
             }
         }
         let date = theme::fmt_time(c.time);
         if cols.date.1 - cols.date.0 < 150.0 {
             let short = format!("{} {}", &date[..5], &date[date.len() - 5..]);
-            cell(&p, cols.date, y, &short, FontId::proportional(12.0), dim);
+            cell(&tp, cols.date, y, &short, FontId::proportional(12.0), dim);
         } else {
-            cell(&p, cols.date, y, &date, body, dim);
+            cell(&tp, cols.date, y, &date, body, dim);
         }
-        cell(&p, cols.sha, y, &short(c.id), FontId::monospace(13.0), dim);
+        cell(&tp, cols.sha, y, &short(c.id), FontId::monospace(13.0), dim);
     }
 
     if let Some((i, _)) = pick {

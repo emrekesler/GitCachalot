@@ -11,6 +11,7 @@ use std::sync::Arc;
 use eframe::egui::{self, vec2, Align, Color32, Frame, Layout, Margin, RichText, Sense, TextEdit};
 use gc_git::{short, CommitDetails, DiffSource, FileDiff, GitEnv, Oid, Op, OpError, RefKind, RepoOp, RepoSnapshot, ResetMode, TodoAction, TodoItem};
 
+use crate::commit_search::{self, CommitSearch};
 use crate::conflict_view::{self, ConflictView};
 use crate::diff_view::{self, DiffView};
 use crate::dialog::{self, Foot, Kind};
@@ -55,6 +56,10 @@ pub enum Action {
     OpenUrl(String),
     LoadBlame,
     LoadMore,
+    /// Commit search: double the number of loaded commits.
+    LoadOlder,
+    /// Open the commit search bar, or focus it if it is already open.
+    Search,
     StartInteractive(String),
     Dialog(Dialog),
     Copy(String),
@@ -171,6 +176,8 @@ pub struct RepoTab {
     pub conflict: Option<ConflictView>,
     pub scroll_to: Option<usize>,
     pub merge_parent: Option<(Oid, usize)>,
+    /// The commit search bar, while it is open.
+    pub search: Option<CommitSearch>,
     /// Repo değişince yenileme bildirir; sekme kapanınca düşer ve izleme durur.
     watcher: Option<gc_git::RepoWatcher>,
     /// Arka plandayken repo değişti; sekme açılınca yenilenir.
@@ -356,6 +363,7 @@ impl GcApp {
             conflict: None,
             scroll_to: None,
             merge_parent: None,
+            search: None,
             watcher: None,
             stale: false,
             before: None,
@@ -1256,6 +1264,18 @@ impl GcApp {
                     self.reload(ctx, i);
                 }
             }
+            Action::LoadOlder => {
+                if !t.loading {
+                    t.limit = t.limit.saturating_mul(2);
+                    self.reload(ctx, i);
+                }
+            }
+            Action::Search => {
+                if t.conflict.is_none() {
+                    t.diff = None;
+                    t.search.get_or_insert_default().focus = true;
+                }
+            }
             Action::StartInteractive(onto) => {
                 let (tab, path) = (t.id, t.workdir());
                 self.spawn(ctx, move || Msg::RebaseList {
@@ -1407,7 +1427,7 @@ impl GcApp {
             ui.horizontal(|ui| {
                 ui.set_height(30.0);
                 let branch = snap.and_then(|s| s.head_branch.as_deref()).unwrap_or(tr("(detached)"));
-                let width = (ui.available_width() - 835.0).clamp(122.0, 300.0);
+                let width = (ui.available_width() - 865.0).clamp(122.0, 300.0);
                 let head = RichText::new(format!("{}  {branch}", icons::GIT_BRANCH))
                     .font(theme::semibold(14.0)).color(theme::c().text_strong);
                 ui.add_sized([width, 28.0], egui::Label::new(head).truncate())
@@ -1464,6 +1484,10 @@ impl GcApp {
                     actions.push(Action::Op(Op::StashPop(i, id)));
                 }
                 ui.separator();
+                let search = tf!("Search commits ({shortcut})", shortcut = commit_search::SHORTCUT);
+                if tool_button(ui, icons::MAGNIFYING_GLASS, &search, snap.is_some() && t.conflict.is_none()) {
+                    actions.push(Action::Search);
+                }
                 if tool_button(ui, icons::TERMINAL_WINDOW, tr("Terminal"), true) {
                     open_terminal(&t.workdir());
                 }
@@ -2262,6 +2286,10 @@ impl eframe::App for GcApp {
                 actions.push(if z && !shift { Action::Undo } else { Action::Redo });
             }
         }
+        // Ctrl+F: commit search. A diff or conflict view stays as it is.
+        if self.dialog.is_none() && self.tabs[i].diff.is_none() && ctx.input(|i| i.modifiers.command && !i.modifiers.alt && i.key_pressed(egui::Key::F)) {
+            actions.push(Action::Search);
+        }
         if self.tabs[i].snap.is_none() && !self.tabs[i].loading && self.tabs[i].error.is_none() {
             self.reload(&ctx, i);
         }
@@ -2312,10 +2340,11 @@ impl eframe::App for GcApp {
                     } else if let Some(dv) = tab.diff.as_mut() {
                         diff_view::show(ui, dv, &mut actions);
                     } else {
+                        commit_search::show(ui, &snap, tab, &mut actions);
                         let before = self.config.ui.graph_columns;
                         let widths = &mut self.config.ui.graph_columns;
                         if self.config.ui.classic_graph {
-                            graph_view::show(ui, &snap, tab.selected, &tab.multi, &tab.ui.summary, &mut tab.scroll_to, widths, &mut self.avatars, &mut actions);
+                            graph_view::show(ui, &snap, tab.selected, &tab.multi, &tab.ui.summary, &mut tab.scroll_to, tab.search.as_ref(), widths, &mut self.avatars, &mut actions);
                         } else {
                             graph_view::modern::show(ui, &snap, tab, widths, &mut self.avatars, &mut actions);
                         }
@@ -2521,7 +2550,7 @@ fn interactive_rebase_dialog(ui: &mut egui::Ui, onto: &str, items: &mut [TodoIte
 }
 
 fn tool_button(ui: &mut egui::Ui, icon: &str, label: &str, enabled: bool) -> bool {
-    let compact = matches!(icon, icons::ARROW_COUNTER_CLOCKWISE | icons::ARROW_CLOCKWISE);
+    let compact = matches!(icon, icons::ARROW_COUNTER_CLOCKWISE | icons::ARROW_CLOCKWISE | icons::MAGNIFYING_GLASS);
     let text = if compact { icon.to_owned() } else { format!("{icon}  {label}") };
     let push = icon == icons::ARROW_LINE_UP;
     let color = if push { Color32::from_rgb(40, 30, 12) } else { theme::c().text };

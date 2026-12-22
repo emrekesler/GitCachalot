@@ -4,6 +4,7 @@ mod app;
 mod bitbucket;
 mod hosting;
 mod avatar;
+mod commit_search;
 mod conflict_view;
 mod dialog;
 mod highlight;

@@ -12,6 +12,7 @@ use gc_graph::Row;
 
 use crate::app::{branch_dnd, Action, Dialog, DragBranch};
 use crate::avatar::{self, Avatars};
+use crate::commit_search::CommitSearch;
 use crate::i18n::t;
 use crate::tf;
 use crate::theme::{self, icons};
@@ -121,6 +122,20 @@ fn resizing_clips_classic_lanes_without_moving_or_squeezing_them() {
     assert!(wide.lane_x(7) + NODE_R < wide.graph.1);
 }
 
+/// Satırı üstten biraz aşağıda gösteren kaydırma. İçerik sonunu aşmaz: aşarsa egui yay gibi geri çeker ve
+/// o sırada eski commit'ler yüklenince görünüm kayıp gider.
+fn scroll_offset(row: usize, rows: usize, row_h: f32, height: f32) -> f32 {
+    (row as f32 * row_h - 120.0).min(rows as f32 * row_h - height).max(0.0)
+}
+
+#[test]
+fn scrolling_to_a_row_stays_inside_the_list() {
+    assert_eq!(scroll_offset(1, 100, 32.0, 640.0), 0.0);
+    assert_eq!(scroll_offset(50, 100, 32.0, 640.0), 1480.0);
+    assert_eq!(scroll_offset(99, 100, 32.0, 640.0), 2560.0);
+    assert_eq!(scroll_offset(3, 5, 32.0, 640.0), 0.0, "short list");
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn show(
     ui: &mut egui::Ui,
@@ -131,6 +146,7 @@ pub fn show(
     // Sağ panelde yazılmakta olan commit özeti; WIP satırında gösterilir.
     wip_summary: &str,
     scroll_to: &mut Option<usize>,
+    search: Option<&CommitSearch>,
     widths: &mut ColWidths,
     avatars: &mut Avatars,
     actions: &mut Vec<Action>,
@@ -141,11 +157,11 @@ pub fn show(
     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
     let mut area = egui::ScrollArea::vertical().id_salt("graph").auto_shrink(false);
     if let Some(row) = scroll_to.take() {
-        area = area.vertical_scroll_offset((row as f32 * ROW_H - 120.0).max(0.0));
+        area = area.vertical_scroll_offset(scroll_offset(row, n, ROW_H, ui.available_height()));
     }
     area.show_rows(ui, ROW_H, n, |ui, range| {
         for i in range.clone() {
-            row(ui, snap, i, widths, selected, multi, wip_summary, avatars, actions);
+            row(ui, snap, i, widths, selected, multi, search.is_some_and(|s| s.fades(i)), wip_summary, avatars, actions);
         }
         if range.end >= n && snap.has_more {
             actions.push(Action::LoadMore);
@@ -189,6 +205,7 @@ fn row(
     widths: &ColWidths,
     selected: Option<Oid>,
     multi: &[Oid],
+    faded: bool,
     wip_summary: &str,
     avatars: &mut Avatars,
     actions: &mut Vec<Action>,
@@ -200,6 +217,7 @@ fn row(
     let color = theme::lane(g.col);
     let node = pos2(cols.lane_x(g.col), rect.center().y);
     let is_sel = if multi.is_empty() { selected == Some(c.id) } else { multi.contains(&c.id) };
+    let tp = text_painter(&p, faded && !is_sel);
 
     if is_sel {
         p.rect_filled(rect, 0.0, theme::c().row_selected);
@@ -215,7 +233,7 @@ fn row(
     p.rect_filled(Rect::from_x_y_ranges(bar_x - 3.0..=bar_x, inner.y_range()), 0.0, color);
     if let Some(labels) = snap.refs.get(&c.id) {
         // Etiket ve düğüme uzanan çizgi ref ve graph kolonlarının dışına taşmaz.
-        let rp = p.with_clip_rect(Rect::from_x_y_ranges(cols.refs.0..=cols.graph.1, rect.y_range()));
+        let rp = tp.with_clip_rect(Rect::from_x_y_ranges(cols.refs.0..=cols.graph.1, rect.y_range()));
         draw_refs(&rp, inner, &cols, labels, color, node.x);
     }
 
@@ -238,9 +256,9 @@ fn row(
     let dim = if is_sel { theme::c().selected_text.gamma_multiply(0.85) } else { theme::c().text_dim };
     let body = FontId::proportional(FONT);
     if c.is_wip() {
-        wip_cell(&p, cols.msg, y, body, (text, dim), wip_summary, snap);
+        wip_cell(&tp, cols.msg, y, body, (text, dim), wip_summary, snap);
     } else {
-        cell(&p, cols.msg, y, &c.summary, body.clone(), text);
+        cell(&tp, cols.msg, y, &c.summary, body.clone(), text);
         let author_w = cols.author.1 - cols.author.0;
         if author_w < 30.0 {
             // Avatar sığmayacak kadar dar: boş kalır.
@@ -248,12 +266,14 @@ fn row(
             // Dar kolon: yazar adı yerine avatar.
             let url = avatars.url(ui.ctx(), &c.email, c.id);
             let r = Rect::from_center_size(pos2(cols.author.0 + 16.0, y), vec2(20.0, 20.0));
+            ui.set_opacity(tp.opacity());
             avatar::paint(ui, r, url.as_deref(), &c.author, color);
+            ui.set_opacity(p.opacity());
         } else {
-            cell(&p, cols.author, y, &c.author, body.clone(), dim);
+            cell(&tp, cols.author, y, &c.author, body.clone(), dim);
         }
-        cell(&p, cols.date, y, &theme::fmt_time(c.time), body, dim);
-        cell(&p, cols.sha, y, &short(c.id), FontId::monospace(13.0), dim);
+        cell(&tp, cols.date, y, &theme::fmt_time(c.time), body, dim);
+        cell(&tp, cols.sha, y, &short(c.id), FontId::monospace(13.0), dim);
     }
 
     handle_row(ui, snap, c, &resp, cols.refs, false, color, multi, actions);
@@ -394,6 +414,15 @@ fn handle_row(ui: &mut egui::Ui, snap: &RepoSnapshot, c: &Commit, resp: &egui::R
             commit_menu(ui, snap, c, actions);
         }
     });
+}
+
+/// Aramayla eşleşmeyen satırın etiket ve yazıları soluk çizilir; graph sütunu bütün kalsın diye soluklaşmaz.
+fn text_painter(p: &Painter, faded: bool) -> Painter {
+    let mut p = p.clone();
+    if faded {
+        p.multiply_opacity(0.35);
+    }
+    p
 }
 
 /// Kolona sığmayan metin "…" ile kısaltılır.
