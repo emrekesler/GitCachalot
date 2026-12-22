@@ -420,6 +420,7 @@ pub fn branch_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, b: &Branch, actions: 
         let checkout = if is_local { Op::Checkout(name.clone()) } else { Op::CheckoutRemote(name.clone()) };
         item(ui, t("Checkout").into(), Action::Op(checkout));
         item(ui, tf!("Merge '{name}' into '{cur}'", name, cur), Action::Op(Op::Merge(name.clone())));
+        item(ui, tf!("Fast-forward '{cur}' to '{name}'", cur, name), Action::Op(Op::FastForward(name.clone())));
         item(ui, tf!("Rebase '{cur}' onto '{name}'", cur, name), Action::Op(Op::Rebase(name.clone())));
         item(ui, tf!("Interactive rebase '{cur}' onto '{name}'…", cur, name), Action::StartInteractive(name.clone()));
     } else {

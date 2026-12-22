@@ -1753,12 +1753,14 @@ impl GcApp {
                     let mut options: Vec<(&str, String, Action)> = Vec::new();
                     if is_cur(target) {
                         options.push((icons::GIT_MERGE, tf!("Merge {from} into {into}", from = s, into = t), Action::Op(Op::Merge(s.clone()))));
+                        options.push((icons::ARROW_UP, tf!("Fast-forward '{cur}' to '{name}'", cur = t, name = s), Action::Op(Op::FastForward(s.clone()))));
                         options.push((icons::GIT_BRANCH, tf!("Rebase {branch} onto {onto}", branch = t, onto = s), Action::Op(Op::Rebase(s.clone()))));
                         options.push((icons::LIST, tf!("Interactive rebase {branch} onto {onto}…", branch = t, onto = s), Action::StartInteractive(s.clone())));
                     } else if is_cur(source) {
                         options.push((icons::GIT_BRANCH, tf!("Rebase {branch} onto {onto}", branch = s, onto = t), Action::Op(Op::Rebase(t.clone()))));
                         options.push((icons::LIST, tf!("Interactive rebase {branch} onto {onto}…", branch = s, onto = t), Action::StartInteractive(t.clone())));
                         options.push((icons::GIT_MERGE, tf!("Merge {from} into {into}", from = t, into = s), Action::Op(Op::Merge(t.clone()))));
+                        options.push((icons::ARROW_UP, tf!("Fast-forward '{cur}' to '{name}'", cur = s, name = t), Action::Op(Op::FastForward(t.clone()))));
                     } else {
                         if !target.remote {
                             let op = Op::CheckoutAndMerge { target: t.clone(), source: s.clone() };
@@ -2294,6 +2296,7 @@ fn op_label(op: &Op) -> String {
             _ => tf!("Delete {n} branches", n = names.len()),
         },
         Op::Merge(b) => tf!("Merge {branch}", branch = b),
+        Op::FastForward(b) => tf!("Fast-forward to {branch}", branch = b),
         Op::Rebase(b) => tf!("Rebase onto {branch}", branch = b),
         Op::CheckoutAndMerge { target, source } => tf!("Merge {from} into {into}", from = source, into = target),
         Op::RebaseBranch { branch, onto } => tf!("Rebase {branch} onto {onto}", branch, onto),
@@ -2336,7 +2339,7 @@ fn op_label(op: &Op) -> String {
 fn overlay_text(op: &Op) -> Option<&'static str> {
     Some(match op {
         Op::Checkout(_) | Op::CheckoutRemote(_) | Op::CheckoutDetached(_) | Op::CreateBranch { checkout: true, .. } => tr("Checking out branch"),
-        Op::CheckoutAndMerge { .. } | Op::Merge(_) | Op::MergeContinue => tr("Merging"),
+        Op::CheckoutAndMerge { .. } | Op::Merge(_) | Op::FastForward(_) | Op::MergeContinue => tr("Merging"),
         Op::Rebase(_) | Op::RebaseBranch { .. } | Op::InteractiveRebase { .. } | Op::RebaseContinue | Op::RebaseSkip => tr("Rebasing"),
         Op::RebaseAbort | Op::MergeAbort | Op::SequenceAbort { .. } => tr("Aborting"),
         Op::Reset { .. } => tr("Resetting"),

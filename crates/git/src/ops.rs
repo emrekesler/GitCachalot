@@ -61,7 +61,10 @@ pub enum Op {
     CreateBranch { name: String, at: String, checkout: bool },
     /// Local branch'leri tek komutta siler (`-D`: kayıp riskini UI push'lanmamış commit'e bakarak söyler).
     DeleteBranches(Vec<String>),
+    /// Fast-forward mümkün olsa da merge commit'i oluşturur.
     Merge(String),
+    /// Commit oluşturmadan ilerletir; branch'ler ayrıldıysa git reddeder.
+    FastForward(String),
     Rebase(String),
     /// `target`'a geçip `source`'u merge eder (hedef checkout edilmemişken sürükle-bırak).
     CheckoutAndMerge { target: String, source: String },
@@ -146,6 +149,7 @@ impl Op {
                 | Op::CreateBranch { .. }
                 | Op::DeleteBranches(_)
                 | Op::Merge(_)
+                | Op::FastForward(_)
                 | Op::Rebase(_)
                 | Op::CheckoutAndMerge { .. }
                 | Op::RebaseBranch { .. }
@@ -248,11 +252,12 @@ pub fn run_op(repo: &Path, env: &GitEnv, op: &Op) -> Result<String, OpError> {
         Op::CreateBranch { name, at, checkout: true } => git(&["switch", "-c", name, at]),
         Op::CreateBranch { name, at, checkout: false } => git(&["branch", name, at]),
         Op::DeleteBranches(names) => git(&with_paths(&["branch", "-D", "--"], names)),
-        Op::Merge(b) => git(&["merge", "--no-edit", b]),
+        Op::Merge(b) => git(&["merge", "--no-ff", "--no-edit", b]),
+        Op::FastForward(b) => git(&["merge", "--ff-only", b]),
         Op::Rebase(b) => git(&["rebase", b]),
         Op::CheckoutAndMerge { target, source } => {
             git(&["switch", target])?;
-            git(&["merge", "--no-edit", source])
+            git(&["merge", "--no-ff", "--no-edit", source])
         }
         Op::RebaseBranch { branch, onto } => git(&["rebase", onto, branch]),
         Op::InteractiveRebase { onto, items } => interactive_rebase(repo, env, onto, items),
@@ -466,6 +471,48 @@ mod apply_tests {
         let (before, _) = undoable(Op::DeleteBranches(vec!["yeni".into()]));
         restore(&before, false);
         assert_eq!(ref_state(&dir).unwrap(), before);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Merge fast-forward mümkünken de commit oluşturur; FastForward oluşturmaz, mümkün değilse reddeder.
+    #[test]
+    fn merge_creates_commit_and_fast_forward_does_not() {
+        let dir = std::env::temp_dir().join(format!("gc-merge-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        Repository::init(&dir).unwrap();
+        let env = GitEnv { identity: Some(("t".into(), "t@example.com".into())), ..GitEnv::default() };
+        let run = |op: Op| run_op(&dir, &env, &op).unwrap();
+        let commit = |n: &str| {
+            std::fs::write(dir.join(n), n).unwrap();
+            run(Op::StageAll);
+            run(Op::Commit { message: n.into(), amend: false, all: false });
+        };
+        let head = || {
+            let repo = Repository::open(&dir).unwrap();
+            let c = repo.head().unwrap().peel_to_commit().unwrap();
+            (c.summary().unwrap().unwrap().to_owned(), c.parent_count())
+        };
+
+        commit("ilk");
+        run(Op::CreateBranch { name: "development".into(), at: "HEAD".into(), checkout: true });
+        run(Op::CreateBranch { name: "release/1".into(), at: "HEAD".into(), checkout: true });
+        commit("ikinci");
+        run(Op::Checkout("development".into()));
+        run(Op::Merge("release/1".into()));
+        assert_eq!(head(), ("Merge branch 'release/1' into development".into(), 2));
+
+        run(Op::CheckoutAndMerge { target: "release/1".into(), source: "development".into() });
+        assert_eq!(head(), ("Merge branch 'development' into release/1".into(), 2));
+
+        run(Op::Checkout("development".into()));
+        run(Op::FastForward("release/1".into()));
+        assert_eq!(head(), ("Merge branch 'development' into release/1".into(), 2));
+
+        commit("yerel");
+        run(Op::Checkout("release/1".into()));
+        commit("ayrı");
+        assert!(run_op(&dir, &env, &Op::FastForward("development".into())).is_err());
+        assert_eq!(head(), ("ayrı".into(), 1));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
