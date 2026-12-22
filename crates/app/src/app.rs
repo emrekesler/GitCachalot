@@ -871,6 +871,18 @@ impl GcApp {
                                 t.selected = if s.has_wip() { Some(Oid::ZERO_SHA1) } else { s.head_id };
                                 details_for = t.selected.filter(|id| !id.is_zero());
                             }
+                            if let Some((row, head)) = t.snap.as_deref().and_then(|old| moved_head(old, &s)) {
+                                t.scroll_to = Some(row);
+                                // Yazılmakta olan commit (WIP) ve açık diff bozulmaz; onlarda yalnızca kaydırılır.
+                                let on_wip = t.selected == Some(Oid::ZERO_SHA1) && s.has_wip();
+                                if !on_wip && t.diff.is_none() && t.conflict.is_none() {
+                                    (t.multi, t.multi_changes) = (Vec::new(), None);
+                                    if t.selected != Some(head) {
+                                        (t.selected, t.details) = (Some(head), None);
+                                        details_for = Some(head);
+                                    }
+                                }
+                            }
                             if t.watcher.is_none() {
                                 let ctx = ctx.clone();
                                 let notify = move || {
@@ -2336,6 +2348,14 @@ fn op_label(op: &Op) -> String {
     }
 }
 
+/// Merge, rebase, commit, pull, checkout… sonrası HEAD yer değiştirdiyse yeni satırı ve commit'i.
+/// Yarım kalan (conflict'li) işlemde beklenir; işlem bitince odaklanılır.
+fn moved_head(old: &RepoSnapshot, new: &RepoSnapshot) -> Option<(usize, Oid)> {
+    let moved = old.head_id != new.head_id || old.op != RepoOp::None;
+    let head = new.head_id.filter(|_| moved && new.op == RepoOp::None)?;
+    Some((*new.index_of.get(&head)?, head))
+}
+
 fn overlay_text(op: &Op) -> Option<&'static str> {
     Some(match op {
         Op::Checkout(_) | Op::CheckoutRemote(_) | Op::CheckoutDetached(_) | Op::CreateBranch { checkout: true, .. } => tr("Checking out branch"),
@@ -2531,5 +2551,42 @@ fn open_terminal(dir: &Path) {
                 break;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Gerçek repoda: merge sonrası odak en üstteki merge commit'ine gider; HEAD değişmediyse yerinde kalır.
+    #[test]
+    fn merge_moves_focus_to_new_commit() {
+        let dir = std::env::temp_dir().join(format!("gc-moved-head-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let env = GitEnv { identity: Some(("t".into(), "t@example.com".into())), ..GitEnv::default() };
+        gc_git::init_repo(&dir, &env).unwrap();
+        let run = |op: Op| gc_git::run_op(&dir, &env, &op).unwrap();
+        let commit = |n: &str| {
+            std::fs::write(dir.join("f.txt"), n).unwrap();
+            run(Op::StageAll);
+            run(Op::Commit { message: n.into(), amend: false, all: false });
+        };
+        commit("a");
+        run(Op::CreateBranch { name: "hedef".into(), at: "HEAD".into(), checkout: false });
+        run(Op::CreateBranch { name: "kaynak".into(), at: "HEAD".into(), checkout: true });
+        commit("b");
+        run(Op::Checkout("hedef".into()));
+        let load = || gc_git::load(&dir, 100).unwrap();
+        let before = load();
+        run(Op::CreateBranch { name: "baska".into(), at: "HEAD".into(), checkout: false });
+        let same = load();
+        assert!(moved_head(&before, &same).is_none());
+        run(Op::Merge("kaynak".into()));
+        let after = load();
+        let (row, head) = moved_head(&same, &after).unwrap();
+        assert_eq!((row, after.commits[row].parents.len()), (0, 2));
+        assert_eq!(Some(head), after.head_id);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
