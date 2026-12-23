@@ -10,6 +10,7 @@ mod compare;
 mod conflict;
 mod diff;
 mod discard;
+mod fixup;
 mod history;
 mod ignore;
 mod ops;

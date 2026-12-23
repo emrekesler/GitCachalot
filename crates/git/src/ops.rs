@@ -126,6 +126,8 @@ pub enum Op {
     Commit { message: String, amend: bool, all: bool },
     /// Son commit'in yalnız mesajını değiştirir; stage'deki değişiklikler commit'e girmez.
     RewordHead(String),
+    /// Add the staged changes to this commit of the current branch; later commits are applied on top again.
+    AddToCommit(Oid),
     StashPush(Option<String>),
     /// Yalnız bu dosyanın (stage'deki ve edilmemiş) değişikliklerini stash'ler.
     StashFile { path: String, message: Option<String> },
@@ -197,7 +199,13 @@ impl Op {
                 | Op::Revert(_)
                 | Op::Reset { .. }
                 | Op::RewordHead(_)
+                | Op::AddToCommit(_)
         )
+    }
+
+    /// Undo/redo only moves the branch, so that the committed changes end up staged again.
+    pub fn soft_undo(&self) -> bool {
+        matches!(self, Op::Commit { .. } | Op::AddToCommit(_))
     }
 }
 
@@ -400,6 +408,7 @@ pub fn run_op(repo: &Path, env: &GitEnv, op: &Op) -> Result<String, OpError> {
             self::git(repo, env, false, &args, &[], Some(message.as_bytes()))
         }
         Op::RewordHead(message) => self::git(repo, env, false, &["commit", "--amend", "--only", "--allow-empty", "-F", "-"], &[], Some(message.as_bytes())),
+        Op::AddToCommit(id) => crate::fixup::add_to_commit(repo, env, *id),
         Op::StashPush(msg) => match msg {
             Some(m) => git(&["stash", "push", "-u", "-m", m]),
             None => git(&["stash", "push", "-u"]),

@@ -751,6 +751,19 @@ fn commit_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, c: &Commit, actions: &mut
         }
     });
     enabled_item(ui, t("Revert commit").into(), single, Action::Op(Op::Revert(c.id)), actions);
+    if snap.has_wip() {
+        let blocked = add_to_commit_blocked(snap, c.id);
+        let mut r = ui.add_enabled(blocked.is_none(), egui::Button::new(t("Add staged changes to this commit")));
+        if let Some(why) = blocked {
+            r = r.on_disabled_hover_text(why);
+        } else if is_pushed(snap, c.id) {
+            r = r.on_hover_text(t("This commit is already pushed: after changing it you'll need to force push."));
+        }
+        if r.clicked() {
+            actions.push(Action::Op(Op::AddToCommit(c.id)));
+            ui.close();
+        }
+    }
     ui.separator();
 
     let mut item = |ui: &mut egui::Ui, text: String, a: Action| {
@@ -835,6 +848,35 @@ fn rewrite_chain<'a>(snap: &'a RepoSnapshot, set: &[Oid]) -> Option<Vec<&'a Comm
         cur = c.parents[0];
     }
     Some(chain)
+}
+
+/// Is `id` in HEAD's history with no merge from it up to HEAD? Unlike `rewrite_chain`, the first commit counts too.
+fn linear_since(snap: &RepoSnapshot, id: Oid) -> bool {
+    let mut cur = snap.head_id;
+    while let Some(c) = cur.and_then(|c| snap.index_of.get(&c)).map(|&r| &snap.commits[r]) {
+        if c.parents.len() > 1 {
+            return false;
+        }
+        if c.id == id {
+            return true;
+        }
+        cur = c.parents.first().copied();
+    }
+    false
+}
+
+/// Why the staged changes can't be added to this commit; `None` if they can.
+fn add_to_commit_blocked(snap: &RepoSnapshot, id: Oid) -> Option<&'static str> {
+    if snap.op != RepoOp::None || snap.conflicts() > 0 {
+        Some(t("Resolve the conflicts or finish the operation in progress first."))
+    } else if snap.staged.is_empty() {
+        Some(t("Stage the changes you want to add first."))
+    } else if snap.head_id.is_some_and(|h| snap.index_of.contains_key(&h)) && !linear_since(snap, id) {
+        // With other branches in focus HEAD may not be loaded; the operation itself checks the history then.
+        Some(t("Only commits in the checked-out branch's history, with no merge commit after them, can be changed."))
+    } else {
+        None
+    }
 }
 
 fn todo(c: &Commit, action: TodoAction, message: String) -> TodoItem {
@@ -936,6 +978,52 @@ mod squash_tests {
         let plan: Vec<(TodoAction, &str, &str)> = items.iter().map(|i| (i.action, i.summary.as_str(), i.message.as_str())).collect();
         assert_eq!(plan, [(TodoAction::Reword, "b", "yeni b"), (TodoAction::Pick, "c", ""), (TodoAction::Pick, "d", "")]);
         assert!(!super::is_pushed(&snap, id("b")), "upstream yok");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod add_to_commit_tests {
+    use gc_git::{GitEnv, Op};
+
+    #[test]
+    fn offered_only_where_it_works() {
+        let dir = std::env::temp_dir().join(format!("gc-add-to-commit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let env = GitEnv { identity: Some(("t".into(), "t@example.com".into())), ..GitEnv::default() };
+        gc_git::init_repo(&dir, &env).unwrap();
+        let run = |op: Op| gc_git::run_op(&dir, &env, &op).unwrap();
+        let commit = |n: &str| {
+            std::fs::write(dir.join(n), n).unwrap();
+            run(Op::Commit { message: n.into(), amend: false, all: true });
+            gc_git::load(&dir, 100).unwrap().head_id.unwrap()
+        };
+        let blocked = |id| super::add_to_commit_blocked(&gc_git::load(&dir, 100).unwrap(), id).unwrap_or("");
+        let first = commit("a");
+        let main = gc_git::load(&dir, 100).unwrap().head_branch.unwrap();
+        run(Op::CreateBranch { name: "side".into(), at: "HEAD".into(), checkout: true });
+        let side = commit("s");
+        run(Op::Checkout(main));
+        let last = commit("b");
+
+        std::fs::write(dir.join("new"), "new").unwrap();
+        assert!(blocked(last).starts_with("Stage the changes"));
+        run(Op::StageAll);
+        assert_eq!((blocked(first), blocked(last)), ("", ""));
+        assert!(blocked(side).starts_with("Only commits"));
+        run(Op::CreateBranch { name: "old".into(), at: first.to_string(), checkout: false });
+        let focused = gc_git::load_focused(&dir, 100, &["refs/heads/old".into()]).unwrap();
+        assert_eq!(super::add_to_commit_blocked(&focused, first), None, "HEAD is out of focus");
+
+        run(Op::Commit { message: "new".into(), amend: false, all: true });
+        run(Op::Merge("side".into()));
+        std::fs::write(dir.join("new"), "newer").unwrap();
+        run(Op::StageAll);
+        let merge = gc_git::load(&dir, 100).unwrap().head_id.unwrap();
+        for id in [first, side, last, merge] {
+            assert!(blocked(id).starts_with("Only commits"));
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

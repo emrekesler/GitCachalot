@@ -1116,7 +1116,7 @@ impl GcApp {
                                     Op::RenameBranch(r) => Some(r.clone()),
                                     _ => None,
                                 };
-                                t.undo.push(UndoEntry { label: op_label(&op), before, after, soft: matches!(op, Op::Commit { .. }), rename });
+                                t.undo.push(UndoEntry { label: op_label(&op), before, after, soft: op.soft_undo(), rename });
                                 t.redo.clear();
                             }
                             self.status = Some((tf!("{op} done", op = op_label(&op)), false));
@@ -2811,6 +2811,7 @@ fn op_label(op: &Op) -> String {
         Op::Commit { amend: true, .. } => tr("Amend").into(),
         Op::RewordHead(_) => tr("Edit commit message").into(),
         Op::Commit { .. } => tr("Commit").into(),
+        Op::AddToCommit(id) => tf!("Add to commit {sha}", sha = short(*id)),
         Op::Ignore { pattern, .. } => tf!("Add {pattern} to .gitignore", pattern),
         Op::StashPush(_) | Op::StashFile { .. } => tr("Stash").into(),
         Op::StashApply(i, _) => tf!("Stash apply #{i}", i),
@@ -2837,6 +2838,7 @@ fn overlay_text(op: &Op) -> Option<&'static str> {
         Op::Rebase(_) | Op::RebaseBranch { .. } | Op::InteractiveRebase { .. } | Op::RebaseContinue | Op::RebaseSkip => tr("Rebasing"),
         Op::RebaseAbort | Op::MergeAbort | Op::SequenceAbort { .. } => tr("Aborting"),
         Op::Reset { .. } => tr("Resetting"),
+        Op::AddToCommit(_) => tr("Rewriting commits"),
         Op::DeleteRemoteBranch { .. } => tr("Deleting remote branch"),
         Op::Pull { .. } => tr("Pulling"),
         Op::FetchRemote(_) => tr("Fetching"),

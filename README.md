@@ -61,6 +61,7 @@ Open a file from the selected commit to compare both versions side by side. Here
 - **Interactive rebase** — reorder, pick, reword, edit, squash, fixup and drop commits visually.
 - **Merge conflict resolution** — side-by-side ours / theirs view with line numbers, per-conflict choices and an editable result; conflicted files are grouped at the top of the changes panel.
 - **Partial staging** — stage, unstage or discard single hunks or selected lines.
+- **Fix an earlier commit** — add the staged changes to an older commit from its menu; your files stay as they are.
 - **Restore a file** — bring back a single file as it was in any commit, or just before it.
 - **Discard all changes** — from the WIP row or the changes panel, with an optional backup in the stash list.
 - **Ignore files** — add an untracked file, its extension or its folder to `.gitignore` from the file menu.
