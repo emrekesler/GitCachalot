@@ -27,6 +27,7 @@ mod theme;
 #[cfg(test)]
 mod ui_tests;
 mod update;
+mod upstream;
 mod workspace;
 
 use eframe::egui;

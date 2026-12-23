@@ -51,7 +51,7 @@ Open a file from the selected commit to compare both versions side by side. Here
 ## Features
 
 - **Commit graph** — colored lanes, branch and tag labels, avatars, virtualized rendering for long histories.
-- **Branches** — checkout, create, rename, delete (single, a whole folder, or on the remote), clean up merged and orphaned ones together, drag a branch onto another to merge or rebase.
+- **Branches** — checkout, create, rename, choose the upstream, delete (single, a whole folder, or on the remote), clean up merged and orphaned ones together, drag a branch onto another to merge or rebase.
 - **Pull or push another branch** — fast-forward or push a branch from its menu without leaving the one you are on.
 - **Worktrees** — open a branch in its own folder and tab without leaving the one you are on, and remove it when you are done.
 - **Focus** — show the history of just one or a few branches in the graph.

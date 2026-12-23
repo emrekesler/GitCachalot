@@ -79,6 +79,43 @@ fn update_and_push_a_branch_without_checking_it_out() {
 }
 
 #[test]
+fn choose_and_remove_an_upstream() {
+    let home = Home::new();
+    let repo = Repo::new("upstream").with_origin();
+    repo.git(&["push", "-q", "origin", "main:dev", "main:topic"]);
+    repo.git(&["switch", "-q", "--no-track", "-c", "topic", "origin/main"]);
+    let upstream = |b: &str| repo.try_git(&["rev-parse", "--abbrev-ref", &format!("{b}@{{upstream}}")]).unwrap_or_default();
+    let mut app = home.open(&[&repo]);
+    app.menu_first(At::Sidebar, "topic", &["Set upstream…"]);
+    app.sees("It has no upstream now.");
+    app.sees("It will track origin/topic.");
+    app.type_text("dev");
+    app.steps(2);
+    app.sees("This remote branch has another name");
+    app.click_nth(At::Middle, "Set upstream", 1);
+    assert_eq!(upstream("topic"), "origin/dev");
+
+    app.menu_first(At::Sidebar, "topic", &["Set upstream…"]);
+    app.click_at(At::Middle, "No upstream");
+    app.click("Stop tracking");
+    assert_eq!(upstream("topic"), "");
+
+    // Undoing a rename must not bring back an upstream that was replaced since.
+    repo.git(&["branch", "--set-upstream-to=origin/topic", "topic"]);
+    app.refresh();
+    app.menu_first(At::Sidebar, "topic", &["Rename…"]);
+    app.fill(At::Middle, 0, "renamed");
+    app.click("Rename");
+    assert_eq!(upstream("renamed"), "");
+    app.menu_first(At::Sidebar, "renamed", &["Set upstream…"]);
+    app.type_text("dev");
+    app.steps(2);
+    app.click_nth(At::Middle, "Set upstream", 1);
+    app.click_at(At::Toolbar, "Undo");
+    assert_eq!(upstream("topic"), "origin/dev");
+}
+
+#[test]
 fn manage_remotes() {
     let home = Home::new();
     let repo = Repo::new("remotes").with_origin();

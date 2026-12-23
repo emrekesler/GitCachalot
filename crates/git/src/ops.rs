@@ -89,6 +89,8 @@ pub enum Op {
     DeleteTag { name: String, remote: Option<String> },
     /// Var olan bir branch'in üzerine yazmaz.
     RenameBranch(Rename),
+    /// `upstream`: the full ref to track (`refs/remotes/origin/x`); `None` stops tracking.
+    SetUpstream { branch: String, upstream: Option<String> },
     /// Fast-forward mümkün olsa da merge commit'i oluşturur.
     Merge(String),
     /// Commit oluşturmadan ilerletir; branch'ler ayrıldıysa git reddeder.
@@ -347,12 +349,16 @@ pub fn run_op(repo: &Path, env: &GitEnv, op: &Op) -> Result<String, OpError> {
         }
         Op::RestoreRename { rename: r, undo: true, .. } => {
             let out = rename_branch(repo, env, &r.to, &r.from)?;
-            if let Some(up) = &r.untrack {
+            // An upstream chosen after the rename stays.
+            if let Some(up) = &r.untrack
+                && matches!(crate::upstream::configured_upstream(repo, &r.from), Ok(None))
+            {
                 // Remote branch bu arada silinmiş (prune) olabilir; o zaman bağlanacak bir şey yok.
                 let _ = git(&["branch", &format!("--set-upstream-to={up}"), &r.from]);
             }
             Ok(out)
         }
+        Op::SetUpstream { branch, upstream } => crate::upstream::set_upstream(repo, env, branch, upstream.as_deref()),
         Op::Merge(b) => git(&["merge", "--no-ff", "--no-edit", b]),
         Op::FastForward(b) => git(&["merge", "--ff-only", b]),
         Op::Rebase(b) => git(&["rebase", b]),

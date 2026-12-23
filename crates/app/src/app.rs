@@ -24,6 +24,7 @@ use crate::avatar::Avatars;
 use crate::settings::{self, Section, SettingsAction, SettingsPage};
 use crate::start_page::{self, StartAction, StartCtx, WsView};
 use crate::update;
+use crate::upstream::{self, UpstreamDialog};
 use crate::workspace::{self, RepoInfo};
 use crate::i18n::{self, t as tr, Lang};
 use crate::tf;
@@ -107,6 +108,7 @@ pub enum Dialog {
     CreateBranch { at: String, at_label: String, name: String, checkout: bool },
     /// `upstream`: aynı adlı remote branch takip ediliyorsa adı; `untrack` yalnız o zaman sorulur.
     RenameBranch { from: String, name: String, upstream: Option<String>, untrack: bool },
+    Upstream(UpstreamDialog),
     ForcePush { set_upstream: Option<(String, String)> },
     /// Add a remote (`edit: None`) or edit one (`edit`: its current name and URL).
     Remote { edit: Option<(String, String)>, name: String, url: String },
@@ -2113,6 +2115,10 @@ impl GcApp {
                         Foot::None => {}
                     }
                 }
+                Dialog::Upstream(d) => {
+                    let snap = self.tabs.iter().find(|t| t.id == tab_id).and_then(|t| t.snap.as_deref());
+                    keep = d.show(ui, snap, actions);
+                }
                 Dialog::ForcePush { set_upstream } => {
                     dialog::head(ui, icons::WARNING, tr("Push rejected"), Some(tr("The remote has commits you don't have.")));
                     ui.label(tr("If you rebased, you can force push (--force-with-lease); it's still rejected if someone else pushed in the meantime. If unsure, pull (rebase) first."));
@@ -2956,6 +2962,8 @@ fn op_label(op: &Op) -> String {
         Op::PushTag { name, .. } => tf!("Push tag: {name}", name),
         Op::DeleteTag { name, .. } => tf!("Delete tag: {name}", name),
         Op::RenameBranch(r) => tf!("Rename branch: {from} → {to}", from = r.from, to = r.to),
+        Op::SetUpstream { branch, upstream: Some(up) } => tf!("Set upstream: {branch} → {upstream}", branch, upstream = upstream::plain(up)),
+        Op::SetUpstream { branch, upstream: None } => tf!("Stop tracking: {branch}", branch),
         Op::Merge(b) => tf!("Merge {branch}", branch = b),
         Op::FastForward(b) => tf!("Fast-forward to {branch}", branch = b),
         Op::Rebase(b) => tf!("Rebase onto {branch}", branch = b),

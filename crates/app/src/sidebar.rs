@@ -12,6 +12,7 @@ use crate::theme::{self, icons};
 use crate::github::{self, PullRequest};
 use crate::i18n::t;
 use crate::tf;
+use crate::upstream::UpstreamDialog;
 
 /// Ağaç fonksiyonlarına giden repo verisi.
 struct Cx<'a> {
@@ -696,6 +697,10 @@ pub fn branch_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, b: &Branch, actions: 
         let upstream = b.upstream.clone().filter(|u| snap.remotes.iter().any(|(r, _)| *u == format!("{r}/{name}")));
         let untrack = upstream.is_some();
         item(ui, t("Rename…").into(), Action::Dialog(Dialog::RenameBranch { from: name.clone(), name: name.clone(), upstream, untrack }));
+        if (!snap.remotes.is_empty() || b.upstream.is_some()) && ui.button(t("Set upstream…")).clicked() {
+            actions.push(Action::Dialog(Dialog::Upstream(UpstreamDialog::new(snap, name))));
+            ui.close();
+        }
     }
     if is_local {
         let delete = ui.add_enabled(!b.is_head && elsewhere.is_none(), egui::Button::new(t("Delete…")));

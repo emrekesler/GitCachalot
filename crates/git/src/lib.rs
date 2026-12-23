@@ -19,6 +19,7 @@ mod restore_file;
 mod snapshot;
 mod stash;
 mod sync;
+mod upstream;
 mod watch;
 mod worktree;
 
@@ -33,5 +34,6 @@ pub use git2::Oid;
 pub use ops::*;
 pub use rename_stash::stash_name;
 pub use snapshot::*;
+pub use upstream::{configured_upstream, Upstream};
 pub use watch::*;
 pub use worktree::*;
