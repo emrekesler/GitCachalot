@@ -20,6 +20,7 @@ mod snapshot;
 mod stash;
 mod sync;
 mod watch;
+mod worktree;
 
 pub use cleanup::*;
 pub use cli::*;
@@ -33,3 +34,4 @@ pub use ops::*;
 pub use rename_stash::stash_name;
 pub use snapshot::*;
 pub use watch::*;
+pub use worktree::*;

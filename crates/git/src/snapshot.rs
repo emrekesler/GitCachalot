@@ -1,3 +1,4 @@
+use crate::worktree::{load_worktrees, Worktree};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -109,6 +110,8 @@ pub struct RepoSnapshot {
     pub head_message: String,
     pub branches: Vec<Branch>,
     pub stashes: Vec<Stash>,
+    /// Every checkout of the repository; empty without linked worktrees.
+    pub worktrees: Vec<Worktree>,
     pub remotes: Vec<(String, String)>,
     /// `origin/HEAD`'in gösterdiği branch (PR base varsayılanı).
     pub default_branch: Option<String>,
@@ -135,6 +138,11 @@ impl RepoSnapshot {
 
     pub fn conflicts(&self) -> usize {
         self.unstaged.iter().filter(|f| f.change == Change::Conflicted).count()
+    }
+
+    /// The other worktree that has local `branch` checked out, if its folder exists.
+    pub fn worktree_of(&self, branch: &str) -> Option<&Worktree> {
+        self.worktrees.iter().find(|w| !w.current && !w.missing && w.branch.as_deref() == Some(branch))
     }
 
     pub fn current_branch(&self) -> Option<&Branch> {
@@ -177,6 +185,7 @@ pub fn load_focused(path: &Path, limit: usize, focused_refs: &[String]) -> Resul
         .and_then(|c| c.message().ok().map(str::to_owned))
         .unwrap_or_default();
 
+    let worktrees = load_worktrees(&repo, &workdir);
     let branches = load_branches(&repo)?;
     let mut refs: HashMap<Oid, Vec<RefLabel>> = HashMap::new();
     for b in &branches {
@@ -290,6 +299,7 @@ pub fn load_focused(path: &Path, limit: usize, focused_refs: &[String]) -> Resul
         head_message,
         branches,
         stashes,
+        worktrees,
         remotes,
         default_branch,
         commits,

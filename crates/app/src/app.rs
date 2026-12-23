@@ -70,6 +70,8 @@ pub enum Action {
     Dialog(Dialog),
     Copy(String),
     OpenFile(String),
+    /// Open another worktree of this repository in its own tab.
+    OpenWorktree(PathBuf),
 }
 
 /// Sürüklenen (veya üstüne bırakılan) branch.
@@ -111,6 +113,10 @@ pub enum Dialog {
     ConfirmDropStash(usize, Oid),
     /// `current`: the whole message as listed.
     RenameStash { index: usize, id: Oid, current: String, name: String },
+    /// `from`: the full ref the dialog was opened on; `must_create`: it can't be checked out as is.
+    /// `folder: None` follows the branch name.
+    AddWorktree { from: String, branch: String, must_create: bool, create: bool, name: String, folder: Option<String> },
+    ConfirmRemoveWorktree { worktree: gc_git::Worktree, removal: gc_git::WorktreeRemoval },
     StashFile { path: String, message: String },
     /// Geri alınamayan discard; `what` kullanıcıya gösterilir.
     ConfirmDiscard { what: String, op: Op },
@@ -155,9 +161,10 @@ pub struct TabUi {
     /// Kapalı bölüm ve klasörlerin anahtarları; varsayılan her şey açık (TAGS hariç, bkz. `is_open`).
     pub collapsed: HashSet<String>,
     /// Sol paneldeki bölümlerin bir önceki karedeki içerik yüksekliği (alan paylaştırma için).
-    pub section_h: [Option<f32>; 5],
+    pub section_h: [Option<f32>; 6],
     /// Ayraç sürüklenerek kullanıcının verdiği bölüm yükseklikleri.
-    pub section_user_h: [Option<f32>; 4],
+    /// Only the first four are saved to the settings.
+    pub section_user_h: [Option<f32>; 6],
 }
 
 impl TabUi {
@@ -434,7 +441,7 @@ impl GcApp {
         let t = &mut self.tabs[i].ui;
         t.collapsed = ui.collapsed_sections.iter().chain(folders).cloned().collect();
         t.path_view = ui.path_view;
-        t.section_user_h = ui.section_heights.map(|h| (h > 0.0).then_some(h));
+        t.section_user_h = saved_heights(ui.section_heights);
     }
 
     /// Aktif sekmedeki açma/kapama ve görünüm seçimlerini kalıcı tercihlere yazar; bölümler ve
@@ -458,7 +465,7 @@ impl GcApp {
                 next.collapsed_folders.insert(key, folders);
             }
             next.path_view = t.ui.path_view;
-            next.section_heights = t.ui.section_user_h.map(|h| h.unwrap_or(0.0));
+            next.section_heights = std::array::from_fn(|i| t.ui.section_user_h[i].unwrap_or(0.0));
             // Yalnız kullanıcı seçince: başka sekmede açık kalmış eski bir diff tercihi ezmesin.
             if let Some(dv) = &mut t.diff
                 && std::mem::take(&mut dv.view_changed)
@@ -474,7 +481,7 @@ impl GcApp {
         for (n, t) in self.tabs.iter_mut().enumerate() {
             if n != self.active {
                 t.ui.path_view = self.config.ui.path_view;
-                t.ui.section_user_h = self.config.ui.section_heights.map(|h| (h > 0.0).then_some(h));
+                t.ui.section_user_h = saved_heights(self.config.ui.section_heights);
                 if sections_changed {
                     t.ui.collapsed.retain(|k| !UiState::is_section(k));
                     t.ui.collapsed.extend(self.config.ui.collapsed_sections.iter().cloned());
@@ -816,6 +823,15 @@ impl GcApp {
         self.save_tabs();
     }
 
+    /// A removed worktree: close its tab and drop it from "Recent".
+    fn forget_folder(&mut self, path: &Path) {
+        self.config.profile_mut().recent_repos.retain(|p| p != path);
+        let active = self.tabs.get(self.active).map(|t| t.id);
+        self.tabs.retain(|t| t.workdir() != path);
+        self.active = active.and_then(|id| self.tab_index(id)).unwrap_or(0);
+        self.save_tabs();
+    }
+
     fn switch_profile(&mut self, i: usize) {
         self.save_tabs();
         self.config.active = i;
@@ -1122,6 +1138,23 @@ impl GcApp {
                                 t.redo.clear();
                             }
                             self.status = Some((tf!("{op} done", op = op_label(&op)), false));
+                            match &op {
+                                // Sol panel yenilensin, sonra yeni worktree kendi sekmesinde açılsın.
+                                Op::AddWorktree { path, .. } => {
+                                    self.reload(ctx, i);
+                                    self.open_repo(ctx, path.clone());
+                                    continue;
+                                }
+                                Op::RemoveWorktree { path, .. } => {
+                                    // Sekme kapanınca sıralar kayar.
+                                    self.forget_folder(path);
+                                    if let Some(i) = self.tab_index(tab) {
+                                        self.reload(ctx, i);
+                                    }
+                                    continue;
+                                }
+                                _ => {}
+                            }
                             if matches!(op, Op::Commit { .. }) {
                                 self.tabs[i].ui = TabUi { path_view: self.tabs[i].ui.path_view, collapsed: std::mem::take(&mut self.tabs[i].ui.collapsed), ..TabUi::default() };
                             }
@@ -1367,7 +1400,14 @@ impl GcApp {
                 }
                 self.reload(ctx, i);
             }
+            // A branch that another worktree holds can't be checked out here; go there instead.
+            Action::Op(Op::Checkout(b)) if t.snap.as_ref().is_some_and(|s| s.worktree_of(&b).is_some()) => {
+                if let Some(path) = t.snap.as_ref().and_then(|s| s.worktree_of(&b)).map(|w| w.path.clone()) {
+                    self.open_repo(ctx, path);
+                }
+            }
             Action::Op(op) => self.start_op(ctx, i, op),
+            Action::OpenWorktree(path) => self.open_repo(ctx, path),
             Action::Undo | Action::Redo => {
                 let undo = matches!(action, Action::Undo);
                 let entry = if undo { t.undo.last() } else { t.redo.last() };
@@ -2057,6 +2097,102 @@ impl GcApp {
                         }
                         Foot::Pick(_) => {
                             actions.push(Action::Op(Op::Pull { rebase: true }));
+                            keep = false;
+                        }
+                        Foot::Cancel => keep = false,
+                        Foot::None => {}
+                    }
+                }
+                Dialog::AddWorktree { from, branch, must_create, create, name, folder } => {
+                    dialog::head(ui, icons::TREE_STRUCTURE, tr("New worktree"), Some(tr("Work on a branch in its own folder, without leaving the one you're on.")));
+                    let snap = self.tabs.iter().find(|t| t.id == tab_id).and_then(|t| t.snap.as_deref());
+                    if !*must_create {
+                        ui.checkbox(create, tf!("Create a new branch from '{branch}'", branch));
+                    }
+                    if *create {
+                        if *must_create {
+                            ui.label(RichText::new(tf!("New branch from '{branch}'", branch)).color(theme::c().text_dim));
+                        }
+                        let field = ui.add(TextEdit::singleline(name).hint_text(tr("branch name, e.g. feature/PVF-1234")).desired_width(f32::INFINITY));
+                        if ui.memory(|m| m.focused().is_none()) {
+                            field.request_focus();
+                        }
+                    } else {
+                        ui.label(tf!("Branch: {branch}", branch));
+                    }
+                    let target = if *create { name.trim() } else { branch.as_str() };
+                    let main = snap.map(|s| s.worktrees.iter().find(|w| w.main).map_or(s.workdir.as_path(), |w| w.path.as_path()));
+                    let auto = main.map(|m| worktree_folder(m, target)).unwrap_or_default();
+                    let mut path = folder.clone().unwrap_or(auto);
+                    ui.add_space(6.0);
+                    ui.label(tr("Folder"));
+                    ui.horizontal(|ui| {
+                        if ui.add(TextEdit::singleline(&mut path).desired_width(420.0)).changed() {
+                            *folder = Some(path.clone());
+                        }
+                        if ui.button(tr("Choose…")).clicked()
+                            && let Some(d) = rfd::FileDialog::new().set_title(tr("Target folder")).pick_folder()
+                        {
+                            let leaf = Path::new(&path).file_name().map(|n| n.to_owned()).unwrap_or_default();
+                            *folder = Some(d.join(leaf).to_string_lossy().into_owned());
+                        }
+                    });
+                    let taken = *create && snap.is_some_and(|s| s.branches.iter().any(|b| b.remote.is_none() && b.name == target));
+                    let problem = if taken {
+                        Some(tr("A branch with this name already exists.").to_owned())
+                    } else if !target.is_empty() && !gc_git::valid_branch_name(target) {
+                        Some(tr("This isn't a valid branch name.").to_owned())
+                    } else if !Path::new(&path).is_absolute() {
+                        Some(tr("Enter a full folder path.").to_owned())
+                    } else if !is_free_folder(Path::new(&path)) {
+                        Some(tf!("{path} already exists", path))
+                    } else {
+                        None
+                    };
+                    if let Some(problem) = &problem {
+                        ui.label(RichText::new(problem).small().color(theme::c().red));
+                    }
+                    let ok = !target.is_empty() && problem.is_none() && !busy;
+                    match dialog::foot(ui, &[(tr("Create"), Kind::Primary, ok)], true) {
+                        Foot::Pick(_) => {
+                            let new_from = create.then(|| from.clone());
+                            actions.push(Action::Op(Op::AddWorktree { path: PathBuf::from(&path), branch: target.to_owned(), new_from }));
+                            keep = false;
+                        }
+                        Foot::Cancel => keep = false,
+                        Foot::None => {}
+                    }
+                }
+                Dialog::ConfirmRemoveWorktree { worktree, removal } => {
+                    let title = tf!("Remove worktree '{name}'?", name = worktree.folder_name());
+                    dialog::head(ui, icons::TRASH, &title, Some(&worktree.path.to_string_lossy()));
+                    if worktree.missing {
+                        ui.label(tr("Its folder no longer exists; only git's record of it is removed."));
+                    } else {
+                        ui.label(tr("The folder is deleted. Branches and their commits are kept."));
+                    }
+                    let dirty = removal.changes != Some(0);
+                    match removal.changes {
+                        Some(0) => {}
+                        Some(n) => dialog::warning(ui, &tf!("{n} uncommitted or untracked files or folders will be lost for good.", n)),
+                        None => dialog::warning(ui, tr("Couldn't check for uncommitted changes; anything in the folder will be lost.")),
+                    }
+                    if !removal.ignored.is_empty() {
+                        const SHOWN: usize = 8;
+                        let mut names = removal.ignored.iter().take(SHOWN).cloned().collect::<Vec<_>>().join(", ");
+                        if removal.ignored.len() > SHOWN {
+                            names.push_str(", …");
+                        }
+                        dialog::warning(ui, &tf!("Ignored files are deleted too: {names}", names));
+                    }
+                    if removal.orphaned {
+                        dialog::warning(ui, tr("It has commits on a detached HEAD that no branch or tag holds; they may be lost."));
+                    }
+                    let kind = if dirty || removal.orphaned || !removal.ignored.is_empty() { Kind::Danger } else { Kind::Primary };
+                    // Enter must not confirm the deletion of a folder.
+                    match dialog::foot(ui, &[(tr("Remove"), kind, !busy)], false) {
+                        Foot::Pick(_) => {
+                            actions.push(Action::Op(Op::RemoveWorktree { path: worktree.path.clone(), force: dirty }));
                             keep = false;
                         }
                         Foot::Cancel => keep = false,
@@ -2837,8 +2973,27 @@ fn op_label(op: &Op) -> String {
         Op::StashDrop(i, _) => tf!("Stash drop #{i}", i),
         Op::RenameStash { index, .. } => tf!("Rename stash #{i}", i = index),
         Op::RestoreFile { path, .. } => tf!("Restore file: {path}", path),
+        Op::AddWorktree { branch, .. } => tf!("Create worktree: {branch}", branch),
+        Op::RemoveWorktree { path, .. } => tf!("Remove worktree: {path}", path = path.display()),
         Op::Restore { label, .. } | Op::RestoreRename { label, .. } => label.clone(),
     }
+}
+
+fn saved_heights(saved: [f32; 4]) -> [Option<f32>; 6] {
+    std::array::from_fn(|i| saved.get(i).copied().filter(|h| *h > 0.0))
+}
+
+/// Next to the main checkout: `…/web` and branch `feature/x` give `…/web-feature-x`.
+fn worktree_folder(main: &Path, branch: &str) -> String {
+    let repo = main.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    // Characters that a branch name may have but Windows folder names may not.
+    let branch: String = branch.chars().map(|c| if matches!(c, '/' | '"' | '<' | '>' | '|') { '-' } else { c }).collect();
+    main.with_file_name(format!("{repo}-{branch}")).components().collect::<PathBuf>().to_string_lossy().into_owned()
+}
+
+/// git accepts a path that doesn't exist yet, or an empty folder.
+fn is_free_folder(path: &Path) -> bool {
+    !path.exists() || std::fs::read_dir(path).is_ok_and(|mut entries| entries.next().is_none())
 }
 
 /// Merge, rebase, commit, pull, checkout… sonrası HEAD yer değiştirdiyse yeni satırı ve commit'i.
@@ -2868,6 +3023,8 @@ fn overlay_text(op: &Op) -> Option<&'static str> {
         Op::Restore { undo: true, .. } | Op::RestoreRename { undo: true, .. } => tr("Undoing"),
         Op::Restore { undo: false, .. } | Op::RestoreRename { undo: false, .. } => tr("Redoing"),
         Op::StashPop(..) | Op::StashApply(..) => tr("Applying stash"),
+        Op::AddWorktree { .. } => tr("Creating worktree"),
+        Op::RemoveWorktree { .. } => tr("Removing worktree"),
         _ => return None,
     })
 }
@@ -3135,6 +3292,13 @@ fn open_terminal(dir: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn suggests_a_worktree_folder_next_to_the_main_checkout() {
+        let folder = worktree_folder(Path::new("/code/web/"), "feature/login");
+        assert_eq!(Path::new(&folder), Path::new("/code/web-feature-login"));
+        assert_eq!(saved_heights([0.0, 200.0, 0.0, 150.0]), [None, Some(200.0), None, Some(150.0), None, None]);
+    }
 
     #[test]
     fn remote_names_differing_in_case_count_as_taken() {

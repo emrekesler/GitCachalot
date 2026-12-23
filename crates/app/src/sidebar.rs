@@ -116,11 +116,14 @@ pub fn show(ui: &mut egui::Ui, snap: &RepoSnapshot, prs: &[PullRequest], prs_err
     let sections = [
         (Sec::Local, "sec:local", icons::LAPTOP, t("LOCAL"), locals.len()),
         (Sec::Remote, "sec:remote", icons::CLOUD, t("REMOTE"), remote_count),
+        (Sec::Worktree, "sec:worktree", icons::TREE_STRUCTURE, t("WORKTREES"), snap.worktrees.len()),
         (Sec::Stash, "sec:stash", icons::TRAY, t("STASHES"), snap.stashes.len()),
         (Sec::Pr, "sec:pr", icons::GIT_PULL_REQUEST, t("PULL REQUESTS"), prs.len()),
         // En sonda: altında ayraç olmadığı için elle ayarlanan yüksekliği (ayarlarda 4 tane) yok.
         (Sec::Tag, TAGS_SECTION, icons::TAG, t("TAGS"), tags.len()),
     ];
+    // Only repositories that use worktrees get the section.
+    let sections: Vec<_> = sections.into_iter().filter(|s| !matches!(s.0, Sec::Worktree) || s.4 > 0).collect();
     // Aramada kapalı bölümlerdeki eşleşmeleri de göster, kayıtlı tercihi koru.
     let reveal = |sec, count| filtering && count > 0 && matches!(sec, Sec::Local | Sec::Remote | Sec::Tag);
     let open: Vec<usize> = (0..sections.len()).filter(|&i| {
@@ -132,7 +135,10 @@ pub fn show(ui: &mut egui::Ui, snap: &RepoSnapshot, prs: &[PullRequest], prs_err
     let handles = open.len().saturating_sub(1) as f32 * HANDLE_H;
     let wants: Vec<f32> = open
         .iter()
-        .map(|&i| st.section_user_h.get(i).copied().flatten().unwrap_or_else(|| st.section_h[i].unwrap_or(f32::INFINITY).max(SECTION_MIN)))
+        .map(|&i| {
+            let slot = sections[i].0 as usize;
+            st.section_user_h[slot].unwrap_or_else(|| st.section_h[slot].unwrap_or(f32::INFINITY).max(SECTION_MIN))
+        })
         .collect();
     let heights = share_height(&wants, (body - handles).max(0.0));
     let last_open = open.last().copied();
@@ -148,11 +154,12 @@ pub fn show(ui: &mut egui::Ui, snap: &RepoSnapshot, prs: &[PullRequest], prs_err
             let out = area.show(ui, |ui| match sec {
                 Sec::Local => branch_tree(ui, st, "local", locals.iter().map(|b| (b.name.as_str(), *b)), 0, filtering, &cx, actions),
                 Sec::Remote => remote_tree(ui, st, &remotes, filtering, &cx, actions),
+                Sec::Worktree => worktree_list(ui, snap, actions),
                 Sec::Stash => stash_list(ui, snap, selected, actions),
                 Sec::Pr => pr_list(ui, &cx, prs_error, actions),
                 Sec::Tag => tag_list(ui, snap, &tags, selected, actions),
             });
-            st.section_h[i] = Some(out.content_size.y);
+            st.section_h[sec as usize] = Some(out.content_size.y);
             // Sonraki açık bölümle arasında sürüklenebilir ayraç.
             if n + 1 < open.len() {
                 let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), HANDLE_H), egui::Sense::drag());
@@ -160,7 +167,7 @@ pub fn show(ui: &mut egui::Ui, snap: &RepoSnapshot, prs: &[PullRequest], prs_err
                 let color = if resp.hovered() || resp.dragged() { theme::c().accent } else { theme::c().border };
                 ui.painter().rect_filled(rect.shrink2(vec2(0.0, 2.0)), 0.0, color);
                 if resp.dragged() {
-                    st.section_user_h[i] = Some((h + resp.drag_delta().y).max(SECTION_MIN));
+                    st.section_user_h[sec as usize] = Some((h + resp.drag_delta().y).max(SECTION_MIN));
                 }
             }
         }
@@ -178,6 +185,7 @@ enum Sec {
     Stash,
     Pr,
     Tag,
+    Worktree,
 }
 
 const HEADER_H: f32 = 30.0;
@@ -257,6 +265,61 @@ fn remote_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, name: &str, url: &str, ac
             actions.push(Action::Dialog(Dialog::ConfirmRemoveRemote { name: name.to_owned(), url: url.to_owned(), usage }));
         }
         ui.close();
+    }
+}
+
+/// Every checkout of the repository; double-click opens one in its own tab.
+fn worktree_list(ui: &mut egui::Ui, snap: &RepoSnapshot, actions: &mut Vec<Action>) {
+    for w in &snap.worktrees {
+        let name = w.folder_name();
+        let mut row = Row::new(&name, SIZE);
+        row.icon = if w.locked { icons::LOCK } else { icons::FOLDER };
+        if w.current {
+            row.bg = Some(theme::c().checked_out);
+            row.checked = true;
+            row.text_color = theme::c().text_strong;
+        }
+        let at = w.branch.clone().or_else(|| w.head.map(gc_git::short)).unwrap_or_default();
+        if w.missing {
+            row.text_color = theme::c().text_disabled;
+            row.right.push((t("missing").into(), theme::c().orange));
+        } else {
+            row.right.push((at.clone(), theme::c().text_dim));
+        }
+        let r = row.show(ui).on_hover_text(format!("{}\n{at}", w.path.display()));
+        if r.clicked()
+            && let Some(head) = w.head
+        {
+            actions.push(Action::Reveal(head));
+        }
+        let can_open = !w.current && !w.missing;
+        if r.double_clicked() && can_open {
+            actions.push(Action::OpenWorktree(w.path.clone()));
+        }
+        r.context_menu(|ui| {
+            let mut item = |ui: &mut egui::Ui, text: &str, a: Action| {
+                if ui.button(text).clicked() {
+                    actions.push(a);
+                    ui.close();
+                }
+            };
+            if can_open {
+                item(ui, t("Open in a tab"), Action::OpenWorktree(w.path.clone()));
+            }
+            if !w.missing {
+                item(ui, t("Open folder"), Action::OpenUrl(w.path.to_string_lossy().into_owned()));
+            }
+            item(ui, t("Copy path"), Action::Copy(w.path.to_string_lossy().into_owned()));
+            // git refuses to remove the main worktree and locked ones; the open one stays too.
+            if !w.main && !w.current && !w.locked {
+                ui.separator();
+                if ui.button(t("Remove…")).clicked() {
+                    let removal = gc_git::worktree_removal(&snap.workdir, w);
+                    actions.push(Action::Dialog(Dialog::ConfirmRemoveWorktree { worktree: w.clone(), removal }));
+                    ui.close();
+                }
+            }
+        });
     }
 }
 
@@ -436,7 +499,7 @@ fn branch_tree<'a>(
                     st.toggle(&dkey);
                 }
                 // Local klasör: içindeki branch'ler (checkout edilmiş olan hariç) tek onayla silinir.
-                let local: Vec<&Branch> = items.iter().map(|(_, b)| *b).filter(|b| b.remote.is_none() && !b.is_head).collect();
+                let local: Vec<&Branch> = items.iter().map(|(_, b)| *b).filter(|b| b.remote.is_none() && !b.is_head && cx.snap.worktree_of(&b.name).is_none()).collect();
                 if !local.is_empty() {
                     r.context_menu(|ui| {
                         if ui.button(format!("{} {}", icons::TRASH, tf!("Delete the {n} branches in this folder…", n = local.len()))).clicked() {
@@ -470,6 +533,9 @@ fn branch_row(ui: &mut egui::Ui, name: &str, b: &Branch, depth: usize, cx: &Cx, 
         row.right.push((icons::EYE.into(), theme::c().orange));
     } else if !snap.focused_refs.is_empty() {
         row.text_color = theme::c().text_disabled;
+    }
+    if b.remote.is_none() && snap.worktree_of(&b.name).is_some() {
+        row.right.push((icons::TREE_STRUCTURE.into(), theme::c().text_dim));
     }
     let pr = cx.pr_for(b);
     if let Some(pr) = pr {
@@ -571,12 +637,19 @@ pub fn branch_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, b: &Branch, actions: 
     }
     ui.separator();
     let is_local = b.remote.is_none();
+    let elsewhere = snap.worktree_of(name).filter(|_| is_local);
     if !b.is_head {
-        let checkout = if is_local { Op::Checkout(name.clone()) } else { Op::CheckoutRemote(name.clone()) };
-        item(ui, t("Checkout").into(), Action::Op(checkout));
+        match elsewhere {
+            Some(w) => item(ui, tf!("Open worktree '{name}'", name = w.folder_name()), Action::OpenWorktree(w.path.clone())),
+            None => {
+                let checkout = if is_local { Op::Checkout(name.clone()) } else { Op::CheckoutRemote(name.clone()) };
+                item(ui, t("Checkout").into(), Action::Op(checkout));
+            }
+        }
         if is_local {
             let (pull, push) = sync_actions(snap.remotes.iter().map(|(n, _)| n.as_str()), b);
-            if pull {
+            // Git doesn't move a branch that another worktree has checked out.
+            if pull && elsewhere.is_none() {
                 item(ui, tf!("Pull '{name}' (fast-forward)", name), Action::Op(Op::UpdateBranch(name.clone())));
             }
             if push {
@@ -591,6 +664,17 @@ pub fn branch_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, b: &Branch, actions: 
         item(ui, t("Push").into(), Action::PushCurrent);
         item(ui, t("Pull").into(), Action::Op(Op::Pull { rebase: false }));
     }
+    // A branch that is already checked out somewhere (or only exists on a remote) needs a new branch.
+    let must_create = !is_local || b.is_head || elsewhere.is_some();
+    let worktree = Dialog::AddWorktree {
+        from: format!("refs/{}/{name}", if is_local { "heads" } else { "remotes" }),
+        branch: name.clone(),
+        must_create,
+        create: must_create,
+        name: if is_local { String::new() } else { plain.to_owned() },
+        folder: None,
+    };
+    item(ui, t("Create worktree…").into(), Action::Dialog(worktree));
     if is_local && crate::hosting::repository(snap).is_some() {
         ui.separator();
         let pr = Dialog::CreatePr {
@@ -614,8 +698,9 @@ pub fn branch_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, b: &Branch, actions: 
         item(ui, t("Rename…").into(), Action::Dialog(Dialog::RenameBranch { from: name.clone(), name: name.clone(), upstream, untrack }));
     }
     if is_local {
-        let delete = ui.add_enabled(!b.is_head, egui::Button::new(t("Delete…")));
-        if delete.on_disabled_hover_text(t("You are on this branch; switch to another one to delete it")).clicked() {
+        let delete = ui.add_enabled(!b.is_head && elsewhere.is_none(), egui::Button::new(t("Delete…")));
+        let why = if b.is_head { t("You are on this branch; switch to another one to delete it") } else { t("Another worktree is on this branch; remove that worktree first") };
+        if delete.on_disabled_hover_text(why).clicked() {
             actions.push(delete_dialog(snap, &[b]));
             ui.close();
         }
@@ -727,6 +812,37 @@ mod tests {
         assert_eq!(share_height(&[50.0, f32::INFINITY], 300.0), vec![50.0, 250.0]);
         assert_eq!(share_height(&[f32::INFINITY, f32::INFINITY], 300.0), vec![150.0, 150.0]);
         assert_eq!(share_height(&[500.0, 100.0], 300.0), vec![200.0, 100.0]);
+    }
+
+    /// The WORKTREES section exists only with linked worktrees, and drawing it must not disturb the others.
+    #[test]
+    fn draws_worktree_section_only_when_there_are_worktrees() {
+        use eframe::egui;
+        use gc_git::{GitEnv, Op};
+
+        let root = std::env::temp_dir().join(format!("gc-worktree-section-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("repo");
+        std::fs::create_dir_all(&dir).unwrap();
+        let env = GitEnv { identity: Some(("t".into(), "t@example.com".into())), ..GitEnv::default() };
+        gc_git::init_repo(&dir, &env).unwrap();
+        let run = |op: Op| gc_git::run_op(&dir, &env, &op).unwrap();
+        std::fs::write(dir.join("a"), "a").unwrap();
+        run(Op::Commit { message: "a".into(), amend: false, all: true });
+        let draw = |snap: &gc_git::RepoSnapshot| {
+            let ctx = egui::Context::default();
+            let mut st = super::TabUi::default();
+            for _ in 0..2 {
+                ctx.run_ui(egui::RawInput::default(), |ui| super::show(ui, snap, &[], None, None, None, &mut st, &mut Vec::new()))
+                    .drop_without_applying_deltas();
+            }
+            st.section_h
+        };
+        assert!(draw(&gc_git::load(&dir, 10).unwrap())[5].is_none());
+        run(Op::AddWorktree { path: root.join("other"), branch: "other".into(), new_from: Some("HEAD".into()) });
+        let heights = draw(&gc_git::load(&dir, 10).unwrap());
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(heights[5].is_some_and(|h| h > 0.0) && heights[0].is_some_and(|h| h > 0.0));
     }
 
     /// Arayüzsüz çizim: TAGS kapalı ve açıkken sol panel sorunsuz çizilir, sıralama yeni commit önce.

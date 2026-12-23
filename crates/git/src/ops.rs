@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use git2::{BranchType, Oid, Repository, RepositoryState};
 
@@ -143,6 +143,10 @@ pub enum Op {
     StashApply(usize, Oid),
     StashPop(usize, Oid),
     StashDrop(usize, Oid),
+    /// Check `branch` out in a new folder. `new_from`: create the branch first, at this full ref.
+    AddWorktree { path: PathBuf, branch: String, new_from: Option<String> },
+    /// Deletes the folder; without `force` git refuses if it has uncommitted or untracked files.
+    RemoveWorktree { path: PathBuf, force: bool },
     /// Remote'taki branch'i siler. `expected`: remote-tracking ref'in kullanıcıya gösterilen ucu;
     /// remote o zamandan beri değiştiyse git işlemi reddeder.
     DeleteRemoteBranch { remote: String, branch: String, expected: Oid },
@@ -429,6 +433,25 @@ pub fn run_op(repo: &Path, env: &GitEnv, op: &Op) -> Result<String, OpError> {
             Some(m) => git(&["stash", "push", "-u", "-m", m]),
             None => git(&["stash", "push", "-u"]),
         },
+        Op::AddWorktree { path, branch, new_from } => {
+            let path = path.to_string_lossy();
+            match new_from {
+                None => git(&["worktree", "add", "--", &path, branch]),
+                Some(from) => {
+                    let track = if from.starts_with("refs/remotes/") { "--track" } else { "--no-track" };
+                    git(&["worktree", "add", track, "-b", branch, "--", &path, from])
+                }
+            }
+        }
+        Op::RemoveWorktree { path, force } => {
+            let path = path.to_string_lossy();
+            let mut args = vec!["worktree", "remove"];
+            if *force {
+                args.push("--force");
+            }
+            args.extend(["--", &path]);
+            git(&args)
+        }
         Op::DiscardAll { backup } => crate::discard::discard_all(repo, env, backup.as_deref()),
         Op::StashFile { path, message } => crate::stash::push_file(repo, env, path, message.as_deref()),
         Op::RenameStash { index, id, name } => crate::rename_stash::rename_stash(repo, *index, *id, name),
