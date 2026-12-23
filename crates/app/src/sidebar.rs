@@ -123,7 +123,10 @@ pub fn show(ui: &mut egui::Ui, snap: &RepoSnapshot, prs: &[PullRequest], prs_err
     let heights = share_height(&wants, (body - handles).max(0.0));
     let last_open = open.last().copied();
     for (i, &(sec, key, icon, title, count)) in sections.iter().enumerate() {
-        section_header(ui, st, key, icon, title, count, reveal(sec, count));
+        let header = section_header(ui, st, key, icon, title, count, reveal(sec, count));
+        if matches!(sec, Sec::Local) {
+            header.context_menu(|ui| cleanup_item(ui, snap, actions));
+        }
         if let Some(n) = open.iter().position(|&o| o == i) {
             let h = heights[n];
             let area = ScrollArea::vertical().id_salt(key).min_scrolled_height(h).max_height(h).auto_shrink([false, false]);
@@ -323,7 +326,7 @@ pub fn tag_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, name: &str, target: Oid,
     }
 }
 
-fn section_header(ui: &mut egui::Ui, st: &mut TabUi, key: &str, icon: &str, title: &str, count: usize, filtering: bool) {
+fn section_header(ui: &mut egui::Ui, st: &mut TabUi, key: &str, icon: &str, title: &str, count: usize, filtering: bool) -> egui::Response {
     let top = ui.cursor().top();
     // Full-width band: top-level folders share the header's indent and would look like sections.
     let band = egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=top + HEADER_H);
@@ -336,8 +339,19 @@ fn section_header(ui: &mut egui::Ui, st: &mut TabUi, key: &str, icon: &str, titl
     row.icon = icon;
     row.text_color = theme::c().text_strong;
     row.right.push((count, theme::c().text_dim));
-    if row.show(ui).clicked() && !filtering {
+    let r = row.show(ui);
+    if r.clicked() && !filtering {
         st.toggle(key);
+    }
+    r
+}
+
+fn cleanup_item(ui: &mut egui::Ui, snap: &RepoSnapshot, actions: &mut Vec<Action>) {
+    if ui.button(t("Clean up branches…")).clicked() {
+        let list = gc_git::stale_branches(&snap.workdir).map_err(|e| e.message().to_owned());
+        let items = list.map(|l| l.into_iter().map(|b| (b.clone(), b.suggested)).collect());
+        actions.push(Action::Dialog(Dialog::CleanupBranches(items)));
+        ui.close();
     }
 }
 
@@ -552,6 +566,9 @@ pub fn branch_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, b: &Branch, actions: 
     if is_local && !b.is_head && ui.button(t("Delete…")).clicked() {
         actions.push(delete_dialog(snap, &[b]));
         ui.close();
+    }
+    if is_local {
+        cleanup_item(ui, snap, actions);
     }
     if let Some((remote, branch)) = remote_of(snap.remotes.iter().map(|(n, _)| n.as_str()), b)
         && ui.button(tf!("Delete from '{remote}'…", remote)).clicked()

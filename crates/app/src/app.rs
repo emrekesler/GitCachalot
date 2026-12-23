@@ -113,6 +113,8 @@ pub enum Dialog {
     ConfirmDeleteRemoteBranch { name: String, remote: String, branch: String, expected: Oid, only_here: Option<usize>, tracking: Vec<String> },
     /// `unpushed`: hiçbir remote'ta olmayan commit sayısı; silme her durumda tek adımda yapılır.
     ConfirmDeleteBranches { names: Vec<String>, unpushed: usize },
+    /// Merged or orphaned local branches (or why they could not be read); the flag is whether the row is ticked.
+    CleanupBranches(Result<Vec<(gc_git::StaleBranch, bool)>, String>),
     InteractiveRebase { onto: String, items: Vec<TodoItem> },
     CreatePr { head: String, base: String, title: String, body: String, sending: bool },
     /// Yeni (`edit: None`) ya da var olan workspace; `all_profiles` değilse yalnız aktif profilde görünür.
@@ -2103,6 +2105,10 @@ impl GcApp {
                         Foot::None => {}
                     }
                 }
+                Dialog::CleanupBranches(items) => {
+                    let snap = self.tabs.iter().find(|t| t.id == tab_id).and_then(|t| t.snap.as_deref());
+                    keep = cleanup_dialog(ui, items, snap, actions);
+                }
                 Dialog::InteractiveRebase { onto, items } => {
                     keep = interactive_rebase_dialog(ui, onto, items, actions);
                 }
@@ -2725,6 +2731,65 @@ fn valid_remote_name(name: &str) -> bool {
         && !name.contains("..")
         && !name.contains("@{")
         && !name.contains(|c: char| c.is_whitespace() || c.is_control() || "~^:?*[\\/".contains(c))
+}
+
+fn cleanup_dialog(ui: &mut egui::Ui, items: &mut Result<Vec<(gc_git::StaleBranch, bool)>, String>, snap: Option<&RepoSnapshot>, actions: &mut Vec<Action>) -> bool {
+    let sub = tr("Branches that are merged, or whose remote branch was deleted. Fetch first for an up-to-date list.");
+    dialog::head(ui, icons::TRASH, tr("Clean up branches"), Some(sub));
+    let items = match items {
+        Ok(items) => items,
+        Err(e) => {
+            dialog::warning(ui, e);
+            return !matches!(dialog::foot(ui, &[], false), Foot::Cancel);
+        }
+    };
+    if items.is_empty() {
+        ui.label(tr("Nothing to clean up."));
+        return !matches!(dialog::foot(ui, &[], false), Foot::Cancel);
+    }
+    egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+        for (b, ticked) in items.iter_mut() {
+            ui.horizontal_wrapped(|ui| {
+                ui.checkbox(ticked, b.name.as_str());
+                let mut note = |text: &str, color| ui.label(RichText::new(text).small().color(color));
+                if b.merged {
+                    note(tr("merged"), theme::c().text_dim);
+                }
+                if b.gone {
+                    note(tr("remote branch deleted"), theme::c().text_dim);
+                }
+                if b.only_here > 0 {
+                    note(&tf!("{n} commits only here", n = b.only_here), theme::c().yellow);
+                }
+            });
+        }
+    });
+    let n = items.iter().filter(|(_, ticked)| *ticked).count();
+    let risky = items.iter().any(|(b, ticked)| *ticked && b.only_here > 0);
+    if risky {
+        ui.add_space(6.0);
+        // A squash or rebase merge looks like this too, so the choice stays with the user.
+        dialog::warning(ui, tr("Some ticked branches have commits that aren't merged or on any remote. They will be lost unless they were squash merged."));
+    }
+    let kind = if risky { Kind::Danger } else { Kind::Primary };
+    match dialog::foot(ui, &[(&tf!("Delete {n} branches", n), kind, n > 0)], false) {
+        Foot::Pick(_) => {
+            // Leave out a branch that moved or was checked out while the dialog was open.
+            let names: Vec<String> = items
+                .iter()
+                .filter(|(b, ticked)| {
+                    *ticked && snap.is_some_and(|s| s.branches.iter().any(|l| l.remote.is_none() && !l.is_head && l.name == b.name && l.target == b.target))
+                })
+                .map(|(b, _)| b.name.clone())
+                .collect();
+            if !names.is_empty() {
+                actions.push(Action::Op(Op::DeleteBranches(names)));
+            }
+            false
+        }
+        Foot::Cancel => false,
+        Foot::None => true,
+    }
 }
 
 /// Sıralama, eylem seçimi ve reword mesajı. `false` dönerse diyalog kapanır.

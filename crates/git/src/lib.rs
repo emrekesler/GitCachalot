@@ -4,6 +4,7 @@
 //! (`git2`) ile, yazma ve ağ işlemleri git CLI ile yapılır. Böylece hook'lar,
 //! imzalama ve credential davranışı gerçek git ile birebir aynı kalır.
 
+mod cleanup;
 mod cli;
 mod conflict;
 mod diff;
@@ -16,6 +17,7 @@ mod snapshot;
 mod stash;
 mod watch;
 
+pub use cleanup::*;
 pub use cli::*;
 pub use conflict::*;
 pub use diff::*;
