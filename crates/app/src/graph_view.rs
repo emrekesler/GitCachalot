@@ -13,6 +13,7 @@ use gc_graph::Row;
 use crate::app::{branch_dnd, Action, Dialog, DragBranch};
 use crate::avatar::{self, Avatars};
 use crate::commit_search::CommitSearch;
+use crate::hosting;
 use crate::i18n::t;
 use crate::tf;
 use crate::theme::{self, icons};
@@ -726,6 +727,28 @@ fn commit_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, c: &Commit, actions: &mut
     item(ui, t("Interactive rebase: commits after this one…").into(), Action::StartInteractive(sha.clone()));
     ui.separator();
     item(ui, t("Copy SHA").into(), Action::Copy(sha));
+    web_items(ui, snap, c.id, actions);
+}
+
+/// The commit's page on GitHub or Bitbucket; nothing when no remote is hosted there.
+fn web_items(ui: &mut egui::Ui, snap: &RepoSnapshot, id: Oid, actions: &mut Vec<Action>) {
+    // Reads the history, so it is worked out once per menu and not on every frame.
+    let tips: Vec<_> = snap.branches.iter().filter(|b| b.remote.is_some()).map(|b| b.target).collect();
+    let key = egui::Id::unique(("commit page", id, &snap.remotes, tips));
+    let Some((host, url)) = ui.data_mut(|d| d.get_temp_mut_or_insert_with(key, || hosting::commit_page(snap, id)).clone()) else { return };
+    let host = host.label();
+    let mut item = |ui: &mut egui::Ui, text: String, action: fn(String) -> Action| {
+        let r = ui.add_enabled(url.is_some(), egui::Button::new(text));
+        let r = r.on_disabled_hover_text(tf!("No known branch on {host} contains this commit; push it or fetch first.", host));
+        if r.clicked()
+            && let Some(url) = &url
+        {
+            actions.push(action(url.clone()));
+            ui.close();
+        }
+    };
+    item(ui, t("Copy link to commit").into(), Action::Copy);
+    item(ui, tf!("Open commit on {host}", host), Action::OpenUrl);
 }
 
 /// Birden çok commit seçiliyken menü: hepsini cherry-pick ve (mümkünse) tek commit'te birleştirme.
@@ -936,5 +959,50 @@ mod expand_refs_tests {
         let away = pos2(500.0, 400.0);
         frame(vec![egui::Event::PointerMoved(away)]);
         assert!(!frame(vec![egui::Event::PointerMoved(away)]).0);
+    }
+}
+
+#[cfg(test)]
+mod web_items_tests {
+    use super::*;
+
+    /// Clicks the `n`-th entry and returns what it asked for.
+    fn click(snap: &RepoSnapshot, id: Oid, n: usize) -> Vec<Action> {
+        let ctx = egui::Context::default();
+        let spacing = ctx.global_style().spacing.clone();
+        let pos = pos2(20.0, 9.0 + n as f32 * (spacing.interact_size.y + spacing.item_spacing.y));
+        let mut actions = Vec::new();
+        let press = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        for events in [vec![], vec![egui::Event::PointerMoved(pos)], vec![press(true)], vec![press(false)]] {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(600.0, 200.0))), events, ..Default::default() };
+            ctx.run_ui(input, |ui| web_items(ui, snap, id, &mut actions)).drop_without_applying_deltas();
+        }
+        actions
+    }
+
+    #[test]
+    fn copies_or_opens_the_page_only_once_pushed() {
+        let dir = std::env::temp_dir().join(format!("gc-web-items-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let env = gc_git::GitEnv { identity: Some(("t".into(), "t@example.com".into())), ..Default::default() };
+        gc_git::init_repo(&dir, &env).unwrap();
+        std::fs::write(dir.join("a"), "a").unwrap();
+        gc_git::run_op(&dir, &env, &Op::Commit { message: "a".into(), amend: false, all: true }).unwrap();
+        let git = |args: &[&str]| {
+            let mut cmd = env.command(&dir, false);
+            cmd.args(args);
+            assert!(gc_git::run(cmd, None).unwrap().ok);
+            gc_git::load(&dir, 10).unwrap()
+        };
+        let snap = git(&["remote", "add", "origin", "https://github.com/me/app.git"]);
+        let id = snap.head_id.unwrap();
+        assert!(click(&snap, id, 0).is_empty() && click(&snap, id, 1).is_empty());
+
+        let snap = git(&["update-ref", "refs/remotes/origin/main", &id.to_string()]);
+        let page = format!("https://github.com/me/app/commit/{id}");
+        assert!(matches!(&click(&snap, id, 0)[..], [Action::Copy(url)] if *url == page));
+        assert!(matches!(&click(&snap, id, 1)[..], [Action::OpenUrl(url)] if *url == page));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

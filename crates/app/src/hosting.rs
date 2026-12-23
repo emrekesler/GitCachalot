@@ -1,9 +1,20 @@
-use gc_git::RepoSnapshot;
+use gc_git::{Oid, RepoSnapshot};
+
+use crate::sidebar::remote_of;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Host {
     GitHub,
     Bitbucket,
+}
+
+impl Host {
+    pub fn label(self) -> &'static str {
+        match self {
+            Host::GitHub => "GitHub",
+            Host::Bitbucket => "Bitbucket",
+        }
+    }
 }
 
 pub fn primary(snap: &RepoSnapshot) -> Option<&(String, String)> {
@@ -12,6 +23,31 @@ pub fn primary(snap: &RepoSnapshot) -> Option<&(String, String)> {
 
 pub fn repository(snap: &RepoSnapshot) -> Option<(Host, String, String)> {
     parse(&primary(snap)?.1)
+}
+
+/// Where a commit can be seen in the browser: the first hosted remote (`origin` before the others) with a
+/// branch that contains it. The address is `None` while no such branch is known, because the page wouldn't
+/// exist; the whole result is `None` when no remote is hosted on a known site.
+pub fn commit_page(snap: &RepoSnapshot, id: Oid) -> Option<(Host, Option<String>)> {
+    let mut remotes: Vec<_> = snap.remotes.iter().filter_map(|(name, url)| Some((name.as_str(), parse(url)?))).collect();
+    remotes.sort_by_key(|(name, _)| *name != "origin");
+    let first = remotes.first()?.1.0;
+    let found = remotes.into_iter().find(|(name, _)| on_remote(snap, name, id));
+    Some(found.map_or((first, None), |(_, (host, owner, repo))| {
+        let url = match host {
+            Host::GitHub => format!("https://github.com/{owner}/{repo}/commit/{id}"),
+            Host::Bitbucket => format!("https://bitbucket.org/{owner}/{repo}/commits/{id}"),
+        };
+        (host, Some(url))
+    }))
+}
+
+/// Does a remote-tracking branch of `remote` contain the commit? Asked of the repository, not of the loaded
+/// commits: while a branch is in focus, the remote branches may not be among those.
+fn on_remote(snap: &RepoSnapshot, remote: &str, id: Oid) -> bool {
+    let names = || snap.remotes.iter().map(|(n, _)| n.as_str());
+    let tips: Vec<Oid> = snap.branches.iter().filter(|b| remote_of(names(), b).is_some_and(|(r, _)| r == remote)).map(|b| b.target).collect();
+    gc_git::is_contained(&snap.workdir, id, &tips).unwrap_or(false)
 }
 
 pub fn parse(url: &str) -> Option<(Host, String, String)> {
@@ -93,4 +129,68 @@ fn cloud_remotes() {
         "https://github.com/a/b/extra", "https://bitbucket.org/../user", "https://other.test/bitbucket.org/a/b"] {
         assert_eq!(parse(remote), None);
     }
+}
+
+#[test]
+fn commit_pages_exist_only_for_pushed_commits() {
+    use gc_git::{GitEnv, Op};
+    let dir = std::env::temp_dir().join(format!("gc-commit-page-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let env = GitEnv { identity: Some(("t".into(), "t@example.com".into())), ..GitEnv::default() };
+    gc_git::init_repo(&dir, &env).unwrap();
+    let git = |args: &[&str]| {
+        let mut cmd = env.command(&dir, false);
+        cmd.args(args);
+        let out = gc_git::run(cmd, None).unwrap();
+        assert!(out.ok, "{}", out.stderr);
+    };
+    let load = || gc_git::load(&dir, 100).unwrap();
+    let commit = |n: &str| {
+        std::fs::write(dir.join(n), n).unwrap();
+        gc_git::run_op(&dir, &env, &Op::Commit { message: n.into(), amend: false, all: true }).unwrap();
+        load().head_id.unwrap()
+    };
+    let track = |name: &str, id: Oid| git(&["update-ref", &format!("refs/remotes/{name}"), &id.to_string()]);
+    let page = |id| commit_page(&load(), id);
+
+    let base = commit("base");
+    git(&["branch", "side"]);
+    let old = commit("old");
+    git(&["checkout", "-q", "side"]);
+    let side = commit("side");
+    git(&["checkout", "-q", "-"]);
+    git(&["merge", "-q", "--no-ff", "-m", "merge", "side"]);
+    let merge = load().head_id.unwrap();
+    let local = commit("local");
+    std::fs::write(dir.join("wip"), "wip").unwrap();
+    assert_eq!(page(old), None);
+
+    // A remote on another site is passed over; its branches don't count for the others.
+    git(&["remote", "add", "elsewhere", "https://git.example.com/a/b.git"]);
+    track("elsewhere/main", local);
+    assert_eq!(page(old), None);
+    git(&["remote", "add", "fork", "git@bitbucket.org:team/web.git"]);
+    git(&["remote", "add", "origin", "git@github.com-work:me/app.git"]);
+    assert_eq!(page(old), Some((Host::GitHub, None)));
+
+    let github = |id| Some((Host::GitHub, Some(format!("https://github.com/me/app/commit/{id}"))));
+    let bitbucket = |id| Some((Host::Bitbucket, Some(format!("https://bitbucket.org/team/web/commits/{id}"))));
+    track("origin/feature/x", old);
+    assert_eq!((page(base), page(old)), (github(base), github(old)));
+    assert_eq!((page(side), page(merge)), (Some((Host::GitHub, None)), Some((Host::GitHub, None))));
+    // Only the fork has these; both parents of a pushed merge are there too. `origin` still comes first.
+    track("fork/main", merge);
+    assert_eq!((page(side), page(merge), page(old)), (bitbucket(side), bitbucket(merge), github(old)));
+    assert_eq!(page(local), Some((Host::GitHub, None)));
+
+    // With `side` in focus, the fork's branch that contains it is not in the graph.
+    let focused = gc_git::load_focused(&dir, 100, &["refs/heads/side".into()]).unwrap();
+    assert_eq!(commit_page(&focused, side), bitbucket(side));
+
+    // A remote whose name starts with another one's keeps its own branches (newer git refuses to add one).
+    git(&["config", "remote.origin/eu.url", "https://git.example.com/c/d.git"]);
+    track("origin/eu/main", local);
+    assert_eq!(page(local), Some((Host::GitHub, None)));
+    let _ = std::fs::remove_dir_all(&dir);
 }

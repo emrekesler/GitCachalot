@@ -1347,7 +1347,11 @@ impl GcApp {
                 self.load_diff(ctx, i);
             }
             Action::CloseDiff => t.diff = None,
-            Action::OpenUrl(url) => open_external(&url),
+            Action::OpenUrl(url) => {
+                if let Err(e) = launch_browser(&url) {
+                    self.status = Some((tf!("Couldn't open the browser: {e}", e), true));
+                }
+            }
             Action::LoadHistory | Action::LoadBlame => {
                 let Some((source, file)) = t.diff.as_ref().map(DiffView::origin) else { return };
                 let (tab, path, blame) = (t.id, t.workdir(), matches!(action, Action::LoadBlame));

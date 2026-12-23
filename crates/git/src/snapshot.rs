@@ -429,6 +429,17 @@ pub fn unpushed_count(path: &Path, ids: &[Oid]) -> Result<usize, git2::Error> {
     Ok(walk.count())
 }
 
+/// Is the commit one of `tips` or in the history of one?
+pub fn is_contained(path: &Path, id: Oid, tips: &[Oid]) -> Result<bool, git2::Error> {
+    let repo = Repository::open(path)?;
+    let mut walk = repo.revwalk()?;
+    walk.push(id)?;
+    for tip in tips {
+        walk.hide(*tip)?;
+    }
+    Ok(walk.next().is_none())
+}
+
 /// Yalnız `tag`'den ulaşılabilen (tag silinince geçmişten kaybolacak) commit sayısı.
 pub fn tag_only_count(path: &Path, tag: &str) -> Result<usize, git2::Error> {
     let repo = Repository::open(path)?;

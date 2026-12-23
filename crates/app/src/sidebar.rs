@@ -622,7 +622,7 @@ pub fn branch_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, b: &Branch, actions: 
 
 /// Remote-tracking branch'i (remote, branch) olarak böler. Remote adında `/` olabildiği için
 /// kayıtlı remote'lardan en uzun eşleşen seçilir.
-fn remote_of<'a>(remotes: impl Iterator<Item = &'a str>, b: &'a Branch) -> Option<(&'a str, &'a str)> {
+pub(crate) fn remote_of<'a>(remotes: impl Iterator<Item = &'a str>, b: &'a Branch) -> Option<(&'a str, &'a str)> {
     b.remote.as_ref()?;
     remotes
         .filter_map(|r| Some((r, b.name.strip_prefix(r)?.strip_prefix('/')?)))
