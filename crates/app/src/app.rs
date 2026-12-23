@@ -83,6 +83,13 @@ pub struct DragBranch {
     pub remote: bool,
 }
 
+/// A sidebar section being dragged by its header to another place in the list.
+pub struct DragSection {
+    pub key: &'static str,
+    pub icon: &'static str,
+    pub title: &'static str,
+}
+
 /// Branch sürükle-bırak: `can_start` ise sürükleme başlatır; başka branch bırakılınca seçenek penceresi.
 pub fn branch_dnd(ui: &egui::Ui, resp: &egui::Response, me: &DragBranch, can_start: bool, actions: &mut Vec<Action>) {
     if can_start && resp.drag_started() {
@@ -166,14 +173,21 @@ pub struct TabUi {
     /// Sol paneldeki bölümlerin bir önceki karedeki içerik yüksekliği (alan paylaştırma için).
     pub section_h: [Option<f32>; 6],
     /// Ayraç sürüklenerek kullanıcının verdiği bölüm yükseklikleri.
-    /// Only the first four are saved to the settings.
     pub section_user_h: [Option<f32>; 6],
+    /// Keys of the sidebar sections in the order the user dragged them into; empty is the default order.
+    pub section_order: Vec<String>,
 }
 
 impl TabUi {
     pub fn is_open(&self, key: &str) -> bool {
         // TAGS bölümü varsayılan olarak kapalı: kümede olması açık demek.
         self.collapsed.contains(key) == (key == TAGS_SECTION)
+    }
+
+    /// Clears what belonged to the commit just made; the layout stays as the user arranged it.
+    fn after_commit(&mut self) {
+        let old = std::mem::take(self);
+        *self = Self { path_view: old.path_view, collapsed: old.collapsed, section_user_h: old.section_user_h, section_order: old.section_order, ..Self::default() };
     }
 
     pub fn toggle(&mut self, key: &str) {
@@ -467,7 +481,8 @@ impl GcApp {
         let t = &mut self.tabs[i].ui;
         t.collapsed = ui.collapsed_sections.iter().chain(folders).cloned().collect();
         t.path_view = ui.path_view;
-        t.section_user_h = saved_heights(ui.section_heights);
+        t.section_user_h = saved_heights(ui);
+        t.section_order = ui.section_order.clone();
     }
 
     /// Aktif sekmedeki açma/kapama ve görünüm seçimlerini kalıcı tercihlere yazar; bölümler ve
@@ -492,6 +507,8 @@ impl GcApp {
             }
             next.path_view = t.ui.path_view;
             next.section_heights = std::array::from_fn(|i| t.ui.section_user_h[i].unwrap_or(0.0));
+            next.more_section_heights = std::array::from_fn(|i| t.ui.section_user_h[i + 4].unwrap_or(0.0));
+            next.section_order = t.ui.section_order.clone();
             // Yalnız kullanıcı seçince: başka sekmede açık kalmış eski bir diff tercihi ezmesin.
             if let Some(dv) = &mut t.diff
                 && std::mem::take(&mut dv.view_changed)
@@ -507,7 +524,8 @@ impl GcApp {
         for (n, t) in self.tabs.iter_mut().enumerate() {
             if n != self.active {
                 t.ui.path_view = self.config.ui.path_view;
-                t.ui.section_user_h = saved_heights(self.config.ui.section_heights);
+                t.ui.section_user_h = saved_heights(&self.config.ui);
+                t.ui.section_order = self.config.ui.section_order.clone();
                 if sections_changed {
                     t.ui.collapsed.retain(|k| !UiState::is_section(k));
                     t.ui.collapsed.extend(self.config.ui.collapsed_sections.iter().cloned());
@@ -1182,7 +1200,7 @@ impl GcApp {
                                 _ => {}
                             }
                             if matches!(op, Op::Commit { .. }) {
-                                self.tabs[i].ui = TabUi { path_view: self.tabs[i].ui.path_view, collapsed: std::mem::take(&mut self.tabs[i].ui.collapsed), ..TabUi::default() };
+                                self.tabs[i].ui.after_commit();
                             }
                         }
                         Err(e) => {
@@ -2909,12 +2927,15 @@ impl eframe::App for GcApp {
             }
         }
 
-        // Sürüklenen branch imlecin yanında etiket olarak görünür.
-        if let Some(drag) = egui::DragAndDrop::payload::<DragBranch>(&ctx)
+        // Sürüklenen branch ya da bölüm imlecin yanında etiket olarak görünür.
+        let dragged = egui::DragAndDrop::payload::<DragBranch>(&ctx)
+            .map(|b| format!("{}  {}", icons::GIT_BRANCH, b.name))
+            .or_else(|| egui::DragAndDrop::payload::<DragSection>(&ctx).map(|s| format!("{}  {}", s.icon, s.title)));
+        if let Some(label) = dragged
             && let Some(pos) = ctx.pointer_latest_pos()
         {
-            let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("drag_branch")));
-            let galley = painter.layout_no_wrap(format!("{}  {}", icons::GIT_BRANCH, drag.name), egui::FontId::proportional(13.0), Color32::WHITE);
+            let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("drag_label")));
+            let galley = painter.layout_no_wrap(label, egui::FontId::proportional(13.0), Color32::WHITE);
             let rect = egui::Rect::from_min_size(pos + vec2(16.0, 6.0), galley.size()).expand2(vec2(8.0, 4.0));
             painter.rect_filled(rect, 4.0, theme::c().accent.gamma_multiply(0.9));
             painter.galley(rect.min + vec2(8.0, 4.0), galley, Color32::WHITE);
@@ -3013,8 +3034,9 @@ fn op_label(op: &Op) -> String {
     }
 }
 
-fn saved_heights(saved: [f32; 4]) -> [Option<f32>; 6] {
-    std::array::from_fn(|i| saved.get(i).copied().filter(|h| *h > 0.0))
+fn saved_heights(ui: &UiState) -> [Option<f32>; 6] {
+    let mut saved = ui.section_heights.into_iter().chain(ui.more_section_heights);
+    std::array::from_fn(|_| saved.next().filter(|h| *h > 0.0))
 }
 
 /// Next to the main checkout: `…/web` and branch `feature/x` give `…/web-feature-x`.
@@ -3327,7 +3349,19 @@ mod tests {
     fn suggests_a_worktree_folder_next_to_the_main_checkout() {
         let folder = worktree_folder(Path::new("/code/web/"), "feature/login");
         assert_eq!(Path::new(&folder), Path::new("/code/web-feature-login"));
-        assert_eq!(saved_heights([0.0, 200.0, 0.0, 150.0]), [None, Some(200.0), None, Some(150.0), None, None]);
+        let ui = UiState { section_heights: [0.0, 200.0, 0.0, 150.0], more_section_heights: [180.0, 0.0], ..UiState::default() };
+        assert_eq!(saved_heights(&ui), [None, Some(200.0), None, Some(150.0), Some(180.0), None]);
+    }
+
+    #[test]
+    fn a_commit_clears_its_message_but_keeps_the_sidebar_layout() {
+        let order = vec![TAGS_SECTION.to_owned(), "sec:local".to_owned()];
+        let mut ui = TabUi { summary: "done".into(), amend: true, section_order: order.clone(), ..TabUi::default() };
+        ui.section_user_h[1] = Some(200.0);
+        ui.toggle("sec:pr");
+        ui.after_commit();
+        assert!(ui.summary.is_empty() && !ui.amend && !ui.is_open("sec:pr"));
+        assert_eq!((ui.section_order, ui.section_user_h[1]), (order, Some(200.0)));
     }
 
     #[test]

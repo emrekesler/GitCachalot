@@ -90,6 +90,11 @@ pub struct UiState {
     /// Sol paneldeki bölümlerin ayraç sürüklenerek verilen yükseklikleri (LOCAL, REMOTE, STASHES,
     /// PULL REQUESTS); 0 = ayarlanmadı (TOML dizide boş değer tutamıyor).
     pub section_heights: [f32; 4],
+    /// The same for TAGS and WORKTREES. A separate field: a longer `section_heights` could not be read
+    /// by older versions, nor the saved four by this one.
+    pub more_section_heights: [f32; 2],
+    /// Sidebar sections in the order the user dragged them into (`sec:local`, `sec:tag` …); empty is the default.
+    pub section_order: Vec<String>,
     /// Commit listesinde elle ayarlanan kolon genişlikleri (refs, graph, author, date, sha); 0 = otomatik.
     #[serde(default)]
     pub graph_columns: [f32; 5],
@@ -98,7 +103,7 @@ pub struct UiState {
 impl Default for UiState {
     fn default() -> Self {
         // STASHES varsayılan kapalı; GitKraken gibi alttaki yığında durur.
-        Self { collapsed_sections: vec!["sec:stash".into()], collapsed_folders: Default::default(), path_view: false, diff_full_file: false, diff_split: true, diff_ignore_ws: false, classic_graph: false, section_heights: [0.0; 4], graph_columns: [0.0; 5] }
+        Self { collapsed_sections: vec!["sec:stash".into()], collapsed_folders: Default::default(), path_view: false, diff_full_file: false, diff_split: true, diff_ignore_ws: false, classic_graph: false, section_heights: [0.0; 4], more_section_heights: [0.0; 2], section_order: Vec::new(), graph_columns: [0.0; 5] }
     }
 }
 
@@ -366,6 +371,9 @@ mod tests {
         let mut ui: UiState = toml::from_str("diff_split = false").unwrap();
         assert!(!ui.classic_graph && !ui.diff_split);
         assert_eq!(ui.graph_columns, [0.0; 5]);
+        assert!(ui.section_order.is_empty());
+        ui.section_order = vec!["sec:tag".into(), "sec:local".into()];
+        ui.more_section_heights = [180.0, 0.0];
         ui.classic_graph = true;
         ui.graph_columns = [120.0, 0.0, 88.0, 170.0, 16.0];
         ui.collapsed_folders.insert("repo".into(), vec!["local/fix/calendar".into(), "rem:origin/feature".into()]);

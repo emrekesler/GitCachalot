@@ -158,3 +158,31 @@ fn import_from_gitkraken() {
     app.done("Imported from GitKraken: Work");
     assert!(app.has(At::Toolbar, "imported"));
 }
+
+#[test]
+fn reorder_the_sidebar_sections() {
+    let home = Home::new();
+    let repo = Repo::new("order");
+    let mut app = home.open(&[&repo]);
+    let order = |app: &super::support::App| {
+        let mut titles: Vec<_> = app.items().into_iter().filter(|i| ["LOCAL", "REMOTE", "STASHES", "PULL REQUESTS", "TAGS"].contains(&i.text.as_str())).collect();
+        titles.sort_by(|a, b| a.rect.top().total_cmp(&b.rect.top()));
+        titles.into_iter().map(|i| i.text).collect::<Vec<_>>()
+    };
+    assert_eq!(order(&app), ["LOCAL", "REMOTE", "STASHES", "PULL REQUESTS", "TAGS"]);
+    let (tags, prs) = (app.item(At::Sidebar, "TAGS").rect.center(), app.item(At::Sidebar, "PULL REQUESTS").rect);
+    app.drag(tags, prs.center_top() + eframe::egui::vec2(0.0, 3.0));
+    let moved = ["LOCAL", "REMOTE", "STASHES", "TAGS", "PULL REQUESTS"];
+    assert_eq!(order(&app), moved);
+
+    // A commit and a restart leave it as it is; a click still folds the section.
+    repo.write("a.txt", "two\n");
+    app.refresh();
+    app.click_at(At::Middle, "// Changes");
+    app.commit("Second", "Stage Changes to Commit");
+    assert_eq!(order(&app), moved);
+    let mut app = app.restart();
+    assert_eq!(order(&app), moved);
+    app.click_at(At::Sidebar, "LOCAL");
+    assert!(!app.has(At::Sidebar, "main"));
+}

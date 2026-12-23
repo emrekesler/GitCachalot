@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use eframe::egui::{self, vec2, RichText, ScrollArea, Stroke, TextEdit};
 use gc_git::{Branch, Oid, Op, RefKind, RepoSnapshot};
 
-use crate::app::{branch_dnd, Action, Dialog, DragBranch, TabUi, TAGS_SECTION};
+use crate::app::{branch_dnd, Action, Dialog, DragBranch, DragSection, TabUi, TAGS_SECTION};
 use crate::compare;
 use crate::rows::Row;
 use crate::theme::{self, icons};
@@ -112,19 +112,22 @@ pub fn show(ui: &mut egui::Ui, snap: &RepoSnapshot, prs: &[PullRequest], prs_err
     }
     let remote_count: usize = remotes.values().map(Vec::len).sum();
 
-    // GitKraken gibi: sıra sabit; açık bölümler alanı paylaşır, boş kalan alan son açık bölümden
-    // sonra gelir (böylece ondan sonraki kapalı başlıklar alta yığılır).
+    // Varsayılan sıra; kullanıcı başlıkları sürükleyerek değiştirebilir. Açık bölümler alanı paylaşır,
+    // boş kalan alan son açık bölümden sonra gelir (böylece ondan sonraki kapalı başlıklar alta yığılır).
     let sections = [
         (Sec::Local, "sec:local", icons::LAPTOP, t("LOCAL"), locals.len()),
         (Sec::Remote, "sec:remote", icons::CLOUD, t("REMOTE"), remote_count),
         (Sec::Worktree, "sec:worktree", icons::TREE_STRUCTURE, t("WORKTREES"), snap.worktrees.len()),
         (Sec::Stash, "sec:stash", icons::TRAY, t("STASHES"), snap.stashes.len()),
         (Sec::Pr, "sec:pr", icons::GIT_PULL_REQUEST, t("PULL REQUESTS"), prs.len()),
-        // En sonda: altında ayraç olmadığı için elle ayarlanan yüksekliği (ayarlarda 4 tane) yok.
         (Sec::Tag, TAGS_SECTION, icons::TAG, t("TAGS"), tags.len()),
     ];
+    let order = section_order(&st.section_order, &sections.map(|s| s.1));
     // Only repositories that use worktrees get the section.
-    let sections: Vec<_> = sections.into_iter().filter(|s| !matches!(s.0, Sec::Worktree) || s.4 > 0).collect();
+    let mut sections: Vec<_> = sections.into_iter().filter(|s| !matches!(s.0, Sec::Worktree) || s.4 > 0).collect();
+    sections.sort_by_key(|s| order.iter().position(|k| *k == s.1));
+    // Read before the rows below are drawn: a branch row under the pointer clears any payload on release.
+    let dragged = egui::DragAndDrop::payload::<DragSection>(ui.ctx());
     // Aramada kapalı bölümlerdeki eşleşmeleri de göster, kayıtlı tercihi koru.
     let reveal = |sec, count| filtering && count > 0 && matches!(sec, Sec::Local | Sec::Remote | Sec::Tag);
     let open: Vec<usize> = (0..sections.len()).filter(|&i| {
@@ -132,20 +135,29 @@ pub fn show(ui: &mut egui::Ui, snap: &RepoSnapshot, prs: &[PullRequest], prs_err
         st.is_open(key) || reveal(sec, count)
     }).collect();
     let body = (ui.available_height() - HEADER_H * sections.len() as f32).max(0.0);
+    let last_open = open.last().copied();
     // Elle ayarlanan yükseklik önceliklidir; yoksa içerik kadar (önceki kare), ama en az SECTION_MIN.
+    // The last open section has no handle below it, so a height set while it was higher up is not used.
     let handles = open.len().saturating_sub(1) as f32 * HANDLE_H;
     let wants: Vec<f32> = open
         .iter()
         .map(|&i| {
             let slot = sections[i].0 as usize;
-            st.section_user_h[slot].unwrap_or_else(|| st.section_h[slot].unwrap_or(f32::INFINITY).max(SECTION_MIN))
+            st.section_user_h[slot].filter(|_| Some(i) != last_open).unwrap_or_else(|| st.section_h[slot].unwrap_or(f32::INFINITY).max(SECTION_MIN))
         })
         .collect();
     let heights = share_height(&wants, (body - handles).max(0.0));
-    let last_open = open.last().copied();
+    let mut tops = Vec::with_capacity(sections.len());
     for (i, &(sec, key, icon, title, count)) in sections.iter().enumerate() {
         let warning = fetch_error.filter(|_| matches!(sec, Sec::Remote));
+        tops.push(ui.cursor().top());
         let header = section_header(ui, st, key, icon, title, count, reveal(sec, count), warning);
+        if header.drag_started_by(egui::PointerButton::Primary) {
+            egui::DragAndDrop::set_payload(ui.ctx(), DragSection { key, icon, title });
+        }
+        if dragged.as_ref().is_some_and(|d| d.key == key) {
+            ui.painter().rect_filled(header.rect, 0.0, theme::c().panel.gamma_multiply(0.6));
+        }
         if matches!(sec, Sec::Local) {
             header.context_menu(|ui| cleanup_item(ui, snap, actions));
         }
@@ -177,6 +189,58 @@ pub fn show(ui: &mut egui::Ui, snap: &RepoSnapshot, prs: &[PullRequest], prs_err
             ui.add_space((ui.available_height() - after).max(0.0));
         }
     }
+
+    // With every section closed there is empty space below this; a drop there goes to the end too.
+    let bottom = ui.cursor().top();
+    if let Some(drag) = dragged
+        && let Some(from) = sections.iter().position(|s| s.1 == drag.key)
+        && let Some(pos) = ui.ctx().pointer_latest_pos()
+        && ui.max_rect().contains(pos)
+        && let Some(to) = drop_slot(&tops, bottom, from, pos.y)
+    {
+        let y = tops.get(to).copied().unwrap_or(bottom - 2.0);
+        ui.painter().hline(ui.max_rect().x_range(), y, Stroke::new(3.0, theme::c().accent));
+        if ui.input(|i| i.pointer.primary_released()) {
+            st.section_order = moved_section(&order, drag.key, sections.get(to).map(|s| s.1));
+        }
+    }
+}
+
+/// All section keys in the user's order. A key the saved order doesn't have (a section added in a
+/// later version) follows the section it follows by default; unknown and repeated keys are ignored.
+fn section_order(saved: &[String], default: &[&'static str]) -> Vec<&'static str> {
+    let mut order: Vec<&'static str> = Vec::with_capacity(default.len());
+    for key in saved.iter().filter_map(|s| default.iter().find(|k| *k == s)) {
+        if !order.contains(key) {
+            order.push(key);
+        }
+    }
+    for (i, key) in default.iter().enumerate() {
+        if !order.contains(key) {
+            let at = i.checked_sub(1).and_then(|p| order.iter().position(|k| *k == default[p])).map_or(0, |p| p + 1);
+            order.insert(at, key);
+        }
+    }
+    order
+}
+
+/// Index of the section a dragged one would land before (`tops.len()`: at the end), given the top of
+/// every section on screen and where the last one ends. `None` above the sections or where nothing would change.
+fn drop_slot(tops: &[f32], bottom: f32, from: usize, y: f32) -> Option<usize> {
+    if y < *tops.first()? {
+        return None;
+    }
+    let ends = tops.iter().skip(1).copied().chain([bottom]);
+    let to = tops.iter().zip(ends).filter(|(top, end)| (*top + end) / 2.0 < y).count();
+    (to != from && to != from + 1).then_some(to)
+}
+
+/// `order` with `key` moved right before `before`, or to the end.
+fn moved_section(order: &[&str], key: &str, before: Option<&str>) -> Vec<String> {
+    let mut out: Vec<String> = order.iter().filter(|k| **k != key).map(|k| (*k).to_owned()).collect();
+    let at = before.and_then(|b| out.iter().position(|k| k == b)).unwrap_or(out.len());
+    out.insert(at, key.to_owned());
+    out
 }
 
 #[derive(Clone, Copy)]
@@ -423,6 +487,7 @@ fn section_header(ui: &mut egui::Ui, st: &mut TabUi, key: &str, icon: &str, titl
     row.caret = Some(filtering || st.is_open(key));
     row.icon = icon;
     row.text_color = theme::c().text_strong;
+    row.sense = egui::Sense::click_and_drag();
     row.right.push((count, theme::c().text_dim));
     if warning.is_some() {
         row.after.push((icons::WARNING.into(), theme::c().red));
@@ -812,6 +877,38 @@ mod tests {
         assert_eq!(actions(&b), (false, false));
     }
 
+    const KEYS: [&str; 4] = ["a", "b", "c", "d"];
+
+    fn order(saved: &[&str]) -> String {
+        super::section_order(&saved.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>(), &KEYS).concat()
+    }
+
+    #[test]
+    fn saved_section_order_is_repaired() {
+        assert_eq!(order(&[]), "abcd");
+        assert_eq!(order(&["d", "c", "a", "b"]), "dcab");
+        assert_eq!(order(&["d", "zz", "d", "b", "a"]), "dbca", "unknown and repeated keys go, a missing one follows its neighbour");
+        assert_eq!(order(&["d", "c"]), "abdc");
+    }
+
+    #[test]
+    fn section_moves_next_to_the_drop_line() {
+        use super::{drop_slot, moved_section};
+        let moved = |key, before| moved_section(&KEYS, key, before).concat();
+        assert_eq!(moved("d", Some("c")), "abdc");
+        assert_eq!(moved("a", Some("c")), "bacd");
+        assert_eq!(moved("b", None), "acdb");
+
+        // The first section is open and tall, the others are only headers.
+        let slot = |from, y| drop_slot(&[100.0, 300.0, 330.0], 360.0, from, y);
+        assert_eq!(slot(2, 150.0), Some(0));
+        assert_eq!(slot(2, 250.0), Some(1));
+        assert_eq!(slot(0, 320.0), Some(2));
+        assert_eq!(slot(0, 350.0), Some(3));
+        assert_eq!((slot(1, 250.0), slot(1, 320.0)), (None, None), "both edges of the dragged section");
+        assert_eq!((slot(2, 90.0), slot(0, 700.0)), (None, Some(3)), "above and below the sections");
+    }
+
     #[test]
     fn small_sections_take_what_they_need() {
         assert_eq!(share_height(&[50.0, f32::INFINITY], 300.0), vec![50.0, 250.0]);
@@ -848,6 +945,57 @@ mod tests {
         let heights = draw(&gc_git::load(&dir, 10).unwrap());
         let _ = std::fs::remove_dir_all(&root);
         assert!(heights[5].is_some_and(|h| h > 0.0) && heights[0].is_some_and(|h| h > 0.0));
+    }
+
+    /// Drags the TAGS header, at the bottom of the panel, over the first branch in LOCAL.
+    #[test]
+    fn dragging_a_header_reorders_the_sections() {
+        use eframe::egui::{self, pos2, Event, Modifiers, PointerButton};
+        use gc_git::{GitEnv, Op};
+
+        let dir = std::env::temp_dir().join(format!("gc-section-drag-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let env = GitEnv { identity: Some(("t".into(), "t@example.com".into())), ..GitEnv::default() };
+        gc_git::init_repo(&dir, &env).unwrap();
+        std::fs::write(dir.join("a"), "a").unwrap();
+        gc_git::run_op(&dir, &env, &Op::Commit { message: "a".into(), amend: false, all: true }).unwrap();
+        let snap = gc_git::load(&dir, 10).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let (tags, branch) = (pos2(100.0, 785.0), pos2(100.0, 110.0));
+        let button = |button, pos, pressed| Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE };
+        // Returns the new order and whether TAGS was toggled.
+        let run = |with, middle: Vec<Event>| {
+            let ctx = egui::Context::default();
+            let mut st = super::TabUi::default();
+            let mut frames = vec![vec![], vec![Event::PointerMoved(tags)], vec![button(with, tags, true)]];
+            frames.extend(middle.into_iter().map(|e| vec![e]));
+            frames.push(vec![]);
+            for (i, events) in frames.into_iter().enumerate() {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(240.0, 800.0))),
+                    time: Some(i as f64 * 0.05),
+                    events,
+                    ..Default::default()
+                };
+                ctx.run_ui(input, |ui| super::show(ui, &snap, &[], None, None, None, &mut st, &mut Vec::new())).drop_without_applying_deltas();
+            }
+            (st.section_order.join(" "), st.is_open(super::TAGS_SECTION))
+        };
+        let left = PointerButton::Primary;
+        let moved = || Event::PointerMoved(branch);
+        let escape = Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+        let first = "sec:tag sec:local sec:remote sec:worktree sec:stash sec:pr";
+        assert_eq!(run(left, vec![moved(), moved(), button(left, branch, false)]), (first.into(), false));
+        assert_eq!(run(left, vec![button(left, tags, false)]), (String::new(), true), "a click still opens the section");
+        let below = pos2(100.0, 900.0);
+        assert_eq!(run(left, vec![moved(), Event::PointerMoved(below), button(left, below, false)]), (String::new(), false));
+        assert_eq!(run(left, vec![moved(), moved(), escape, button(left, branch, false)]), (String::new(), false));
+        let outside = pos2(500.0, 110.0);
+        assert_eq!(run(left, vec![moved(), Event::PointerMoved(outside), button(left, outside, false)]), (String::new(), false));
+        let right = PointerButton::Secondary;
+        assert_eq!(run(right, vec![moved(), moved(), button(right, branch, false)]), (String::new(), false));
     }
 
     /// Arayüzsüz çizim: TAGS kapalı ve açıkken sol panel sorunsuz çizilir, sıralama yeni commit önce.

@@ -54,6 +54,7 @@ Open a file from the selected commit to compare both versions side by side. Here
 - **Branches** — checkout, create, rename, choose the upstream, delete (single, a whole folder, or on the remote), clean up merged and orphaned ones together, drag a branch onto another to merge or rebase.
 - **Pull or push another branch** — fast-forward or push a branch from its menu without leaving the one you are on.
 - **Worktrees** — open a branch in its own folder and tab without leaving the one you are on, and remove it when you are done.
+- **Your own sidebar order** — drag a section header (LOCAL, REMOTE, TAGS…) to where you want it; the order is remembered.
 - **Focus** — show the history of just one or a few branches in the graph.
 - **Auto stash** — uncommitted changes that would block a checkout or pull are stashed and put back for you.
 - **Compare branches** — see the commits and files a branch adds since it split from another one, like a pull request, before you push or merge.
