@@ -33,7 +33,7 @@ impl Cx<'_> {
 const SIZE: f32 = 13.0;
 
 #[allow(clippy::too_many_arguments)]
-pub fn show(ui: &mut egui::Ui, snap: &RepoSnapshot, prs: &[PullRequest], prs_error: Option<&str>, selected: Option<Oid>, st: &mut TabUi, actions: &mut Vec<Action>) {
+pub fn show(ui: &mut egui::Ui, snap: &RepoSnapshot, prs: &[PullRequest], prs_error: Option<&str>, fetch_error: Option<&str>, selected: Option<Oid>, st: &mut TabUi, actions: &mut Vec<Action>) {
     let cx = Cx { snap, prs };
     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
     let f = st.filter.to_lowercase();
@@ -136,7 +136,8 @@ pub fn show(ui: &mut egui::Ui, snap: &RepoSnapshot, prs: &[PullRequest], prs_err
     let heights = share_height(&wants, (body - handles).max(0.0));
     let last_open = open.last().copied();
     for (i, &(sec, key, icon, title, count)) in sections.iter().enumerate() {
-        let header = section_header(ui, st, key, icon, title, count, reveal(sec, count));
+        let warning = fetch_error.filter(|_| matches!(sec, Sec::Remote));
+        let header = section_header(ui, st, key, icon, title, count, reveal(sec, count), warning);
         if matches!(sec, Sec::Local) {
             header.context_menu(|ui| cleanup_item(ui, snap, actions));
         }
@@ -339,7 +340,8 @@ pub fn tag_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, name: &str, target: Oid,
     }
 }
 
-fn section_header(ui: &mut egui::Ui, st: &mut TabUi, key: &str, icon: &str, title: &str, count: usize, filtering: bool) -> egui::Response {
+#[allow(clippy::too_many_arguments)]
+fn section_header(ui: &mut egui::Ui, st: &mut TabUi, key: &str, icon: &str, title: &str, count: usize, filtering: bool, warning: Option<&str>) -> egui::Response {
     let top = ui.cursor().top();
     // Full-width band: top-level folders share the header's indent and would look like sections.
     let band = egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=top + HEADER_H);
@@ -352,7 +354,13 @@ fn section_header(ui: &mut egui::Ui, st: &mut TabUi, key: &str, icon: &str, titl
     row.icon = icon;
     row.text_color = theme::c().text_strong;
     row.right.push((count, theme::c().text_dim));
-    let r = row.show(ui);
+    if warning.is_some() {
+        row.after.push((icons::WARNING.into(), theme::c().red));
+    }
+    let mut r = row.show(ui);
+    if let Some(error) = warning {
+        r = r.on_hover_text(format!("{}\n\n{error}", t("Auto fetch failed, so remote branches may be out of date.")));
+    }
     if r.clicked() && !filtering {
         st.toggle(key);
     }
@@ -700,7 +708,7 @@ mod tests {
             }
             assert_eq!(st.is_open(super::TAGS_SECTION), open);
             for _ in 0..2 {
-                ctx.run_ui(egui::RawInput::default(), |ui| super::show(ui, &snap, &[], None, None, &mut st, &mut Vec::new()))
+                ctx.run_ui(egui::RawInput::default(), |ui| super::show(ui, &snap, &[], None, Some("offline"), None, &mut st, &mut Vec::new()))
                     .drop_without_applying_deltas();
             }
         }

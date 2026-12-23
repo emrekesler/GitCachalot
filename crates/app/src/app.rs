@@ -206,6 +206,8 @@ pub struct RepoTab {
     pub redo: Vec<UndoEntry>,
     pr_generation: u64,
     last_fetch: Option<std::time::Instant>,
+    /// Why the last background fetch failed; shown on the REMOTE header until a fetch succeeds.
+    fetch_error: Option<String>,
     /// Held by network operations, so a fetch in the background and the user's pull or push don't collide.
     network: Arc<std::sync::Mutex<()>>,
     /// Desteklenen remote için açık PR'lar; alınamadıysa sebebi.
@@ -251,6 +253,7 @@ enum Msg {
     Blame { tab: u64, file: String, result: Result<(Vec<gc_git::BlameLine>, Vec<crate::highlight::Spans>), String> },
     /// Clone veya init bitti; başarılıysa repo sekmede açılır.
     RepoReady { path: PathBuf, result: Result<(), String> },
+    AutoFetched { tab: u64, error: Option<String> },
     /// Dosya izleyicisi: repoda değişiklik oldu.
     Changed { tab: u64 },
     /// Workspace klasörü tarandı.
@@ -396,6 +399,7 @@ impl GcApp {
             prs_error: None,
             pr_generation: 0,
             last_fetch: None,
+            fetch_error: None,
             network: Arc::default(),
             ui: TabUi::default(),
         });
@@ -891,11 +895,14 @@ impl GcApp {
         });
     }
 
-    /// Fetches the open tab's repo when its interval has passed. Failures stay silent (offline, not signed in):
-    /// a fetch by hand reports them. The file watcher refreshes the view.
+    /// Fetches the open tab's repo when its interval has passed. A failure (offline, not signed in) only marks the
+    /// REMOTE header. The file watcher refreshes the view.
     fn auto_fetch(&mut self, ctx: &egui::Context) {
         let every = std::time::Duration::from_secs(60 * u64::from(self.config.auto_fetch_minutes));
-        let Some(t) = self.tabs.get(self.active) else { return };
+        let Some(t) = self.tabs.get_mut(self.active) else { return };
+        if every.is_zero() {
+            t.fetch_error = None;
+        }
         if every.is_zero() || self.start_active || t.busy.is_some() || t.snap.as_deref().is_none_or(|s| s.remotes.is_empty()) {
             return;
         }
@@ -908,11 +915,14 @@ impl GcApp {
         let t = &mut self.tabs[self.active];
         t.last_fetch = Some(std::time::Instant::now());
         ctx.request_repaint_after(every);
-        let (path, network) = (t.workdir(), t.network.clone());
+        let (tab, path, network) = (t.id, t.workdir(), t.network.clone());
+        let (tx, ctx) = (self.tx.clone(), ctx.clone());
         std::thread::spawn(move || {
             // Already talking to the remote: the next round will do.
             if let Ok(_lock) = network.try_lock() {
-                let _ = gc_git::run_op(&path, &env, &Op::Fetch);
+                let error = gc_git::run_op(&path, &env, &Op::Fetch).err().map(|e| e.message);
+                let _ = tx.send(Msg::AutoFetched { tab, error });
+                ctx.request_repaint();
             }
         });
     }
@@ -1034,6 +1044,9 @@ impl GcApp {
                     match result {
                         Ok(_) => {
                             let t = &mut self.tabs[i];
+                            if matches!(op, Op::Fetch) {
+                                t.fetch_error = None;
+                            }
                             if let Op::Restore { undo, .. } | Op::RestoreRename { undo, .. } = &op {
                                 let (from, to) = if *undo { (&mut t.undo, &mut t.redo) } else { (&mut t.redo, &mut t.undo) };
                                 to.extend(from.pop());
@@ -1082,6 +1095,11 @@ impl GcApp {
                     }
                     Err(e) => self.status = Some((e, true)),
                 },
+                Msg::AutoFetched { tab, error } => {
+                    if let Some(i) = self.tab_index(tab) {
+                        self.tabs[i].fetch_error = error;
+                    }
+                }
                 Msg::Changed { tab } => {
                     let Some(i) = self.tab_index(tab) else { continue };
                     if i == self.active && !self.start_active {
@@ -2597,7 +2615,7 @@ impl eframe::App for GcApp {
                     .default_size(242.0)
                     .size_range(180.0..=(win_w * 0.3).max(200.0))
                     .frame(Frame::NONE.fill(theme::c().panel))
-                    .show_collapsible(ui, &mut !hide_tree, |ui| sidebar::show(ui, &snap, &tab.prs, tab.prs_error.as_deref(), tab.selected, &mut tab.ui, &mut actions));
+                    .show_collapsible(ui, &mut !hide_tree, |ui| sidebar::show(ui, &snap, &tab.prs, tab.prs_error.as_deref(), tab.fetch_error.as_deref(), tab.selected, &mut tab.ui, &mut actions));
                 egui::Panel::right("details")
                     .resizable(true)
                     .default_size(360.0)
