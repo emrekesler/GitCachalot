@@ -1570,7 +1570,12 @@ impl GcApp {
                 }
                 let free = t.busy.is_none();
                 let mut btn = |ui: &mut egui::Ui, label: &str, enabled: bool, op: Op| {
-                    if ui.add_enabled(free && enabled, egui::Button::new(label)).clicked() {
+                    let mut button = egui::Button::new(label);
+                    // The step that finishes the operation; opaque, so the banner's yellow doesn't show through.
+                    if matches!(op, Op::RebaseContinue | Op::MergeContinue) {
+                        button = button.fill(theme::c().panel.blend(theme::c().green.gamma_multiply(0.55)));
+                    }
+                    if ui.add_enabled(free && enabled, button).clicked() {
                         actions.push(Action::Op(op));
                     }
                 };
