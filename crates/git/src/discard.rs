@@ -13,7 +13,7 @@ fn error(message: impl Into<String>) -> OpError {
 }
 
 /// Runs git and returns only its stdout, untouched.
-fn stdout(workdir: &Path, env: &GitEnv, args: &[&str]) -> Result<String, OpError> {
+pub(crate) fn stdout(workdir: &Path, env: &GitEnv, args: &[&str]) -> Result<String, OpError> {
     let mut cmd = env.command(workdir, false);
     cmd.args(args);
     let out = run(cmd, None).map_err(|e| error(format!("Couldn't run git: {e}")))?;

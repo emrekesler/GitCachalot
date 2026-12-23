@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use git2::{BranchType, Oid, Repository, RepositoryState};
 
 use crate::cli::{run, slash, GitEnv, SEQ_EDITOR_ARG, TODO_ENV};
+use crate::discard::stdout;
 use crate::restore_file::restore_file;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -479,10 +480,20 @@ pub fn run_op(repo: &Path, env: &GitEnv, op: &Op) -> Result<String, OpError> {
 
 /// Leaves conflicted files alone: staging them would mark them resolved with the conflict markers still inside.
 fn stage_all(repo: &Path, env: &GitEnv) -> Result<String, OpError> {
-    let git = |args: &[&str]| git(repo, env, false, args, &[], None);
-    let conflicted = git(&["diff", "--name-only", "--diff-filter=U", "-z"])?;
-    let skip: Vec<String> = conflicted.split('\0').filter(|p| !p.is_empty()).map(|p| format!(":(top,exclude,literal){p}")).collect();
-    git(&with_paths(&["add", "-A", "--", ":/"], &skip))
+    let lib = |e: git2::Error| OpError { message: e.message().into(), rejected: false };
+    let index = Repository::open(repo).and_then(|r| r.index()).map_err(lib)?;
+    if !index.has_conflicts() {
+        return git(repo, env, false, &["add", "-A"], &[], None);
+    }
+    // The other files are named one by one: an `exclude` pathspec did not keep the conflicted ones out everywhere.
+    let mut conflicted = BTreeSet::new();
+    for c in index.conflicts().map_err(lib)? {
+        let c = c.map_err(lib)?;
+        conflicted.extend([c.ancestor, c.our, c.their].into_iter().flatten().map(|e| String::from_utf8_lossy(&e.path).into_owned()));
+    }
+    let changed = stdout(repo, env, &["ls-files", "-z", "--modified", "--deleted", "--others", "--exclude-standard"])?;
+    let paths: BTreeSet<String> = changed.split('\0').filter(|p| !p.is_empty() && !conflicted.contains(*p)).map(str::to_owned).collect();
+    git_on_files(repo, env, &["add", "-A"], &Vec::from_iter(paths))
 }
 
 /// Git's own `--autostash` reports conflicts from putting the changes back only in its output, not as a failure.
@@ -827,6 +838,7 @@ mod apply_tests {
         out(&["config", "core.autocrlf", "false"]);
 
         write("1\n2\n3\n4\n5\n6\n7\n");
+        std::fs::write(dir.join("gone.txt"), "x").unwrap();
         commit("base");
         let main = ref_state(&dir).unwrap().head.unwrap();
         run(Op::CreateBranch { name: "other".into(), at: "HEAD".into(), checkout: true }).unwrap();
@@ -856,12 +868,14 @@ mod apply_tests {
         assert!(e.message.starts_with("Checkout finished"), "{}", e.message);
         assert_eq!(ref_state(&dir).unwrap().head.as_deref(), Some("other"));
         std::fs::write(dir.join("a.txt"), "new").unwrap();
+        std::fs::remove_file(dir.join("gone.txt")).unwrap();
         let snap = crate::load(&dir, 10).unwrap();
         assert_eq!((snap.conflicts(), snap.unstaged[0].path.as_str()), (1, "f.txt"), "conflicted files come first");
         // Staging everything else doesn't mark the conflict as resolved, and it can't be committed by accident.
         run(Op::StageAll).unwrap();
         let snap = crate::load(&dir, 10).unwrap();
-        assert_eq!((snap.conflicts(), snap.staged[0].path.as_str()), (1, "a.txt"));
+        assert_eq!((snap.conflicts(), snap.unstaged.len()), (1, 1));
+        assert_eq!(snap.staged.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["a.txt", "gone.txt"]);
         assert!(run(Op::Commit { message: "x".into(), amend: false, all: true }).is_err());
         assert_eq!(out(&["stash", "list"]).lines().count(), 2);
         let _ = std::fs::remove_dir_all(&dir);
