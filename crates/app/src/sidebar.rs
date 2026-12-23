@@ -500,6 +500,12 @@ pub fn branch_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, b: &Branch, actions: 
         item(ui, t("Create pull request…").into(), Action::Dialog(pr));
     }
     ui.separator();
+    if is_local {
+        // Yalnız aynı adlı remote branch takip ediliyorsa sorulur.
+        let upstream = b.upstream.clone().filter(|u| snap.remotes.iter().any(|(r, _)| *u == format!("{r}/{name}")));
+        let untrack = upstream.is_some();
+        item(ui, t("Rename…").into(), Action::Dialog(Dialog::RenameBranch { from: name.clone(), name: name.clone(), upstream, untrack }));
+    }
     if is_local && !b.is_head && ui.button(t("Delete…")).clicked() {
         actions.push(delete_dialog(snap, &[b]));
         ui.close();

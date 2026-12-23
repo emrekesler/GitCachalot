@@ -49,6 +49,15 @@ pub enum ResetMode {
     Hard,
 }
 
+/// Local branch'i yeniden adlandırma.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rename {
+    pub from: String,
+    pub to: String,
+    /// Doluysa (ör. `origin/eski`) takip bırakılır: sonraki push yeni adla gider. Undo geri bağlar.
+    pub untrack: Option<String>,
+}
+
 /// UI'nın tetiklediği yazma işlemleri. Hepsi git CLI ile yürür.
 #[derive(Debug, Clone)]
 pub enum Op {
@@ -66,6 +75,8 @@ pub enum Op {
     PushTag { remote: String, name: String },
     /// `remote` verilirse tag önce oradan silinir (oradaki tag farklıysa hiçbir şey silinmez).
     DeleteTag { name: String, remote: Option<String> },
+    /// Var olan bir branch'in üzerine yazmaz.
+    RenameBranch(Rename),
     /// Fast-forward mümkün olsa da merge commit'i oluşturur.
     Merge(String),
     /// Commit oluşturmadan ilerletir; branch'ler ayrıldıysa git reddeder.
@@ -110,6 +121,9 @@ pub enum Op {
     /// Undo/Redo: local branch'leri ve HEAD'i `to` durumuna getirir. `soft`: commit geri alınınca
     /// değişiklikler stage'de kalsın diye `reset --soft`.
     Restore { label: String, to: RefState, soft: bool, undo: bool },
+    /// Rename'in Undo/Redo'su. `Restore` eski adı silip yeniden oluşturacağı için branch'in
+    /// config'i (upstream vb.) kaybolurdu; burada yine `git branch -m` kullanılır.
+    RestoreRename { label: String, rename: Rename, undo: bool },
 }
 
 /// Undo/Redo için HEAD ve local branch uçlarının anlık görüntüsü.
@@ -153,6 +167,7 @@ impl Op {
                 | Op::CheckoutDetached(_)
                 | Op::CreateBranch { .. }
                 | Op::DeleteBranches(_)
+                | Op::RenameBranch(_)
                 | Op::Merge(_)
                 | Op::FastForward(_)
                 | Op::Rebase(_)
@@ -270,6 +285,22 @@ pub fn run_op(repo: &Path, env: &GitEnv, op: &Op) -> Result<String, OpError> {
             }
             git(&["tag", "-d", "--", name])
         }
+        Op::RenameBranch(r) | Op::RestoreRename { rename: r, undo: false, .. } => {
+            let out = rename_branch(repo, env, &r.from, &r.to)?;
+            if r.untrack.is_some() {
+                // Takip bu arada kaldırılmış olabilir; rename yine de tamamlandı.
+                let _ = git(&["branch", "--unset-upstream", &r.to]);
+            }
+            Ok(out)
+        }
+        Op::RestoreRename { rename: r, undo: true, .. } => {
+            let out = rename_branch(repo, env, &r.to, &r.from)?;
+            if let Some(up) = &r.untrack {
+                // Remote branch bu arada silinmiş (prune) olabilir; o zaman bağlanacak bir şey yok.
+                let _ = git(&["branch", &format!("--set-upstream-to={up}"), &r.from]);
+            }
+            Ok(out)
+        }
         Op::Merge(b) => git(&["merge", "--no-ff", "--no-edit", b]),
         Op::FastForward(b) => git(&["merge", "--ff-only", b]),
         Op::Rebase(b) => git(&["rebase", b]),
@@ -362,6 +393,20 @@ fn delete_remote_tag(repo: &Path, env: &GitEnv, remote: &str, name: &str) -> Res
 /// Git'in kabul edeceği bir tag adı mı.
 pub fn valid_tag_name(name: &str) -> bool {
     !name.starts_with('-') && git2::Reference::is_valid_name(&format!("refs/tags/{name}"))
+}
+
+/// Var olan bir branch'in üzerine yazmaz. Yalnız harf büyüklüğü değişiyorsa (`Fix` → `fix`) Windows ve macOS'ta
+/// `-m` "already exists" der; o adda ayrı bir branch yoksa `-M` güvenlidir.
+fn rename_branch(repo: &Path, env: &GitEnv, from: &str, to: &str) -> Result<String, OpError> {
+    let git = |args: &[&str]| git(repo, env, false, args, &[], None);
+    let case_only = from.to_lowercase() == to.to_lowercase()
+        && !git(&["for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads"])?.lines().any(|b| b == to);
+    git(&["branch", if case_only { "-M" } else { "-m" }, "--", from, to])
+}
+
+/// Git'in branch adı kuralları (boşluk, `..`, baştaki `-` vb. reddedilir).
+pub fn valid_branch_name(name: &str) -> bool {
+    git2::Branch::name_is_valid(name).unwrap_or(false)
 }
 
 fn with_paths<'a>(head: &[&'a str], paths: &'a [String]) -> Vec<&'a str> {
@@ -776,5 +821,72 @@ mod apply_tests {
             assert!(!valid_tag_name(bad), "{bad:?}");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn renames_branch_and_restores_upstream_on_undo() {
+        let dir = std::env::temp_dir().join(format!("gc-rename-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let work = dir.join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let env = GitEnv { identity: Some(("t".into(), "t@example.com".into())), ..GitEnv::default() };
+        crate::init_repo(&work, &env).unwrap();
+        let run = |op: Op| run_op(&work, &env, &op);
+        let ok = |op: Op| run(op).unwrap();
+        let raw = |args: &[&str]| git(&work, &env, false, args, &[], None).unwrap();
+        std::fs::write(work.join("f.txt"), "a").unwrap();
+        ok(Op::Commit { message: "a".into(), amend: false, all: true });
+        ok(Op::CreateBranch { name: "old".into(), at: "HEAD".into(), checkout: true });
+        ok(Op::CreateBranch { name: "taken".into(), at: "HEAD".into(), checkout: false });
+        raw(&["init", "--bare", "-q", "../remote.git"]);
+        raw(&["remote", "add", "origin", "../remote.git"]);
+        ok(Op::Push { force: false, set_upstream: Some(("origin".into(), "old".into())) });
+        let upstream = |b: &str| crate::load(&work, 10).unwrap().branches.iter().find(|x| x.name == b).and_then(|x| x.upstream.clone());
+
+        // Var olan branch'in üzerine yazılmaz.
+        let clash = Rename { from: "old".into(), to: "taken".into(), untrack: None };
+        assert!(run(Op::RenameBranch(clash)).is_err());
+
+        let before = ref_state(&work).unwrap();
+        let r = Rename { from: "old".into(), to: "feature/new".into(), untrack: Some("origin/old".into()) };
+        ok(Op::RenameBranch(r.clone()));
+        let after = ref_state(&work).unwrap();
+        assert_eq!(after.head.as_deref(), Some("feature/new"));
+        assert!(!after.branches.contains_key("old"));
+        assert_eq!(upstream("feature/new"), None);
+
+        ok(Op::RestoreRename { label: String::new(), rename: r.clone(), undo: true });
+        assert_eq!(ref_state(&work).unwrap(), before);
+        assert_eq!(upstream("old").as_deref(), Some("origin/old"));
+
+        ok(Op::RestoreRename { label: String::new(), rename: r, undo: false });
+        assert_eq!(ref_state(&work).unwrap(), after);
+        assert_eq!(upstream("feature/new"), None);
+
+        // Takip korunursa upstream branch ile birlikte taşınır.
+        ok(Op::Checkout("taken".into()));
+        raw(&["branch", "--set-upstream-to=origin/old", "taken"]);
+        ok(Op::RenameBranch(Rename { from: "taken".into(), to: "kept".into(), untrack: None }));
+        assert_eq!(upstream("kept").as_deref(), Some("origin/old"));
+
+        // Yalnız harf büyüklüğü değişebilir; ayrı bir branch ise (büyük/küçük harfe duyarlı disk) üzerine yazılmaz.
+        let case = Rename { from: "kept".into(), to: "Kept".into(), untrack: None };
+        ok(Op::RenameBranch(case.clone()));
+        assert_eq!(ref_state(&work).unwrap().head.as_deref(), Some("Kept"));
+        assert_eq!(upstream("Kept").as_deref(), Some("origin/old"));
+        ok(Op::RestoreRename { label: String::new(), rename: case.clone(), undo: true });
+        assert_eq!(ref_state(&work).unwrap().head.as_deref(), Some("kept"));
+        if run(Op::CreateBranch { name: "Kept".into(), at: "HEAD".into(), checkout: false }).is_ok() {
+            assert!(run(Op::RenameBranch(case)).is_err());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn checks_branch_names() {
+        assert!(valid_branch_name("feature/x-1"));
+        for bad in ["", "a b", "-x", "a..b", "x/", "x.lock", "HEAD"] {
+            assert!(!valid_branch_name(bad), "{bad}");
+        }
     }
 }

@@ -96,6 +96,8 @@ pub enum Dialog {
     /// Bir branch başka bir branch'in üstüne bırakıldı.
     DropBranch { source: DragBranch, target: DragBranch },
     CreateBranch { at: String, at_label: String, name: String, checkout: bool },
+    /// `upstream`: aynı adlı remote branch takip ediliyorsa adı; `untrack` yalnız o zaman sorulur.
+    RenameBranch { from: String, name: String, upstream: Option<String>, untrack: bool },
     ForcePush { set_upstream: Option<(String, String)> },
     ConfirmDropStash(usize, Oid),
     /// Geri alınamayan discard; `what` kullanıcıya gösterilir.
@@ -199,6 +201,8 @@ pub struct UndoEntry {
     before: gc_git::RefState,
     after: gc_git::RefState,
     soft: bool,
+    /// Rename ise Undo/Redo ref durumunu geri yazmak yerine yeniden adlandırır.
+    rename: Option<gc_git::Rename>,
 }
 
 impl RepoTab {
@@ -964,14 +968,18 @@ impl GcApp {
                     match result {
                         Ok(_) => {
                             let t = &mut self.tabs[i];
-                            if let Op::Restore { undo, .. } = &op {
+                            if let Op::Restore { undo, .. } | Op::RestoreRename { undo, .. } = &op {
                                 let (from, to) = if *undo { (&mut t.undo, &mut t.redo) } else { (&mut t.redo, &mut t.undo) };
                                 to.extend(from.pop());
                             } else if let Some(before) = before
                                 && let Some(after) = gc_git::ref_state(&t.workdir())
                                 && before != after
                             {
-                                t.undo.push(UndoEntry { label: op_label(&op), before, after, soft: matches!(op, Op::Commit { .. }) });
+                                let rename = match &op {
+                                    Op::RenameBranch(r) => Some(r.clone()),
+                                    _ => None,
+                                };
+                                t.undo.push(UndoEntry { label: op_label(&op), before, after, soft: matches!(op, Op::Commit { .. }), rename });
                                 t.redo.clear();
                             }
                             self.status = Some((tf!("{op} done", op = op_label(&op)), false));
@@ -1204,7 +1212,10 @@ impl GcApp {
                     return;
                 }
                 let (label, to) = if undo { (tf!("Undo: {op}", op = e.label), e.before.clone()) } else { (tf!("Redo: {op}", op = e.label), e.after.clone()) };
-                let op = Op::Restore { label, to, soft: e.soft, undo };
+                let op = match &e.rename {
+                    Some(r) => Op::RestoreRename { label, rename: r.clone(), undo },
+                    None => Op::Restore { label, to, soft: e.soft, undo },
+                };
                 self.start_op(ctx, i, op);
             }
             Action::PushCurrent => match t.snap.as_deref().and_then(push_op) {
@@ -1809,6 +1820,37 @@ impl GcApp {
                         Foot::None => {}
                     }
                 }
+                Dialog::RenameBranch { from, name, upstream, untrack } => {
+                    dialog::head(ui, icons::GIT_BRANCH, tr("Rename branch"), Some(from));
+                    ui.add(TextEdit::singleline(name).desired_width(f32::INFINITY)).request_focus();
+                    let new = name.trim();
+                    let taken = self
+                        .tabs
+                        .iter()
+                        .find(|t| t.id == tab_id)
+                        .and_then(|t| t.snap.as_ref())
+                        .is_some_and(|s| s.branches.iter().any(|b| b.remote.is_none() && b.name == new && new != from));
+                    if taken {
+                        dialog::warning(ui, tr("A branch with this name already exists."));
+                    } else if !new.is_empty() && !gc_git::valid_branch_name(new) {
+                        dialog::warning(ui, tr("This isn't a valid branch name."));
+                    }
+                    if let Some(up) = upstream {
+                        ui.add_space(4.0);
+                        ui.checkbox(untrack, tf!("Stop tracking {upstream}, so the next push uses the new name", upstream = up));
+                        ui.label(RichText::new(tr("The branch on the remote isn't renamed or deleted.")).color(theme::c().text_dim));
+                    }
+                    let valid = new != from && !taken && gc_git::valid_branch_name(new);
+                    match dialog::foot(ui, &[(tr("Rename"), Kind::Primary, valid)], true) {
+                        Foot::Pick(_) => {
+                            let untrack = upstream.clone().filter(|_| *untrack);
+                            actions.push(Action::Op(Op::RenameBranch(gc_git::Rename { from: from.clone(), to: new.into(), untrack })));
+                            keep = false;
+                        }
+                        Foot::Cancel => keep = false,
+                        Foot::None => {}
+                    }
+                }
                 Dialog::ForcePush { set_upstream } => {
                     dialog::head(ui, icons::WARNING, tr("Push rejected"), Some(tr("The remote has commits you don't have.")));
                     ui.label(tr("If you rebased, you can force push (--force-with-lease); it's still rejected if someone else pushed in the meantime. If unsure, pull (rebase) first."));
@@ -2395,6 +2437,7 @@ fn op_label(op: &Op) -> String {
         Op::CreateTag { name, .. } => tf!("Create tag: {name}", name),
         Op::PushTag { name, .. } => tf!("Push tag: {name}", name),
         Op::DeleteTag { name, .. } => tf!("Delete tag: {name}", name),
+        Op::RenameBranch(r) => tf!("Rename branch: {from} → {to}", from = r.from, to = r.to),
         Op::Merge(b) => tf!("Merge {branch}", branch = b),
         Op::FastForward(b) => tf!("Fast-forward to {branch}", branch = b),
         Op::Rebase(b) => tf!("Rebase onto {branch}", branch = b),
@@ -2432,7 +2475,7 @@ fn op_label(op: &Op) -> String {
         Op::StashApply(i, _) => tf!("Stash apply #{i}", i),
         Op::StashPop(i, _) => tf!("Stash pop #{i}", i),
         Op::StashDrop(i, _) => tf!("Stash drop #{i}", i),
-        Op::Restore { label, .. } => label.clone(),
+        Op::Restore { label, .. } | Op::RestoreRename { label, .. } => label.clone(),
     }
 }
 
@@ -2456,8 +2499,8 @@ fn overlay_text(op: &Op) -> Option<&'static str> {
         Op::Push { .. } => tr("Pushing"),
         Op::PushTag { .. } => tr("Pushing"),
         Op::DeleteTag { remote: Some(_), .. } => tr("Deleting tag"),
-        Op::Restore { undo: true, .. } => tr("Undoing"),
-        Op::Restore { undo: false, .. } => tr("Redoing"),
+        Op::Restore { undo: true, .. } | Op::RestoreRename { undo: true, .. } => tr("Undoing"),
+        Op::Restore { undo: false, .. } | Op::RestoreRename { undo: false, .. } => tr("Redoing"),
         Op::StashPop(..) | Op::StashApply(..) => tr("Applying stash"),
         _ => return None,
     })
