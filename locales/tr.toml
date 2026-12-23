@@ -368,6 +368,8 @@
 "Diff View" = "Diff View"
 
 # ---- Conflict resolution ----
+"Conflicted Files" = "Conflicted Files"
+"Mark All Resolved" = "Mark All Resolved"
 "{done}/{total} conflicts chosen" = "{done}/{total} conflict seçildi"
 "Save and mark resolved" = "Kaydet ve çözüldü işaretle"
 "Writes the file and stages it" = "Dosyayı yazar ve stage'ler"

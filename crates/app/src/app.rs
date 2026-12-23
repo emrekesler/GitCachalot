@@ -914,6 +914,14 @@ impl GcApp {
                                     }
                                 }
                             }
+                            // New conflicts (merge, cherry-pick, rebase, stash pop…): show the changes with the conflicted files.
+                            if s.conflicts() > 0 && t.snap.as_deref().is_none_or(|old| old.conflicts() == 0) {
+                                (t.selected, t.details, t.diff) = (Some(Oid::ZERO_SHA1), None, None);
+                                (t.multi, t.multi_changes) = (Vec::new(), None);
+                                t.ui.collapsed.remove("sec:x");
+                                t.scroll_to = Some(0);
+                                details_for = None;
+                            }
                             if t.watcher.is_none() {
                                 let ctx = ctx.clone();
                                 let notify = move || {

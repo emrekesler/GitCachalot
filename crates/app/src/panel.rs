@@ -68,28 +68,39 @@ fn wip(ui: &mut egui::Ui, st: &mut TabUi, snap: &RepoSnapshot, open: Open, actio
                 }
             }
         });
-        for unstaged in [true, false] {
-            let (title, files, key) = if unstaged {
-                (t("Unstaged Files"), &snap.unstaged, "u")
-            } else {
-                (t("Staged Files"), &snap.staged, "s")
-            };
+        let (conflicted, rest) = snap.unstaged.split_at(snap.conflicts());
+        for (title, files, key) in [(t("Conflicted Files"), conflicted, "x"), (t("Unstaged Files"), rest, "u"), (t("Staged Files"), &snap.staged[..], "s")] {
+            let (conflict, unstaged) = (key == "x", key != "s");
+            if conflict && files.is_empty() {
+                continue;
+            }
             let skey = format!("sec:{key}");
             let open_section = st.is_open(&skey);
             let title = format!("{title} ({})", files.len());
             let mut header = Row::new(&title, SIZE);
             header.caret = Some(open_section);
             header.height = 32.0;
+            if conflict {
+                (header.icon, header.icon_color, header.text_color) = (icons::WARNING, theme::c().yellow, theme::c().yellow);
+            }
             let r = header.show(ui);
             if r.clicked() {
                 st.toggle(&skey);
             }
-            let (label, op) = if unstaged { (t("Stage All Changes"), Op::StageAll) } else { (t("Unstage All"), Op::UnstageAll) };
+            let (label, op) = match key {
+                "x" => (t("Mark All Resolved"), Op::Stage(files.iter().map(|f| f.path.clone()).collect())),
+                "u" => (t("Stage All Changes"), Op::StageAll),
+                _ => (t("Unstage All"), Op::UnstageAll),
+            };
             if !files.is_empty() {
                 let btn_rect = Rect::from_min_size(r.rect.right_top() + vec2(-150.0, 4.0), vec2(142.0, 24.0));
                 // Yerleşime girmeyen, sabit dikdörtgene çizilen düğme: egui düğmesi hover'da boyut değiştirip zıplıyordu.
                 let btn = ui.interact(btn_rect, r.id.with("all"), egui::Sense::click());
-                let (fill, border) = if unstaged { (theme::c().green.gamma_multiply(0.35), theme::c().green) } else { (theme::c().panel_hi, theme::c().border) };
+                let (fill, border) = match key {
+                    "x" => (theme::c().yellow.gamma_multiply(0.25), theme::c().yellow),
+                    "u" => (theme::c().green.gamma_multiply(0.35), theme::c().green),
+                    _ => (theme::c().panel_hi, theme::c().border),
+                };
                 let fill = if btn.hovered() { fill.gamma_multiply(1.4) } else { fill };
                 let p = ui.painter();
                 p.rect(btn_rect, 4.0, fill, Stroke::new(1.0, border), egui::StrokeKind::Inside);
@@ -117,16 +128,16 @@ fn toolbar_row(ui: &mut egui::Ui, st: &mut TabUi, lists: &[&[FileChange]], extra
         ui.add_space(8.0);
         extra(ui);
         if !st.path_view {
-            let any_closed = st.collapsed.iter().any(|k| ["u/", "s/", "c/"].iter().any(|p| k.starts_with(p)));
+            let any_closed = st.collapsed.iter().any(|k| ["u/", "s/", "c/", "x/"].iter().any(|p| k.starts_with(p)));
             let label = if any_closed { t("Expand All") } else { t("Collapse All") };
             if ui.add(Button::new(RichText::new(label).size(13.0)).frame(false)).clicked() {
                 if any_closed {
-                    st.collapsed.retain(|k| !(k.starts_with("u/") || k.starts_with("s/") || k.starts_with("c/")));
+                    st.collapsed.retain(|k| !["u/", "s/", "c/", "x/"].iter().any(|p| k.starts_with(p)));
                 } else {
                     for files in lists {
                         for f in *files {
                             for (i, _) in f.path.match_indices('/') {
-                                for prefix in ["u", "s", "c"] {
+                                for prefix in ["u", "s", "c", "x"] {
                                     st.collapsed.insert(format!("{prefix}/{}", &f.path[..i]));
                                 }
                             }
@@ -193,7 +204,7 @@ fn commit_box(ui: &mut egui::Ui, st: &mut TabUi, snap: &RepoSnapshot, actions: &
         (false, false) => tf!("Commit changes to {staged} files", staged),
     };
     let message = join_message(&st.summary, &st.body);
-    let enabled = !st.summary.trim().is_empty() && !(all && snap.unstaged.is_empty());
+    let enabled = !st.summary.trim().is_empty() && !(all && snap.unstaged.is_empty()) && snap.conflicts() == 0;
     let op = Op::Commit { message, amend: st.amend, all };
     let btn = Button::new(RichText::new(format!("{}  {label}", icons::GIT_COMMIT)).size(14.5))
         .fill(theme::c().green.gamma_multiply(if enabled { 0.55 } else { 0.18 }))

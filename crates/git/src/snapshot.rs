@@ -102,6 +102,7 @@ pub struct RepoSnapshot {
     pub time_graph: Option<gc_graph::Layout>,
     pub has_more: bool,
     pub refs: HashMap<Oid, Vec<RefLabel>>,
+    /// The first `conflicts()` files are the conflicted ones.
     pub unstaged: Vec<FileChange>,
     pub staged: Vec<FileChange>,
     pub op: RepoOp,
@@ -323,6 +324,8 @@ fn load_status(repo: &Repository) -> Result<(Vec<FileChange>, Vec<FileChange>), 
             unstaged.push(FileChange { path: path.to_owned(), change });
         }
     }
+    // Conflicted files first, so the panel can split them off as their own group.
+    unstaged.sort_by_key(|f| f.change != Change::Conflicted);
     Ok((unstaged, staged))
 }
 

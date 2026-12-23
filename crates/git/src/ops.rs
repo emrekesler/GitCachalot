@@ -361,7 +361,7 @@ pub fn run_op(repo: &Path, env: &GitEnv, op: &Op) -> Result<String, OpError> {
             git(&["reset", flag, &to.to_string()])
         }
         Op::Stage(paths) => files(&with_paths(&["add", "-A", "--"], paths)),
-        Op::StageAll => git(&["add", "-A"]),
+        Op::StageAll => stage_all(repo, env),
         Op::Unstage(paths) => files(&with_paths(&["restore", "--staged", "--"], paths)),
         Op::UnstageAll => git(&["reset", "-q"]),
         Op::TakeSide { path, ours } => {
@@ -391,7 +391,7 @@ pub fn run_op(repo: &Path, env: &GitEnv, op: &Op) -> Result<String, OpError> {
         Op::RestoreFile { path, from, before } => restore_file(repo, env, path, *from, *before),
         Op::Commit { message, amend, all } => {
             if *all {
-                git(&["add", "-A"])?;
+                stage_all(repo, env)?;
             }
             let mut args = vec!["commit", "-F", "-"];
             if *amend {
@@ -426,6 +426,14 @@ pub fn run_op(repo: &Path, env: &GitEnv, op: &Op) -> Result<String, OpError> {
         }
         Op::Restore { to, soft, .. } => restore(repo, env, to, *soft),
     }
+}
+
+/// Leaves conflicted files alone: staging them would mark them resolved with the conflict markers still inside.
+fn stage_all(repo: &Path, env: &GitEnv) -> Result<String, OpError> {
+    let git = |args: &[&str]| git(repo, env, false, args, &[], None);
+    let conflicted = git(&["diff", "--name-only", "--diff-filter=U", "-z"])?;
+    let skip: Vec<String> = conflicted.split('\0').filter(|p| !p.is_empty()).map(|p| format!(":(top,exclude,literal){p}")).collect();
+    git(&with_paths(&["add", "-A", "--", ":/"], &skip))
 }
 
 /// Git's own `--autostash` reports conflicts from putting the changes back only in its output, not as a failure.
@@ -760,7 +768,14 @@ mod apply_tests {
         let e = run(Op::Checkout("other".into())).unwrap_err();
         assert!(e.message.starts_with("Checkout finished"), "{}", e.message);
         assert_eq!(ref_state(&dir).unwrap().head.as_deref(), Some("other"));
-        assert_eq!(crate::load(&dir, 10).unwrap().conflicts(), 1);
+        std::fs::write(dir.join("a.txt"), "new").unwrap();
+        let snap = crate::load(&dir, 10).unwrap();
+        assert_eq!((snap.conflicts(), snap.unstaged[0].path.as_str()), (1, "f.txt"), "conflicted files come first");
+        // Staging everything else doesn't mark the conflict as resolved, and it can't be committed by accident.
+        run(Op::StageAll).unwrap();
+        let snap = crate::load(&dir, 10).unwrap();
+        assert_eq!((snap.conflicts(), snap.staged[0].path.as_str()), (1, "a.txt"));
+        assert!(run(Op::Commit { message: "x".into(), amend: false, all: true }).is_err());
         assert_eq!(out(&["stash", "list"]).lines().count(), 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
