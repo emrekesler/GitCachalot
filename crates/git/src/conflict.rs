@@ -1,6 +1,8 @@
 //! Çalışma dizinindeki çakışma işaretlerini (`<<<<<<<`, `|||||||`, `=======`, `>>>>>>>`)
 //! ayrıştırır ve seçimlere göre çözülmüş içeriği üretir. Satır sonları (CRLF) korunur.
 
+use std::ops::Range;
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Segment {
     Text(String),
@@ -126,6 +128,43 @@ pub fn resolve(segments: &[Segment], choices: &[Choice]) -> String {
     out
 }
 
+/// Where a conflict sits, as 0-based lines: its start in each side's file, and what it became in the result.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Place {
+    pub ours: usize,
+    pub theirs: usize,
+    /// Lines taken from ours, then from theirs; with nothing chosen the first is the whole marked block.
+    pub output: [Range<usize>; 2],
+}
+
+/// One entry per conflict, for the content `resolve` produces with the same choices.
+pub fn places(segments: &[Segment], choices: &[Choice]) -> Vec<Place> {
+    let lines = |s: &str| s.matches('\n').count();
+    let (mut ours, mut theirs, mut out) = (0, 0, 0);
+    let mut places = Vec::new();
+    for s in segments {
+        match s {
+            Segment::Text(t) => {
+                let n = lines(t);
+                (ours, theirs, out) = (ours + n, theirs + n, out + n);
+            }
+            Segment::Conflict(c) => {
+                let ch = choices.get(places.len()).copied().unwrap_or_default();
+                let first = match (ch.ours, ch.theirs) {
+                    (true, _) => lines(&c.ours),
+                    (false, true) => 0,
+                    (false, false) => lines(&c.raw),
+                };
+                let mid = out + first;
+                let end = mid + if ch.theirs { lines(&c.theirs) } else { 0 };
+                places.push(Place { ours, theirs, output: [out..mid, mid..end] });
+                (ours, theirs, out) = (ours + lines(&c.ours), theirs + lines(&c.theirs), end);
+            }
+        }
+    }
+    places
+}
+
 /// İçerikte hâlâ çakışma işareti var mı.
 pub fn has_markers(content: &str) -> bool {
     content.lines().any(|l| marker(l, "<<<<<<<").is_some() || marker(l, ">>>>>>>").is_some())
@@ -151,6 +190,17 @@ mod tests {
         let none = resolve(&segs, &[Choice::default()]);
         assert_eq!(none, FILE);
         assert!(has_markers(&none) && !has_markers(&resolve(&segs, &[both])));
+    }
+
+    #[test]
+    fn places_follow_the_choices() {
+        let segs = parse_conflicts("a\n<<<<<<< x\no1\no2\n=======\nt1\n>>>>>>> y\nb\n<<<<<<< x\no3\n=======\n>>>>>>> y\n");
+        let both = Choice { ours: true, theirs: true };
+        assert_eq!(
+            places(&segs, &[both, Choice::default()]),
+            [Place { ours: 1, theirs: 1, output: [1..3, 3..4] }, Place { ours: 4, theirs: 3, output: [5..9, 9..9] }]
+        );
+        assert_eq!(places(&segs, &[Choice { ours: false, theirs: true }, both])[0].output, [1..1, 1..2]);
     }
 
     #[test]
