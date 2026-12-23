@@ -245,6 +245,8 @@ pub struct OpError {
 pub fn run_op(repo: &Path, env: &GitEnv, op: &Op) -> Result<String, OpError> {
     let net = op.network();
     let git = |args: &[&str]| git(repo, env, net, args, &[], None);
+    // Dosya yolu alan komutlar: `[id].tsx` kalıp sayılıp `i.tsx`'e de dokunmasın.
+    let files = |args: &[&str]| git(&[&["--literal-pathspecs"], args].concat());
     // Seçilen stash hâlâ bu sırada mı? Değilse yanlış stash'e dokunmamak için dur.
     let stash = |i: &usize, id: &Oid| -> Result<String, OpError> {
         let name = format!("stash@{{{i}}}");
@@ -339,13 +341,13 @@ pub fn run_op(repo: &Path, env: &GitEnv, op: &Op) -> Result<String, OpError> {
             };
             git(&["reset", flag, &to.to_string()])
         }
-        Op::Stage(paths) => git(&with_paths(&["add", "-A", "--"], paths)),
+        Op::Stage(paths) => files(&with_paths(&["add", "-A", "--"], paths)),
         Op::StageAll => git(&["add", "-A"]),
-        Op::Unstage(paths) => git(&with_paths(&["restore", "--staged", "--"], paths)),
+        Op::Unstage(paths) => files(&with_paths(&["restore", "--staged", "--"], paths)),
         Op::UnstageAll => git(&["reset", "-q"]),
         Op::TakeSide { path, ours } => {
-            git(&["checkout", if *ours { "--ours" } else { "--theirs" }, "--", path])?;
-            git(&["add", "--", path])
+            files(&["checkout", if *ours { "--ours" } else { "--theirs" }, "--", path])?;
+            files(&["add", "--", path])
         }
         Op::ApplyPatch { patch, cached, reverse } => {
             let mut args = vec!["apply", "--recount", "--whitespace=nowarn"];
@@ -357,8 +359,8 @@ pub fn run_op(repo: &Path, env: &GitEnv, op: &Op) -> Result<String, OpError> {
             }
             self::git(repo, env, false, &args, &[], Some(patch.as_bytes()))
         }
-        Op::Discard { path, untracked: true } => git(&["clean", "-f", "--", path]),
-        Op::Discard { path, untracked: false } => git(&["restore", "--worktree", "--", path]),
+        Op::Discard { path, untracked: true } => files(&["clean", "-f", "--", path]),
+        Op::Discard { path, untracked: false } => files(&["restore", "--worktree", "--", path]),
         Op::Ignore { pattern, path } => {
             let fail = |message: String| OpError { message, rejected: false };
             crate::ignore::append_ignore(repo, pattern).map_err(fail)?;
@@ -833,6 +835,83 @@ mod apply_tests {
         let work = std::fs::read_to_string(&file).unwrap().replace('\r', "");
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(work, "A\nb\nc\nd\n");
+    }
+
+    /// `[id].txt` git'e kalıp olarak gitmez: `i.txt` ve `d.txt` etkilenmez.
+    fn glob_repo(name: &str) -> (std::path::PathBuf, GitEnv) {
+        let dir = std::env::temp_dir().join(format!("gc-glob-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        Repository::init(&dir).unwrap().config().unwrap().set_bool("core.autocrlf", false).unwrap();
+        let env = GitEnv { identity: Some(("t".into(), "t@example.com".into())), ..GitEnv::default() };
+        for f in ["[id].txt", "i.txt"] {
+            std::fs::write(dir.join(f), "base\n").unwrap();
+        }
+        run_op(&dir, &env, &Op::Commit { message: "base".into(), amend: false, all: true }).unwrap();
+        (dir, env)
+    }
+
+    #[test]
+    fn discard_leaves_files_matching_the_name_as_a_glob() {
+        let (dir, env) = glob_repo("discard");
+        let run = |op: Op| run_op(&dir, &env, &op).unwrap();
+        let read = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap();
+        for f in ["[id].txt", "i.txt", "[n].txt", "n.txt"] {
+            std::fs::write(dir.join(f), "mine\n").unwrap();
+        }
+        run(Op::Discard { path: "[id].txt".into(), untracked: false });
+        assert_eq!((read("[id].txt"), read("i.txt")), ("base\n".into(), "mine\n".into()));
+        run(Op::Discard { path: "[n].txt".into(), untracked: true });
+        assert!(!dir.join("[n].txt").exists());
+        assert_eq!(read("n.txt"), "mine\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stage_and_unstage_leave_files_matching_the_name_as_a_glob() {
+        let (dir, env) = glob_repo("stage");
+        let run = |op: Op| run_op(&dir, &env, &op).unwrap();
+        let staged = || crate::load(&dir, 10).unwrap().staged.into_iter().map(|f| f.path).collect::<Vec<_>>();
+        for f in ["[id].txt", "i.txt"] {
+            std::fs::write(dir.join(f), "mine\n").unwrap();
+        }
+        run(Op::Stage(vec!["[id].txt".into()]));
+        assert_eq!(staged(), ["[id].txt"]);
+        run(Op::StageAll);
+        run(Op::Unstage(vec!["[id].txt".into()]));
+        assert_eq!(staged(), ["i.txt"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn taking_a_side_leaves_files_matching_the_name_as_a_glob() {
+        let (dir, env) = glob_repo("side");
+        let run = |op: Op| run_op(&dir, &env, &op);
+        let commit = |text: &str| {
+            for f in ["[id].txt", "i.txt"] {
+                std::fs::write(dir.join(f), text).unwrap();
+            }
+            run(Op::Commit { message: text.into(), amend: false, all: true }).unwrap();
+        };
+        let main = Repository::open(&dir).unwrap().head().unwrap().shorthand().unwrap().to_owned();
+        run(Op::CreateBranch { name: "side".into(), at: "HEAD".into(), checkout: true }).unwrap();
+        commit("theirs\n");
+        run(Op::Checkout(main)).unwrap();
+        commit("ours\n");
+        assert!(run(Op::Merge("side".into())).is_err());
+        run(Op::TakeSide { path: "[id].txt".into(), ours: false }).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("[id].txt")).unwrap(), "theirs\n");
+        let left: Vec<_> = crate::load(&dir, 10).unwrap().unstaged.into_iter().filter(|f| f.change == crate::Change::Conflicted).map(|f| f.path).collect();
+        assert_eq!(left, ["i.txt"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn history_leaves_files_matching_the_name_as_a_glob() {
+        let (dir, env) = glob_repo("history");
+        std::fs::write(dir.join("i.txt"), "only i\n").unwrap();
+        run_op(&dir, &env, &Op::Commit { message: "only i".into(), amend: false, all: true }).unwrap();
+        assert_eq!(crate::file_history(&dir, "[id].txt", 10).unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Gerçek repoda ve bare remote'ta: tag oluştur, push et, sil.
