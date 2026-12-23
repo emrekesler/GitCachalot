@@ -365,6 +365,30 @@ fn rebase_progress(git_dir: &Path) -> (u32, u32) {
     (0, 0)
 }
 
+/// Remote-tracking branch `name` (ör. `origin/x`) silinince hiçbir branch ya da tag'den
+/// ulaşılamayacak commit sayısı.
+pub fn remote_only_count(path: &Path, name: &str) -> Result<usize, git2::Error> {
+    let repo = Repository::open(path)?;
+    let full = format!("refs/remotes/{name}");
+    let mut walk = repo.revwalk()?;
+    walk.push_ref(&full)?;
+    if repo.head_detached()?
+        && let Some(id) = repo.head()?.target()
+    {
+        walk.hide(id)?;
+    }
+    for r in repo.references()? {
+        let r = r?;
+        // Sembolik ref'ler (ör. `origin/HEAD`) silinen branch'i göstererek onu "güvende" saymasın.
+        if r.symbolic_target_bytes().is_some() || r.name_bytes() == full.as_bytes() {
+            continue;
+        }
+        let Ok(c) = r.peel_to_commit() else { continue };
+        walk.hide(c.id())?;
+    }
+    Ok(walk.count())
+}
+
 /// `ids`'den ulaşılabilen ama hiçbir remote branch'te olmayan commit sayısı (silinince kaybolacaklar);
 /// ortak commit'ler bir kez sayılır.
 pub fn unpushed_count(path: &Path, ids: &[Oid]) -> Result<usize, git2::Error> {

@@ -510,6 +510,28 @@ pub fn branch_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, b: &Branch, actions: 
         actions.push(delete_dialog(snap, &[b]));
         ui.close();
     }
+    if let Some((remote, branch)) = remote_of(snap.remotes.iter().map(|(n, _)| n.as_str()), b)
+        && ui.button(tf!("Delete from '{remote}'…", remote)).clicked()
+    {
+        actions.push(Action::Dialog(Dialog::ConfirmDeleteRemoteBranch {
+            name: b.name.clone(),
+            remote: remote.to_owned(),
+            branch: branch.to_owned(),
+            expected: b.target,
+            only_here: gc_git::remote_only_count(&snap.workdir, &b.name).ok(),
+            tracking: snap.branches.iter().filter(|l| l.upstream.as_ref() == Some(&b.name)).map(|l| l.name.clone()).collect(),
+        }));
+        ui.close();
+    }
+}
+
+/// Remote-tracking branch'i (remote, branch) olarak böler. Remote adında `/` olabildiği için
+/// kayıtlı remote'lardan en uzun eşleşen seçilir.
+fn remote_of<'a>(remotes: impl Iterator<Item = &'a str>, b: &'a Branch) -> Option<(&'a str, &'a str)> {
+    b.remote.as_ref()?;
+    remotes
+        .filter_map(|r| Some((r, b.name.strip_prefix(r)?.strip_prefix('/')?)))
+        .max_by_key(|(r, _)| r.len())
 }
 
 /// Silme onayı; kaybolacak (hiçbir remote'ta olmayan) commit sayısı tıklanınca bir kez hesaplanır.
@@ -521,7 +543,7 @@ fn delete_dialog(snap: &RepoSnapshot, branches: &[&Branch]) -> Action {
 
 #[cfg(test)]
 mod tests {
-    use super::{entries, remote_leaf, share_height, Branch, Entry};
+    use super::{entries, remote_leaf, remote_of, share_height, Branch, Entry};
 
     #[test]
     fn branch_folders_preserve_remote_and_full_name() {
@@ -537,6 +559,19 @@ mod tests {
         assert_eq!(auth[0].0, "login");
         assert_eq!(auth[0].1.name, "feature/auth/login");
         assert_eq!(remote_leaf("team/origin/feature/auth/login", "team/origin"), "feature/auth/login");
+    }
+
+    #[test]
+    fn remote_branch_splits_at_the_longest_remote_name() {
+        let mut b = Branch {
+            name: "team/origin/feature/x".into(), remote: Some("team".into()), target: gc_git::Oid::ZERO_SHA1,
+            is_head: false, upstream: None, ahead: 0, behind: 0,
+        };
+        let remotes = ["team", "team/origin", "tea"];
+        assert_eq!(remote_of(remotes.into_iter(), &b), Some(("team/origin", "feature/x")));
+        assert_eq!(remote_of(["origin"].into_iter(), &b), None);
+        b.remote = None;
+        assert_eq!(remote_of(remotes.into_iter(), &b), None);
     }
 
     #[test]

@@ -25,7 +25,8 @@ pub fn head(ui: &mut egui::Ui, icon: &str, title: &str, sub: Option<&str>) {
     ui.horizontal(|ui| {
         ui.label(RichText::new(icon).size(22.0).color(theme::c().accent));
         ui.add_space(2.0);
-        ui.label(RichText::new(title).font(theme::semibold(18.0)).color(theme::c().text_strong));
+        // Uzun branch adı satır kaydırır; yatay düzende varsayılan olarak pencereyi genişletirdi.
+        ui.add(egui::Label::new(RichText::new(title).font(theme::semibold(18.0)).color(theme::c().text_strong)).wrap());
     });
     if let Some(sub) = sub {
         ui.label(RichText::new(sub).color(theme::c().text_dim));

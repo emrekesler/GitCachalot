@@ -120,6 +120,9 @@ pub enum Op {
     StashApply(usize, Oid),
     StashPop(usize, Oid),
     StashDrop(usize, Oid),
+    /// Remote'taki branch'i siler. `expected`: remote-tracking ref'in kullanıcıya gösterilen ucu;
+    /// remote o zamandan beri değiştiyse git işlemi reddeder.
+    DeleteRemoteBranch { remote: String, branch: String, expected: Oid },
     /// Undo/Redo: local branch'leri ve HEAD'i `to` durumuna getirir. `soft`: commit geri alınınca
     /// değişiklikler stage'de kalsın diye `reset --soft`.
     Restore { label: String, to: RefState, soft: bool, undo: bool },
@@ -223,7 +226,7 @@ fn restore(repo: &Path, env: &GitEnv, to: &RefState, soft: bool) -> Result<Strin
 
 impl Op {
     fn network(&self) -> bool {
-        matches!(self, Op::Fetch | Op::Pull { .. } | Op::Push { .. } | Op::PushTag { .. } | Op::DeleteTag { remote: Some(_), .. })
+        matches!(self, Op::Fetch | Op::Pull { .. } | Op::Push { .. } | Op::PushTag { .. } | Op::DeleteTag { remote: Some(_), .. } | Op::DeleteRemoteBranch { .. })
     }
 }
 
@@ -377,6 +380,21 @@ pub fn run_op(repo: &Path, env: &GitEnv, op: &Op) -> Result<String, OpError> {
         Op::StashApply(i, id) => git(&["stash", "apply", &stash(i, id)?]),
         Op::StashPop(i, id) => git(&["stash", "pop", &stash(i, id)?]),
         Op::StashDrop(i, id) => git(&["stash", "drop", &stash(i, id)?]),
+        Op::DeleteRemoteBranch { remote, branch, expected } => {
+            let full = format!("refs/heads/{branch}");
+            let lease = format!("--force-with-lease={full}:{expected}");
+            let refspec = format!(":{full}");
+            git(&["push", &lease, "--", remote, &refspec]).map_err(|e| {
+                if e.message.contains("stale info") {
+                    OpError {
+                        message: "The branch on the remote has changed or is already gone, so nothing was deleted. Fetch and try again.".into(),
+                        rejected: false,
+                    }
+                } else {
+                    e
+                }
+            })
+        }
         Op::Restore { to, soft, .. } => restore(repo, env, to, *soft),
     }
 }
@@ -526,6 +544,66 @@ mod tests {
 mod apply_tests {
     use super::*;
     use crate::{file_diff, partial_patch, DiffSource};
+
+    #[test]
+    fn deletes_remote_branch_only_if_unchanged() {
+        let root = std::env::temp_dir().join(format!("gc-remote-delete-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (server, dir) = (root.join("server.git"), root.join("work"));
+        Repository::init_bare(&server).unwrap();
+        Repository::init(&dir).unwrap();
+        let env = GitEnv { identity: Some(("t".into(), "t@example.com".into())), ..GitEnv::default() };
+        let out = |repo: &Path, args: &[&str]| git(repo, &env, false, args, &[], None).unwrap();
+        let commit = |message: &str| {
+            run_op(&dir, &env, &Op::Commit { message: message.into(), amend: false, all: false }).unwrap();
+        };
+        out(&dir, &["remote", "add", "team/origin", server.to_str().unwrap()]);
+        std::fs::write(dir.join("f.txt"), "1").unwrap();
+        out(&dir, &["add", "-A"]);
+        commit("bir");
+        out(&dir, &["switch", "-c", "feature/x"]);
+        std::fs::write(dir.join("f.txt"), "2").unwrap();
+        out(&dir, &["add", "-A"]);
+        commit("iki");
+        // Aynı adlı tag silmeyi belirsizleştirmemeli.
+        out(&dir, &["tag", "feature/x"]);
+        out(&dir, &["push", "team/origin", "refs/heads/feature/x:refs/heads/feature/x"]);
+        let id = |rev: &str| Oid::from_str(out(&dir, &["rev-parse", rev]).trim()).unwrap();
+        let delete = |expected| {
+            let op = Op::DeleteRemoteBranch { remote: "team/origin".into(), branch: "feature/x".into(), expected };
+            run_op(&dir, &env, &op)
+        };
+        let heads = || out(&server, &["for-each-ref", "--format=%(refname)", "refs/heads"]);
+
+        // Commit'i local branch ve tag de tutuyorsa kayıp yok; yalnız remote'ta kalınca 1.
+        let only_here = || crate::remote_only_count(&dir, "team/origin/feature/x").unwrap();
+        assert_eq!(only_here(), 0);
+        out(&dir, &["switch", "--detach", "HEAD~1"]);
+        out(&dir, &["tag", "-d", "feature/x"]);
+        out(&dir, &["branch", "-m", "feature/x", "yedek"]);
+        out(&dir, &["symbolic-ref", "refs/remotes/team/origin/HEAD", "refs/remotes/team/origin/feature/x"]);
+        assert_eq!(only_here(), 0);
+        let tip = id("yedek");
+        out(&dir, &["branch", "-D", "yedek"]);
+        assert_eq!(only_here(), 1);
+        out(&dir, &["symbolic-ref", "--delete", "refs/remotes/team/origin/HEAD"]);
+        out(&dir, &["branch", "feature/x", &tip.to_string()]);
+        out(&dir, &["tag", "feature/x", &tip.to_string()]);
+        out(&dir, &["switch", "feature/x"]);
+
+        // Remote'taki uç gösterilenden farklıysa dokunulmaz.
+        assert!(delete(id("HEAD~1")).unwrap_err().message.contains("Fetch and try again"));
+        assert_eq!(heads(), "refs/heads/feature/x");
+
+        delete(id("HEAD")).unwrap();
+        assert_eq!(heads(), "");
+        // Remote-tracking ref de gider; local branch ve tag kalır.
+        assert_eq!(out(&dir, &["for-each-ref", "--format=%(refname)"]).lines().filter(|r| r.contains("feature/x")).count(), 2);
+
+        // Zaten silinmiş branch.
+        assert!(delete(tip).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     /// Gerçek repoda: commit, branch oluştur+checkout ve branch silmeyi geri al / yinele.
     #[test]

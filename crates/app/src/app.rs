@@ -102,6 +102,9 @@ pub enum Dialog {
     ConfirmDropStash(usize, Oid),
     /// Geri alınamayan discard; `what` kullanıcıya gösterilir.
     ConfirmDiscard { what: String, op: Op },
+    /// `name`: `origin/x`; `only_here`: başka hiçbir branch ya da tag'de olmayan commit sayısı
+    /// (hesaplanamadıysa `None`); `tracking`: bu branch'i takip eden local branch'ler.
+    ConfirmDeleteRemoteBranch { name: String, remote: String, branch: String, expected: Oid, only_here: Option<usize>, tracking: Vec<String> },
     /// `unpushed`: hiçbir remote'ta olmayan commit sayısı; silme her durumda tek adımda yapılır.
     ConfirmDeleteBranches { names: Vec<String>, unpushed: usize },
     InteractiveRebase { onto: String, items: Vec<TodoItem> },
@@ -994,7 +997,7 @@ impl GcApp {
                             self.status = Some((format!("{}\n{}", tf!("{op} failed", op = op_label(&op)), tr(&e.message)), true));
                         }
                     }
-                    if matches!(op, Op::Fetch | Op::Pull { .. } | Op::Push { .. }) {
+                    if matches!(op, Op::Fetch | Op::Pull { .. } | Op::Push { .. } | Op::DeleteRemoteBranch { .. }) {
                         self.load_prs(ctx, i);
                     }
                     self.reload(ctx, i);
@@ -1916,6 +1919,29 @@ impl GcApp {
                     }
                     keep &= !matches!(dialog::foot(ui, &[], false), Foot::Cancel);
                 }
+                Dialog::ConfirmDeleteRemoteBranch { name, remote, branch, expected, only_here, tracking } => {
+                    dialog::head(ui, icons::TRASH, &tf!("Delete '{name}'?", name), Some(&tf!("The branch '{branch}' is deleted on '{remote}', for everyone who uses it.", branch, remote)));
+                    match only_here {
+                        Some(0) => {
+                            ui.label(RichText::new(tr("Its commits are also on another branch or tag.")).color(theme::c().text_dim));
+                        }
+                        Some(n) => dialog::warning(ui, &tf!("{n} commits aren't on any other branch or tag and may be lost.", n)),
+                        None => dialog::warning(ui, tr("Couldn't check whether its commits exist elsewhere.")),
+                    }
+                    if !tracking.is_empty() {
+                        let names = tracking.join(", ");
+                        ui.label(RichText::new(tf!("Local branches are kept: {names}", names)).color(theme::c().text_dim));
+                    }
+                    ui.label(RichText::new(tr("Undo can't bring back a branch on the remote.")).color(theme::c().text_dim));
+                    match dialog::foot(ui, &[(tr("Delete"), Kind::Danger, true)], false) {
+                        Foot::Pick(_) => {
+                            actions.push(Action::Op(Op::DeleteRemoteBranch { remote: remote.clone(), branch: branch.clone(), expected: *expected }));
+                            keep = false;
+                        }
+                        Foot::Cancel => keep = false,
+                        Foot::None => {}
+                    }
+                }
                 Dialog::ConfirmDiscard { what, op } => {
                     dialog::head(ui, icons::ARROW_COUNTER_CLOCKWISE, tr("Discard the changes?"), None);
                     dialog::warning(ui, &tf!("{what} will be discarded permanently; this can't be undone.", what));
@@ -2449,6 +2475,7 @@ fn op_label(op: &Op) -> String {
         Op::RebaseAbort => tr("Rebase abort").into(),
         Op::MergeContinue => tr("Commit merge").into(),
         Op::MergeAbort => tr("Merge abort").into(),
+        Op::DeleteRemoteBranch { remote, branch, .. } => tf!("Delete branch: {name}", name = format!("{remote}/{branch}")),
         Op::CherryPick(ids) => match ids.as_slice() {
             [one] => tf!("Cherry-pick {sha}", sha = short(*one)),
             _ => tf!("Cherry-pick {n} commits", n = ids.len()),
@@ -2495,6 +2522,7 @@ fn overlay_text(op: &Op) -> Option<&'static str> {
         Op::Rebase(_) | Op::RebaseBranch { .. } | Op::InteractiveRebase { .. } | Op::RebaseContinue | Op::RebaseSkip => tr("Rebasing"),
         Op::RebaseAbort | Op::MergeAbort | Op::SequenceAbort { .. } => tr("Aborting"),
         Op::Reset { .. } => tr("Resetting"),
+        Op::DeleteRemoteBranch { .. } => tr("Deleting remote branch"),
         Op::Pull { .. } => tr("Pulling"),
         Op::Push { force: true, .. } => tr("Force pushing"),
         Op::Push { .. } => tr("Pushing"),
