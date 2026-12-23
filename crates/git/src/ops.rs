@@ -238,7 +238,7 @@ fn restore(repo: &Path, env: &GitEnv, to: &RefState, soft: bool) -> Result<Strin
 }
 
 impl Op {
-    fn network(&self) -> bool {
+    pub fn network(&self) -> bool {
         matches!(self, Op::Fetch | Op::FetchRemote(_) | Op::Pull { .. } | Op::Push { .. } | Op::PushTag { .. } | Op::DeleteTag { remote: Some(_), .. } | Op::DeleteRemoteBranch { .. })
     }
 }

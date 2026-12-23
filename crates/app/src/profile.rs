@@ -126,12 +126,19 @@ pub struct Config {
     /// Tema adı (yerleşik ya da themes klasöründeki dosya); `None` ise Studio Light.
     #[serde(default)]
     pub theme: Option<String>,
+    /// Minutes between background fetches of the open repo; 0 turns them off.
+    #[serde(default = "auto_fetch_default")]
+    pub auto_fetch_minutes: u32,
+}
+
+fn auto_fetch_default() -> u32 {
+    5
 }
 
 impl Default for Config {
     fn default() -> Self {
         let p = |id: &str, name: &str| Profile { id: id.into(), name: name.into(), ..Default::default() };
-        Self { active: 0, profiles: vec![p("work", t("Work")), p("personal", t("Personal"))], workspaces: Vec::new(), ui: UiState::default(), language: None, theme: None }
+        Self { active: 0, profiles: vec![p("work", t("Work")), p("personal", t("Personal"))], workspaces: Vec::new(), ui: UiState::default(), language: None, theme: None, auto_fetch_minutes: auto_fetch_default() }
     }
 }
 
@@ -376,12 +383,15 @@ mod tests {
         assert_eq!(std::fs::read_to_string(dir.join("config.toml.bak")).unwrap(), "active = \"bozuk");
 
         let mut cfg = cfg;
+        let old: Config = toml::from_str("active = 0\nprofiles = []").unwrap();
+        assert_eq!(old.auto_fetch_minutes, 5, "settings saved before this option existed");
+        cfg.auto_fetch_minutes = 0;
         cfg.profiles[0].name = "Kayıtlı".into();
         cfg.save_to(&path).unwrap();
         assert!(!dir.join("config.toml.tmp").exists());
         let (back, warn) = Config::load_from(&path);
         assert!(warn.is_none());
-        assert_eq!(back.profiles[0].name, "Kayıtlı");
+        assert_eq!((back.profiles[0].name.as_str(), back.auto_fetch_minutes), ("Kayıtlı", 0));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

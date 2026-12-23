@@ -205,6 +205,9 @@ pub struct RepoTab {
     pub undo: Vec<UndoEntry>,
     pub redo: Vec<UndoEntry>,
     pr_generation: u64,
+    last_fetch: Option<std::time::Instant>,
+    /// Held by network operations, so a fetch in the background and the user's pull or push don't collide.
+    network: Arc<std::sync::Mutex<()>>,
     /// Desteklenen remote için açık PR'lar; alınamadıysa sebebi.
     pub prs: Arc<Vec<github::PullRequest>>,
     pub prs_error: Option<String>,
@@ -392,6 +395,8 @@ impl GcApp {
             prs: Arc::default(),
             prs_error: None,
             pr_generation: 0,
+            last_fetch: None,
+            network: Arc::default(),
             ui: TabUi::default(),
         });
         let i = self.tabs.len() - 1;
@@ -811,6 +816,7 @@ impl GcApp {
             bitbucket_profile: p.has_bitbucket().then(|| p.id.clone()),
             ssh_key: set(&p.ssh_key).map(PathBuf::from),
             helper_exe: self.exe.clone(),
+            background: false,
         }
     }
 
@@ -877,9 +883,37 @@ impl GcApp {
         t.overlay = overlay_text(&op).map(|s| (s, std::time::Instant::now()));
         let (tab, path) = (t.id, t.workdir());
         t.before = if op.undoable() { gc_git::ref_state(&path) } else { None };
+        let network = op.network().then(|| t.network.clone());
         self.spawn(ctx, move || {
+            let _lock = network.as_ref().map(|n| n.lock());
             let result = gc_git::run_op(&path, &env, &op);
             Msg::OpDone { tab, op, result }
+        });
+    }
+
+    /// Fetches the open tab's repo when its interval has passed. Failures stay silent (offline, not signed in):
+    /// a fetch by hand reports them. The file watcher refreshes the view.
+    fn auto_fetch(&mut self, ctx: &egui::Context) {
+        let every = std::time::Duration::from_secs(60 * u64::from(self.config.auto_fetch_minutes));
+        let Some(t) = self.tabs.get(self.active) else { return };
+        if every.is_zero() || self.start_active || t.busy.is_some() || t.snap.as_deref().is_none_or(|s| s.remotes.is_empty()) {
+            return;
+        }
+        let wait = t.last_fetch.map_or(std::time::Duration::ZERO, |at| every.saturating_sub(at.elapsed()));
+        if !wait.is_zero() {
+            ctx.request_repaint_after(wait);
+            return;
+        }
+        let env = GitEnv { background: true, ..self.git_env() };
+        let t = &mut self.tabs[self.active];
+        t.last_fetch = Some(std::time::Instant::now());
+        ctx.request_repaint_after(every);
+        let (path, network) = (t.workdir(), t.network.clone());
+        std::thread::spawn(move || {
+            // Already talking to the remote: the next round will do.
+            if let Ok(_lock) = network.try_lock() {
+                let _ = gc_git::run_op(&path, &env, &Op::Fetch);
+            }
         });
     }
 
@@ -2436,6 +2470,7 @@ impl eframe::App for GcApp {
     // A minimized window still runs logic, but may skip ui until restored.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.handle_messages(ctx);
+        self.auto_fetch(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {

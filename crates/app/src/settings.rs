@@ -340,6 +340,27 @@ fn general_section(ui: &mut egui::Ui, config: &mut Config, out: &mut Vec<Setting
         ui.separator();
         ui.add_space(4.0);
         ui.horizontal(|ui| {
+            ui.label(RichText::new(t("Auto fetch")).font(theme::semibold(14.0)));
+            ui.label(RichText::new(t("Fetches the open repo in the background.")).color(theme::c().text_dim));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let label = |minutes: u32| match minutes {
+                    0 => t("Off").to_owned(),
+                    1 => t("Every minute").to_owned(),
+                    n => tf!("Every {n} minutes", n),
+                };
+                egui::ComboBox::from_id_salt("auto_fetch").width(240.0).selected_text(label(config.auto_fetch_minutes)).show_ui(ui, |ui| {
+                    for minutes in [0, 1, 5, 10, 15, 30, 60] {
+                        if ui.selectable_value(&mut config.auto_fetch_minutes, minutes, label(minutes)).changed() {
+                            out.push(SettingsAction::Changed);
+                        }
+                    }
+                });
+            });
+        });
+        ui.add_space(4.0);
+        ui.separator();
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
             ui.label(RichText::new("GitCachalot").font(theme::semibold(14.0)));
             ui.label(RichText::new(theme::VERSION).color(theme::c().text_dim));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

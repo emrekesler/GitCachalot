@@ -21,6 +21,8 @@ pub struct GitEnv {
     pub ssh_key: Option<PathBuf>,
     /// GIT_ASKPASS ve GIT_SEQUENCE_EDITOR olarak kullanılan kendi exe'miz.
     pub helper_exe: PathBuf,
+    /// Not started by the user: fail instead of opening a sign-in or passphrase window.
+    pub background: bool,
 }
 
 pub struct Output {
@@ -40,6 +42,9 @@ impl GitEnv {
         if let Some((name, email)) = &self.identity {
             cmd.arg("-c").arg(format!("user.name={name}"));
             cmd.arg("-c").arg(format!("user.email={email}"));
+        }
+        if self.background {
+            cmd.env("GCM_INTERACTIVE", "never").env("SSH_ASKPASS_REQUIRE", "never").env_remove("SSH_ASKPASS");
         }
         if network {
             if let Some((user, id)) = &self.https {
