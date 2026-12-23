@@ -18,6 +18,7 @@ mod rename_stash;
 mod restore_file;
 mod snapshot;
 mod stash;
+mod sync;
 mod watch;
 
 pub use cleanup::*;

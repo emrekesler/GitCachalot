@@ -52,6 +52,7 @@ Open a file from the selected commit to compare both versions side by side. Here
 
 - **Commit graph** — colored lanes, branch and tag labels, avatars, virtualized rendering for long histories.
 - **Branches** — checkout, create, rename, delete (single, a whole folder, or on the remote), clean up merged and orphaned ones together, drag a branch onto another to merge or rebase.
+- **Pull or push another branch** — fast-forward or push a branch from its menu without leaving the one you are on.
 - **Focus** — show the history of just one or a few branches in the graph.
 - **Auto stash** — uncommitted changes that would block a checkout or pull are stashed and put back for you.
 - **Compare branches** — see the commits and files a branch adds since it split from another one, like a pull request, before you push or merge.

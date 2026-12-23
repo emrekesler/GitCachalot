@@ -71,6 +71,10 @@ pub enum Op {
     RemoveRemote(String),
     Pull { rebase: bool },
     Push { force: bool, set_upstream: Option<(String, String)> },
+    /// Fast-forwards a local branch that isn't checked out to its upstream.
+    UpdateBranch(String),
+    /// Pushes a local branch that isn't checked out; never forces.
+    PushBranch(String),
     Checkout(String),
     CheckoutRemote(String),
     CheckoutDetached(Oid),
@@ -199,6 +203,7 @@ impl Op {
                 | Op::RebaseBranch { .. }
                 | Op::InteractiveRebase { .. }
                 | Op::Pull { .. }
+                | Op::UpdateBranch(_)
                 | Op::CherryPick(_)
                 | Op::Revert(_)
                 | Op::Reset { .. }
@@ -251,7 +256,7 @@ fn restore(repo: &Path, env: &GitEnv, to: &RefState, soft: bool) -> Result<Strin
 
 impl Op {
     pub fn network(&self) -> bool {
-        matches!(self, Op::Fetch | Op::FetchRemote(_) | Op::Pull { .. } | Op::Push { .. } | Op::PushTag { .. } | Op::DeleteTag { remote: Some(_), .. } | Op::DeleteRemoteBranch { .. })
+        matches!(self, Op::Fetch | Op::FetchRemote(_) | Op::Pull { .. } | Op::Push { .. } | Op::UpdateBranch(_) | Op::PushBranch(_) | Op::PushTag { .. } | Op::DeleteTag { remote: Some(_), .. } | Op::DeleteRemoteBranch { .. })
     }
 }
 
@@ -306,6 +311,8 @@ pub fn run_op(repo: &Path, env: &GitEnv, op: &Op) -> Result<String, OpError> {
             }
             git(&args)
         }
+        Op::UpdateBranch(b) => crate::sync::update_branch(repo, env, b),
+        Op::PushBranch(b) => crate::sync::push_branch(repo, env, b),
         Op::Checkout(b) => switch(repo, env, &[b]),
         Op::CheckoutRemote(b) => switch(repo, env, &["--track", b]),
         Op::CheckoutDetached(id) => switch(repo, env, &["--detach", &id.to_string()]),

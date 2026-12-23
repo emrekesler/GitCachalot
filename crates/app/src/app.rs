@@ -1133,7 +1133,7 @@ impl GcApp {
                             self.status = Some((format!("{}\n{}", tf!("{op} failed", op = op_label(&op)), tr_error(&e.message)), true));
                         }
                     }
-                    if matches!(op, Op::Fetch | Op::FetchRemote(_) | Op::Pull { .. } | Op::Push { .. } | Op::DeleteRemoteBranch { .. }) {
+                    if matches!(op, Op::Fetch | Op::FetchRemote(_) | Op::Pull { .. } | Op::Push { .. } | Op::UpdateBranch(_) | Op::PushBranch(_) | Op::DeleteRemoteBranch { .. }) {
                         self.load_prs(ctx, i);
                     }
                     self.reload(ctx, i);
@@ -2781,6 +2781,8 @@ fn op_label(op: &Op) -> String {
         Op::Pull { .. } => tr("Pull").into(),
         Op::Push { force: true, .. } => tr("Force push").into(),
         Op::Push { .. } => tr("Push").into(),
+        Op::UpdateBranch(name) => tf!("Pull {branch}", branch = name),
+        Op::PushBranch(name) => tf!("Push {branch}", branch = name),
         Op::Checkout(b) | Op::CheckoutRemote(b) => tf!("Checkout {branch}", branch = b),
         Op::CheckoutDetached(id) => tf!("Checkout {branch}", branch = short(*id)),
         Op::CreateBranch { name, .. } => tf!("Create branch: {name}", name),
@@ -2857,11 +2859,11 @@ fn overlay_text(op: &Op) -> Option<&'static str> {
         Op::Reset { .. } => tr("Resetting"),
         Op::AddToCommit(_) => tr("Rewriting commits"),
         Op::DeleteRemoteBranch { .. } => tr("Deleting remote branch"),
-        Op::Pull { .. } => tr("Pulling"),
+        Op::Pull { .. } | Op::UpdateBranch(_) => tr("Pulling"),
         Op::FetchRemote(_) => tr("Fetching"),
         Op::Push { force: true, .. } => tr("Force pushing"),
         Op::Push { .. } => tr("Pushing"),
-        Op::PushTag { .. } => tr("Pushing"),
+        Op::PushTag { .. } | Op::PushBranch(_) => tr("Pushing"),
         Op::DeleteTag { remote: Some(_), .. } => tr("Deleting tag"),
         Op::Restore { undo: true, .. } | Op::RestoreRename { undo: true, .. } => tr("Undoing"),
         Op::Restore { undo: false, .. } | Op::RestoreRename { undo: false, .. } => tr("Redoing"),

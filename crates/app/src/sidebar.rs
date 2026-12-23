@@ -574,6 +574,15 @@ pub fn branch_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, b: &Branch, actions: 
     if !b.is_head {
         let checkout = if is_local { Op::Checkout(name.clone()) } else { Op::CheckoutRemote(name.clone()) };
         item(ui, t("Checkout").into(), Action::Op(checkout));
+        if is_local {
+            let (pull, push) = sync_actions(snap.remotes.iter().map(|(n, _)| n.as_str()), b);
+            if pull {
+                item(ui, tf!("Pull '{name}' (fast-forward)", name), Action::Op(Op::UpdateBranch(name.clone())));
+            }
+            if push {
+                item(ui, tf!("Push '{name}'", name), Action::Op(Op::PushBranch(name.clone())));
+            }
+        }
         item(ui, tf!("Merge '{name}' into '{cur}'", name, cur), Action::Op(Op::Merge(name.clone())));
         item(ui, tf!("Fast-forward '{cur}' to '{name}'", cur, name), Action::Op(Op::FastForward(name.clone())));
         item(ui, tf!("Rebase '{cur}' onto '{name}'", cur, name), Action::Op(Op::Rebase(name.clone())));
@@ -629,6 +638,20 @@ pub fn branch_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, b: &Branch, actions: 
     }
 }
 
+/// Whether (pull, push) make sense for a local branch that isn't checked out. Pull needs a remote
+/// upstream and no commits of its own (only a fast-forward is possible); push needs a remote and, if
+/// there is an upstream, one with the same name.
+fn sync_actions<'a>(remotes: impl Iterator<Item = &'a str>, b: &Branch) -> (bool, bool) {
+    let remotes: Vec<_> = remotes.collect();
+    match &b.upstream {
+        None => (false, !remotes.is_empty()),
+        Some(up) => {
+            let names: Vec<_> = remotes.iter().filter_map(|r| up.strip_prefix(r)?.strip_prefix('/')).collect();
+            (!names.is_empty() && b.ahead == 0, names.contains(&b.name.as_str()))
+        }
+    }
+}
+
 /// Remote-tracking branch'i (remote, branch) olarak böler. Remote adında `/` olabildiği için
 /// kayıtlı remote'lardan en uzun eşleşen seçilir.
 pub(crate) fn remote_of<'a>(remotes: impl Iterator<Item = &'a str>, b: &'a Branch) -> Option<(&'a str, &'a str)> {
@@ -647,7 +670,7 @@ fn delete_dialog(snap: &RepoSnapshot, branches: &[&Branch]) -> Action {
 
 #[cfg(test)]
 mod tests {
-    use super::{entries, remote_leaf, remote_of, share_height, Branch, Entry};
+    use super::{entries, remote_leaf, remote_of, share_height, sync_actions, Branch, Entry};
 
     #[test]
     fn branch_folders_preserve_remote_and_full_name() {
@@ -676,6 +699,27 @@ mod tests {
         assert_eq!(remote_of(["origin"].into_iter(), &b), None);
         b.remote = None;
         assert_eq!(remote_of(remotes.into_iter(), &b), None);
+    }
+
+    #[test]
+    fn pull_and_push_are_offered_by_upstream() {
+        let mut b = Branch {
+            name: "feature/x".into(), remote: None, target: gc_git::Oid::ZERO_SHA1,
+            is_head: false, upstream: None, ahead: 0, behind: 0,
+        };
+        let actions = |b: &Branch| sync_actions(["origin"].into_iter(), b);
+        assert_eq!(actions(&b), (false, true));
+        assert_eq!(sync_actions(std::iter::empty(), &b), (false, false));
+        b.upstream = Some("origin/feature/x".into());
+        assert_eq!(actions(&b), (true, true));
+        b.ahead = 1;
+        assert_eq!(actions(&b), (false, true));
+        b.ahead = 0;
+        b.upstream = Some("origin/main".into());
+        assert_eq!(actions(&b), (true, false));
+        // A local upstream has nothing to fetch or push to.
+        b.upstream = Some("main".into());
+        assert_eq!(actions(&b), (false, false));
     }
 
     #[test]
