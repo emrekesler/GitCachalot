@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use eframe::egui::{self, vec2, Align, Button, Color32, Frame, Layout, Margin, Rect, RichText, Stroke, TextEdit};
-use gc_git::{ignore_patterns, short, Change, CommitDetails, DiffSource, FileChange, Op, RepoSnapshot};
+use gc_git::{ignore_patterns, short, Change, Commit, CommitDetails, DiffSource, FileChange, Op, RepoSnapshot};
 
 use crate::app::{Action, Dialog, RepoTab, TabUi};
 use crate::avatar::{self, Avatars};
@@ -17,6 +17,10 @@ const SIZE: f32 = 14.5;
 
 pub fn show(ui: &mut egui::Ui, tab: &mut RepoTab, snap: &RepoSnapshot, avatars: &mut Avatars, actions: &mut Vec<Action>) {
     let open = tab.diff.as_ref().map(|d| (d.source, d.path.clone()));
+    if let Some(c) = &tab.compare {
+        crate::compare::show(ui, &mut tab.ui, c, avatars, open, actions);
+        return;
+    }
     if tab.multi.len() > 1 {
         multi(ui, &mut tab.ui, snap, &tab.multi, tab.multi_changes.as_ref().map(|(_, c)| &**c), avatars, open, actions);
         return;
@@ -38,7 +42,7 @@ pub fn show(ui: &mut egui::Ui, tab: &mut RepoTab, snap: &RepoSnapshot, avatars: 
     }
 }
 
-type Open = Option<(DiffSource, String)>;
+pub type Open = Option<(DiffSource, String)>;
 
 fn wip(ui: &mut egui::Ui, st: &mut TabUi, snap: &RepoSnapshot, open: Open, actions: &mut Vec<Action>) {
     egui::Panel::bottom("commit_box")
@@ -330,18 +334,7 @@ fn multi(
     egui::ScrollArea::vertical().id_salt("multi_commits").max_height(220.0).auto_shrink([false, true]).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
         for c in ids.iter().filter_map(|id| snap.index_of.get(id).map(|&r| &snap.commits[r])) {
-            let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), egui::Sense::click());
-            let p = ui.painter_at(rect);
-            p.rect_filled(rect, 4.0, if resp.hovered() { theme::c().panel_hi } else { theme::c().header });
-            let url = avatars.url(ui.ctx(), &c.email, c.id);
-            avatar::paint(ui, Rect::from_center_size(rect.left_center() + vec2(18.0, 0.0), vec2(24.0, 24.0)), url.as_deref(), &c.author, theme::c().accent);
-            let x = rect.left() + 38.0;
-            let sha = p.text(rect.right_top() + vec2(-8.0, 12.0), egui::Align2::RIGHT_CENTER, short(c.id), egui::FontId::monospace(12.0), theme::c().text_dim);
-            let clip = p.with_clip_rect(Rect::from_x_y_ranges(x..=sha.left() - 8.0, rect.y_range()));
-            clip.text(egui::pos2(x, rect.top() + 12.0), egui::Align2::LEFT_CENTER, &c.summary, egui::FontId::proportional(13.5), theme::c().text);
-            let sub = format!("{} · {}", theme::fmt_time(c.time), c.author);
-            clip.text(egui::pos2(x, rect.top() + 29.0), egui::Align2::LEFT_CENTER, sub, egui::FontId::proportional(11.5), theme::c().text_dim);
-            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            if commit_card(ui, c, avatars) {
                 actions.push(Action::Select(c.id));
             }
         }
@@ -356,8 +349,26 @@ fn multi(
     changes(ui, st, &changed.files, (changed.additions, changed.deletions), source, open, actions);
 }
 
+pub const COMMIT_CARD_H: f32 = 40.0;
+
+/// A commit in a list: avatar, summary, date and author. Returns whether it was clicked.
+pub fn commit_card(ui: &mut egui::Ui, c: &Commit, avatars: &mut Avatars) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), COMMIT_CARD_H), egui::Sense::click());
+    let p = ui.painter_at(rect);
+    p.rect_filled(rect, 4.0, if resp.hovered() { theme::c().panel_hi } else { theme::c().header });
+    let url = avatars.url(ui.ctx(), &c.email, c.id);
+    avatar::paint(ui, Rect::from_center_size(rect.left_center() + vec2(18.0, 0.0), vec2(24.0, 24.0)), url.as_deref(), &c.author, theme::c().accent);
+    let x = rect.left() + 38.0;
+    let sha = p.text(rect.right_top() + vec2(-8.0, 12.0), egui::Align2::RIGHT_CENTER, short(c.id), egui::FontId::monospace(12.0), theme::c().text_dim);
+    let clip = p.with_clip_rect(Rect::from_x_y_ranges(x..=sha.left() - 8.0, rect.y_range()));
+    clip.text(egui::pos2(x, rect.top() + 12.0), egui::Align2::LEFT_CENTER, &c.summary, egui::FontId::proportional(13.5), theme::c().text);
+    let sub = format!("{} · {}", theme::fmt_time(c.time), c.author);
+    clip.text(egui::pos2(x, rect.top() + 29.0), egui::Align2::LEFT_CENTER, sub, egui::FontId::proportional(11.5), theme::c().text_dim);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
 /// Değişiklik sayıları ve tıklanınca diff açan dosya listesi.
-fn changes(ui: &mut egui::Ui, st: &mut TabUi, files: &[FileChange], (additions, deletions): (usize, usize), source: DiffSource, open: Open, actions: &mut Vec<Action>) {
+pub fn changes(ui: &mut egui::Ui, st: &mut TabUi, files: &[FileChange], (additions, deletions): (usize, usize), source: DiffSource, open: Open, actions: &mut Vec<Action>) {
     let count = |c: Change| files.iter().filter(|f| f.change == c).count();
     ui.horizontal(|ui| {
         for (c, icon, word, color) in [

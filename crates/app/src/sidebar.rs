@@ -6,6 +6,7 @@ use eframe::egui::{self, vec2, RichText, ScrollArea, Stroke, TextEdit};
 use gc_git::{Branch, Oid, Op, RefKind, RepoSnapshot};
 
 use crate::app::{branch_dnd, Action, Dialog, DragBranch, TabUi, TAGS_SECTION};
+use crate::compare;
 use crate::rows::Row;
 use crate::theme::{self, icons};
 use crate::github::{self, PullRequest};
@@ -560,6 +561,9 @@ pub fn branch_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, b: &Branch, actions: 
         None => name,
     };
     item(ui, t("Copy branch name").into(), Action::Copy(plain.to_owned()));
+    if let Some(base) = compare::counterpart(snap, b) {
+        item(ui, tf!("Compare with '{name}'", name = base.label()), Action::Compare { base, tip: compare::Side::of(b) });
+    }
     ui.separator();
     let is_local = b.remote.is_none();
     if !b.is_head {

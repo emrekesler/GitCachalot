@@ -12,6 +12,7 @@ use eframe::egui::{self, vec2, Align, Color32, Frame, Layout, Margin, RichText, 
 use gc_git::{short, CommitDetails, DiffSource, FileDiff, GitEnv, Oid, Op, OpError, RefKind, RepoOp, RepoSnapshot, ResetMode, TodoAction, TodoItem};
 
 use crate::commit_search::{self, CommitSearch};
+use crate::compare::{self, Compare};
 use crate::conflict_view::{self, ConflictView};
 use crate::diff_view::{self, DiffView};
 use crate::dialog::{self, Foot, Kind};
@@ -63,6 +64,9 @@ pub enum Action {
     /// Open the commit search bar, or focus it if it is already open.
     Search,
     StartInteractive(String),
+    /// Show what `tip` adds since it split from `base`.
+    Compare { base: compare::Side, tip: compare::Side },
+    CloseCompare,
     Dialog(Dialog),
     Copy(String),
     OpenFile(String),
@@ -189,6 +193,8 @@ pub struct RepoTab {
     pub multi: Vec<Oid>,
     /// `multi`'nin birleşik değişikliği (en eskinin ebeveyninden en yeniye).
     pub multi_changes: Option<(Vec<Oid>, Arc<gc_git::Changes>)>,
+    /// Two branches being compared; shown in the right panel instead of the selection.
+    pub compare: Option<Compare>,
     pub diff: Option<DiffView>,
     pub conflict: Option<ConflictView>,
     pub scroll_to: Option<usize>,
@@ -230,6 +236,14 @@ impl RepoTab {
         self.snap.as_ref().map_or_else(|| self.path.clone(), |s| s.workdir.clone())
     }
 
+    /// Closes the comparison together with a diff opened from it.
+    fn close_compare(&mut self) {
+        self.compare = None;
+        if self.diff.as_ref().is_some_and(|d| matches!(d.origin().0, DiffSource::Range { .. })) {
+            self.diff = None;
+        }
+    }
+
     fn name(&self) -> String {
         match &self.snap {
             Some(s) => s.name.clone(),
@@ -243,6 +257,7 @@ enum Msg {
     Loaded { tab: u64, result: Result<Arc<RepoSnapshot>, String> },
     Details { tab: u64, id: Oid, result: Result<CommitDetails, String> },
     MultiChanges { tab: u64, ids: Vec<Oid>, result: Result<gc_git::Changes, String> },
+    Compared { tab: u64, ids: (Oid, Oid), result: Result<gc_git::Comparison, String> },
     Diff { tab: u64, key: (DiffSource, String, bool, bool), result: Result<(FileDiff, crate::highlight::Highlight), String> },
     OpDone { tab: u64, op: Op, result: Result<String, OpError> },
     RebaseList { tab: u64, onto: String, result: Result<Vec<(Oid, String, String)>, String> },
@@ -385,6 +400,7 @@ impl GcApp {
             details: None,
             multi: Vec::new(),
             multi_changes: None,
+            compare: None,
             diff: None,
             conflict: None,
             scroll_to: None,
@@ -859,6 +875,13 @@ impl GcApp {
         });
     }
 
+    fn load_compare(&self, ctx: &egui::Context, i: usize) {
+        let t = &self.tabs[i];
+        let Some(ids) = t.compare.as_ref().map(|c| c.ids) else { return };
+        let (tab, path) = (t.id, t.workdir());
+        self.spawn(ctx, move || Msg::Compared { tab, ids, result: gc_git::compare(&path, ids.0, ids.1).map_err(|e| e.message().to_owned()) });
+    }
+
     fn load_diff(&self, ctx: &egui::Context, i: usize) {
         let t = &self.tabs[i];
         let Some(dv) = &t.diff else { return };
@@ -937,6 +960,7 @@ impl GcApp {
                     let t = &mut self.tabs[i];
                     t.loading = false;
                     let mut refresh_prs = false;
+                    let mut compare_moved = false;
                     match result {
                         Ok(s) => {
                             // Stash commit'leri graph'ta yoktur, ama seçilebilir.
@@ -955,7 +979,7 @@ impl GcApp {
                                 t.scroll_to = Some(row);
                                 // Yazılmakta olan commit (WIP) ve açık diff bozulmaz; onlarda yalnızca kaydırılır.
                                 let on_wip = t.selected == Some(Oid::ZERO_SHA1) && s.has_wip();
-                                if !on_wip && t.diff.is_none() && t.conflict.is_none() {
+                                if !on_wip && t.compare.is_none() && t.diff.is_none() && t.conflict.is_none() {
                                     (t.multi, t.multi_changes) = (Vec::new(), None);
                                     if t.selected != Some(head) {
                                         (t.selected, t.details) = (Some(head), None);
@@ -974,6 +998,7 @@ impl GcApp {
                             if s.conflicts() > 0 && t.snap.as_deref().is_none_or(|old| old.conflicts() == 0) {
                                 (t.selected, t.details, t.diff) = (Some(Oid::ZERO_SHA1), None, None);
                                 (t.multi, t.multi_changes) = (Vec::new(), None);
+                                t.compare = None;
                                 t.ui.collapsed.remove("sec:x");
                                 t.scroll_to = Some(0);
                                 details_for = None;
@@ -992,6 +1017,17 @@ impl GcApp {
                                 t.prs = Arc::default();
                                 t.prs_error = None;
                             }
+                            match t.compare.as_mut().map(|c| c.refresh(&s)) {
+                                Some(Some(moved)) => compare_moved = moved,
+                                Some(None) => {
+                                    t.close_compare();
+                                    // Don't cover the error of the operation that led here.
+                                    if self.status.as_ref().is_none_or(|(_, error)| !error) {
+                                        self.status = Some((tr("The comparison was closed: one of its branches no longer exists").into(), false));
+                                    }
+                                }
+                                None => {}
+                            }
                             t.snap = Some(s);
                             t.error = None;
                         }
@@ -1008,6 +1044,9 @@ impl GcApp {
                     if refresh_prs {
                         self.load_prs(ctx, i);
                     }
+                    if compare_moved {
+                        self.load_compare(ctx, i);
+                    }
                     if pending {
                         self.reload(ctx, i);
                     }
@@ -1018,6 +1057,25 @@ impl GcApp {
                         Ok(c) if self.tabs[i].multi == ids => self.tabs[i].multi_changes = Some((ids, Arc::new(c))),
                         Ok(_) => {}
                         Err(e) => self.status = Some((e, true)),
+                    }
+                }
+                Msg::Compared { tab, ids, result } => {
+                    let Some(i) = self.tab_index(tab) else { continue };
+                    let t = &mut self.tabs[i];
+                    let Some(c) = t.compare.as_mut().filter(|c| c.ids == ids) else { continue };
+                    match result {
+                        Ok(data) => {
+                            // A diff opened from the previous result would no longer match the file list.
+                            let source = compare::source(&data);
+                            c.data = Some(Arc::new(data));
+                            if t.diff.as_ref().is_some_and(|d| matches!(d.origin().0, s @ DiffSource::Range { .. } if s != source)) {
+                                t.diff = None;
+                            }
+                        }
+                        Err(e) => {
+                            t.close_compare();
+                            self.status = Some((e, true));
+                        }
                     }
                 }
                 Msg::Details { tab, id, result } => {
@@ -1247,6 +1305,7 @@ impl GcApp {
                 }
                 (t.selected, t.details, t.diff, t.conflict) = (Some(id), None, None, None);
                 (t.multi, t.multi_changes) = (Vec::new(), None);
+                t.compare = None;
                 if !id.is_zero() {
                     self.load_details(ctx, i, id);
                 }
@@ -1277,6 +1336,7 @@ impl GcApp {
                         (t.selected, t.details, t.diff, t.conflict) = (anchor, None, None, None);
                         t.multi = set.clone();
                         t.multi_changes = None;
+                        t.compare = None;
                         // Birleşik değişiklik: en eski seçilenin ebeveyninden en yeni seçilene.
                         let (newest, oldest) = (set[0], set[set.len() - 1]);
                         let from = snap.index_of.get(&oldest).and_then(|&r| snap.commits[r].parents.first().copied());
@@ -1355,11 +1415,16 @@ impl GcApp {
             Action::LoadHistory | Action::LoadBlame => {
                 let Some((source, file)) = t.diff.as_ref().map(DiffView::origin) else { return };
                 let (tab, path, blame) = (t.id, t.workdir(), matches!(action, Action::LoadBlame));
+                // A compared branch may have files HEAD doesn't.
+                let range_end = match source {
+                    DiffSource::Range { to, .. } => Some(to),
+                    _ => None,
+                };
                 self.spawn(ctx, move || {
                     if blame {
                         let at = match source {
                             DiffSource::Commit(id) => Some(id),
-                            _ => None,
+                            _ => range_end,
                         };
                         let result = gc_git::blame(&path, &file, at)
                             .map(|lines| {
@@ -1369,7 +1434,7 @@ impl GcApp {
                             .map_err(|e| e.message().to_owned());
                         Msg::Blame { tab, file, result }
                     } else {
-                        let result = gc_git::file_history(&path, &file, 500);
+                        let result = gc_git::file_history(&path, range_end, &file, 500);
                         Msg::History { tab, file, result }
                     }
                 });
@@ -1412,6 +1477,12 @@ impl GcApp {
                     onto,
                 });
             }
+            Action::Compare { base, tip } => {
+                let Some(c) = t.snap.as_deref().and_then(|s| Compare::new(s, base, tip)) else { return };
+                (t.compare, t.diff) = (Some(c), None);
+                self.load_compare(ctx, i);
+            }
+            Action::CloseCompare => t.close_compare(),
             Action::Dialog(d) => self.dialog = Some((t.id, d)),
             Action::Copy(text) => ctx.copy_text(text),
             Action::OpenFile(rel) => open_external(&t.workdir().join(rel).to_string_lossy()),

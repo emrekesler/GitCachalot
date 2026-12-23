@@ -17,9 +17,11 @@ pub struct HistoryEntry {
 }
 
 /// `git log --follow`: libgit2'de rename takibi yok, bu yüzden CLI.
-pub fn file_history(repo: &Path, file: &str, limit: usize) -> Result<Vec<HistoryEntry>, String> {
+/// `from`: the commit to start at (`None`: HEAD).
+pub fn file_history(repo: &Path, from: Option<Oid>, file: &str, limit: usize) -> Result<Vec<HistoryEntry>, String> {
+    let from = from.map_or_else(|| "HEAD".to_owned(), |id| id.to_string());
     let mut cmd = GitEnv::default().command(repo, false);
-    cmd.args(["--literal-pathspecs", "log", "--follow", "--name-only", "--format=%x01%H%x00%an%x00%at%x00%s", "-n", &limit.to_string(), "--", file]);
+    cmd.args(["--literal-pathspecs", "log", "--follow", "--name-only", "--format=%x01%H%x00%an%x00%at%x00%s", "-n", &limit.to_string(), &from, "--", file]);
     let out = run(cmd, None).map_err(|e| format!("Couldn't run git: {e}"))?;
     if !out.ok {
         return Err(out.stderr.trim().to_owned());

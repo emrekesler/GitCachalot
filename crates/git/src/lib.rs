@@ -6,6 +6,7 @@
 
 mod cleanup;
 mod cli;
+mod compare;
 mod conflict;
 mod diff;
 mod discard;
@@ -19,6 +20,7 @@ mod watch;
 
 pub use cleanup::*;
 pub use cli::*;
+pub use compare::*;
 pub use conflict::*;
 pub use diff::*;
 pub use history::*;

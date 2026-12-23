@@ -1076,7 +1076,7 @@ mod apply_tests {
         let (dir, env) = glob_repo("history");
         std::fs::write(dir.join("i.txt"), "only i\n").unwrap();
         run_op(&dir, &env, &Op::Commit { message: "only i".into(), amend: false, all: true }).unwrap();
-        assert_eq!(crate::file_history(&dir, "[id].txt", 10).unwrap().len(), 1);
+        assert_eq!(crate::file_history(&dir, None, "[id].txt", 10).unwrap().len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

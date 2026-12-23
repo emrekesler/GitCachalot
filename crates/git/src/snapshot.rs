@@ -16,6 +16,18 @@ pub struct Commit {
 }
 
 impl Commit {
+    pub(crate) fn read(c: &git2::Commit) -> Self {
+        let author = c.author();
+        Self {
+            id: c.id(),
+            parents: c.parent_ids().collect(),
+            summary: c.summary().ok().flatten().unwrap_or("").to_owned(),
+            author: author.name().unwrap_or("").to_owned(),
+            email: author.email().unwrap_or("").to_owned(),
+            time: c.time().seconds(),
+        }
+    }
+
     pub fn is_wip(&self) -> bool {
         self.id.is_zero()
     }
@@ -223,16 +235,7 @@ pub fn load_focused(path: &Path, limit: usize, focused_refs: &[String]) -> Resul
             has_more = true;
             break;
         }
-        let c = repo.find_commit(oid?)?;
-        let author = c.author();
-        commits.push(Commit {
-            id: c.id(),
-            parents: c.parent_ids().collect(),
-            summary: c.summary().ok().flatten().unwrap_or("").to_owned(),
-            author: author.name().unwrap_or("").to_owned(),
-            email: author.email().unwrap_or("").to_owned(),
-            time: c.time().seconds(),
-        });
+        commits.push(Commit::read(&repo.find_commit(oid?)?));
     }
     let index_of: HashMap<_, _> = commits.iter().enumerate().map(|(i, c)| (c.id, i)).collect();
     let graph = gc_graph::layout(commits.iter().map(|c| (c.id, c.parents.as_slice())));

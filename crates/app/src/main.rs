@@ -5,6 +5,7 @@ mod bitbucket;
 mod hosting;
 mod avatar;
 mod commit_search;
+mod compare;
 mod conflict_view;
 mod dialog;
 mod highlight;
