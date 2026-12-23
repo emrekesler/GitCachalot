@@ -129,6 +129,42 @@ fn scroll_offset(row: usize, rows: usize, row_h: f32, height: f32) -> f32 {
     (row as f32 * row_h - 120.0).min(rows as f32 * row_h - height).max(0.0)
 }
 
+/// The scroll area of a commit list. Every choice of branches in focus keeps its own position: egui judges
+/// an offset by the previous list's height, so leaving a short one would spring back from the selected commit.
+fn list_area(salt: impl std::hash::Hash + std::fmt::Debug, focused_refs: &[String]) -> egui::ScrollArea {
+    egui::ScrollArea::vertical().id_salt((salt, focused_refs)).auto_shrink(false)
+}
+
+#[test]
+fn leaving_focus_stays_at_the_selected_commit() {
+    let ctx = egui::Context::default();
+    let frame = |focused: &[String], rows: usize, jump: Option<usize>| {
+        let mut visible = 0..0;
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(600.0, 400.0))), ..Default::default() };
+        ctx.run_ui(input, |ui| {
+            ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+            let mut area = list_area("graph", focused);
+            if let Some(row) = jump {
+                area = area.vertical_scroll_offset(scroll_offset(row, rows, 20.0, 400.0));
+            }
+            area.show_rows(ui, 20.0, rows, |ui, range| {
+                visible = range.clone();
+                range.for_each(|_| drop(ui.allocate_exact_size(vec2(100.0, 20.0), Sense::hover())));
+            });
+        })
+        .drop_without_applying_deltas();
+        visible
+    };
+    for (focused, rows, row) in [(vec![], 961, 0), (vec!["refs/heads/short".to_owned()], 61, 0), (vec![], 961, 900)] {
+        frame(&focused, rows, Some(row));
+        for _ in 0..30 {
+            frame(&focused, rows, None);
+        }
+        let visible = frame(&focused, rows, None);
+        assert!(visible.contains(&row), "{row} is not in {visible:?}");
+    }
+}
+
 #[test]
 fn scrolling_to_a_row_stays_inside_the_list() {
     assert_eq!(scroll_offset(1, 100, 32.0, 640.0), 0.0);
@@ -156,7 +192,7 @@ pub fn show(
 
     let n = snap.commits.len();
     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-    let mut area = egui::ScrollArea::vertical().id_salt("graph").auto_shrink(false);
+    let mut area = list_area("graph", &snap.focused_refs);
     if let Some(row) = scroll_to.take() {
         area = area.vertical_scroll_offset(scroll_offset(row, n, ROW_H, ui.available_height()));
     }

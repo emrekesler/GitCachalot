@@ -6,7 +6,7 @@ use gc_git::{short, Commit, Oid, RefKind, RefLabel, RepoSnapshot};
 use gc_graph::Row;
 
 use crate::app::Action;
-use super::{cell, column_widths, handle_row, resize_columns, scroll_offset, text_painter, wip_cell, ColWidths};
+use super::{cell, column_widths, handle_row, list_area, resize_columns, scroll_offset, text_painter, wip_cell, ColWidths};
 use crate::avatar::{self, Avatars};
 use crate::i18n::t;
 
@@ -191,7 +191,7 @@ pub(crate) fn show(
     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
     let footer = if n > 0 { 54.0 } else { 0.0 };
     let height = (ui.available_height() - footer).max(ROW_H);
-    let mut area = egui::ScrollArea::vertical().id_salt(("new_graph", tab.id)).max_height(height).auto_shrink(false);
+    let mut area = list_area(("new_graph", tab.id), &snap.focused_refs).max_height(height);
     if let Some(index) = tab.scroll_to.take().filter(|&i| i < n) {
         area = area.vertical_scroll_offset(scroll_offset(index, n, ROW_H, height));
     }
