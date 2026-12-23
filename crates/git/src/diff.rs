@@ -138,11 +138,22 @@ pub fn commit_details(path: &Path, id: Oid) -> Result<CommitDetails, git2::Error
 
 /// Tek dosyanın diff'i. `full_file` = GitKraken'deki "File View" (tüm dosya bağlamıyla).
 pub fn file_diff(path: &Path, source: DiffSource, file: &str, full_file: bool) -> Result<FileDiff, git2::Error> {
+    diff_of(path, source, file, full_file, false)
+}
+
+/// `file_diff`'in boşluk farklarını yok sayan hali (`git diff -w`). `patch` hep `None`: görünen
+/// satırlar gerçek farkla örtüşmediği için kısmi stage/discard bu görünümden yapılmaz.
+pub fn file_diff_ignoring_whitespace(path: &Path, source: DiffSource, file: &str, full_file: bool) -> Result<FileDiff, git2::Error> {
+    diff_of(path, source, file, full_file, true)
+}
+
+fn diff_of(path: &Path, source: DiffSource, file: &str, full_file: bool, ignore_ws: bool) -> Result<FileDiff, git2::Error> {
     let repo = Repository::open(path)?;
     let mut opts = DiffOptions::new();
     opts.pathspec(file)
         .disable_pathspec_match(true)
         .context_lines(if full_file { 1_000_000 } else { 3 })
+        .ignore_whitespace(ignore_ws)
         .include_untracked(true)
         .recurse_untracked_dirs(true)
         .show_untracked_content(true);
@@ -170,7 +181,7 @@ pub fn file_diff(path: &Path, source: DiffSource, file: &str, full_file: bool) -
             continue;
         }
         // shortcut: UTF-8 olmayan dosyalarda kısmi stage kapalı; gerekirse patch bayt olarak işlenmeli.
-        out.patch = patch.to_buf().ok().and_then(|b| b.as_str().ok().map(str::to_owned));
+        out.patch = if ignore_ws { None } else { patch.to_buf().ok().and_then(|b| b.as_str().ok().map(str::to_owned)) };
         for h in 0..patch.num_hunks() {
             let (hunk, n) = patch.hunk(h)?;
             let mut lines = Vec::with_capacity(n);
@@ -338,6 +349,39 @@ mod tests {
     }
 
     const PATCH: &str = "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,3 +1,3 @@\n a\n-b\n+B\n c\n@@ -9,2 +9,2 @@\n x\n-y\n\\ No newline at end of file\n+Y\n\\ No newline at end of file\n";
+
+    #[test]
+    fn ignoring_whitespace_hides_only_whitespace_changes() {
+        let dir = std::env::temp_dir().join(format!("gc-ignore-ws-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let repo = Repository::init(&dir).unwrap();
+        let write = |name: &str, text: &str| std::fs::write(dir.join(name), text).unwrap();
+        let mut index = repo.index().unwrap();
+        for name in ["indent.txt", "mixed.txt"] {
+            write(name, "a\nb\nc\n");
+            index.add_path(Path::new(name)).unwrap();
+        }
+        index.write().unwrap();
+        write("indent.txt", "a\n    b  \nc\n");
+        write("mixed.txt", "a\n    b\nC\n");
+
+        let changed = |fd: &FileDiff| -> Vec<(LineKind, String)> {
+            let lines = fd.hunks.iter().flat_map(|h| &h.lines);
+            lines.filter(|l| l.kind != LineKind::Context).map(|l| (l.kind, l.text.clone())).collect()
+        };
+        for full_file in [false, true] {
+            let plain = file_diff(&dir, DiffSource::WorkTree, "indent.txt", full_file).unwrap();
+            assert_eq!(changed(&plain).len(), 2);
+            assert!(plain.patch.is_some());
+            let fd = file_diff_ignoring_whitespace(&dir, DiffSource::WorkTree, "indent.txt", full_file).unwrap();
+            assert!(changed(&fd).is_empty() && !fd.binary);
+
+            let fd = file_diff_ignoring_whitespace(&dir, DiffSource::WorkTree, "mixed.txt", full_file).unwrap();
+            assert_eq!(changed(&fd), [(LineKind::Del, "c".to_owned()), (LineKind::Add, "C".to_owned())]);
+            assert!(fd.patch.is_none());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn partial_patch_keeps_only_selected_lines() {

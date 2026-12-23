@@ -533,3 +533,7 @@
 "Push tag to {remote}" = "Tag'i {remote} üzerine push et"
 "Create tag here…" = "Burada tag oluştur…"
 "The tag on the remote is different from your local tag, so nothing was deleted." = "Remote'taki tag yerel tag'den farklı; hiçbir şey silinmedi."
+
+"Ignore whitespace" = "Boşlukları yoksay"
+"Hunk and line actions are off" = "Hunk ve satır işlemleri kapalı"
+"No changes to show while whitespace is ignored" = "Boşluklar yoksayılınca gösterilecek değişiklik yok"

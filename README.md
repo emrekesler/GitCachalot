@@ -58,7 +58,7 @@ Open a file from the selected commit to compare both versions side by side. Here
 - **Merge conflict resolution** — side-by-side ours / theirs view with per-conflict choices and an editable result.
 - **Partial staging** — stage, unstage or discard single hunks or selected lines.
 - **Ignore files** — add an untracked file, its extension or its folder to `.gitignore` from the file menu.
-- **Diff viewer** — split and inline views, syntax highlighting, full-file view, blame and file history.
+- **Diff viewer** — split and inline views, syntax highlighting, full-file view, an ignore-whitespace toggle, blame and file history.
 - **Undo / redo** for commits, checkouts, merges, rebases and branch deletions.
 - **Stash a single file** — move one file’s changes to a stash from the file menu and leave the rest in place.
 - **Profiles** — separate work and personal profiles, each with its own open tabs, commit identity, SSH key, GitHub account and Bitbucket Cloud account.

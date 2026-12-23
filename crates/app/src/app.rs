@@ -227,7 +227,7 @@ enum Msg {
     Loaded { tab: u64, result: Result<Arc<RepoSnapshot>, String> },
     Details { tab: u64, id: Oid, result: Result<CommitDetails, String> },
     MultiChanges { tab: u64, ids: Vec<Oid>, result: Result<gc_git::Changes, String> },
-    Diff { tab: u64, key: (DiffSource, String, bool), result: Result<(FileDiff, crate::highlight::Highlight), String> },
+    Diff { tab: u64, key: (DiffSource, String, bool, bool), result: Result<(FileDiff, crate::highlight::Highlight), String> },
     OpDone { tab: u64, op: Op, result: Result<String, OpError> },
     RebaseList { tab: u64, onto: String, result: Result<Vec<(Oid, String, String)>, String> },
     Pr(Result<String, String>),
@@ -424,7 +424,7 @@ impl GcApp {
             if let Some(dv) = &mut t.diff
                 && std::mem::take(&mut dv.view_changed)
             {
-                (next.diff_full_file, next.diff_split) = (dv.full_file, dv.split_view);
+                (next.diff_full_file, next.diff_split, next.diff_ignore_ws) = (dv.full_file, dv.split_view, dv.ignore_ws);
             }
         }
         if next == self.config.ui {
@@ -840,10 +840,11 @@ impl GcApp {
     fn load_diff(&self, ctx: &egui::Context, i: usize) {
         let t = &self.tabs[i];
         let Some(dv) = &t.diff else { return };
-        let key = (dv.source, dv.path.clone(), dv.full_file);
+        let key = (dv.source, dv.path.clone(), dv.full_file, dv.ignore_ws);
         let (tab, path) = (t.id, t.workdir());
         self.spawn(ctx, move || {
-            let result = gc_git::file_diff(&path, key.0, &key.1, key.2)
+            let diff = if key.3 { gc_git::file_diff_ignoring_whitespace } else { gc_git::file_diff };
+            let result = diff(&path, key.0, &key.1, key.2)
                 .map(|fd| {
                     let hl = crate::highlight::highlight(&fd, &key.1);
                     (fd, hl)
@@ -959,7 +960,7 @@ impl GcApp {
                 Msg::Diff { tab, key, result } => {
                     let Some(i) = self.tab_index(tab) else { continue };
                     if let Some(dv) = self.tabs[i].diff.as_mut()
-                        && (dv.source, &dv.path, dv.full_file) == (key.0, &key.1, key.2)
+                        && (dv.source, &dv.path, dv.full_file, dv.ignore_ws) == (key.0, &key.1, key.2, key.3)
                     {
                         dv.set_data(result);
                     }
@@ -1228,7 +1229,9 @@ impl GcApp {
             },
             Action::OpenDiff { source, path } => {
                 let (full, split) = (self.config.ui.diff_full_file, self.config.ui.diff_split);
-                t.diff = Some(DiffView::new(source, path, full, split));
+                let mut dv = DiffView::new(source, path, full, split);
+                dv.ignore_ws = self.config.ui.diff_ignore_ws;
+                t.diff = Some(dv);
                 self.load_diff(ctx, i);
             }
             Action::ReloadDiff => {

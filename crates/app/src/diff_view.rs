@@ -41,6 +41,8 @@ pub struct DiffView {
     pub path: String,
     pub full_file: bool,
     pub split_view: bool,
+    /// Boşluk farkları gizli (`git diff -w`); açıkken kısmi stage kapalı.
+    pub ignore_ws: bool,
     pub loading: bool,
     pub error: Option<String>,
     pub binary: bool,
@@ -52,7 +54,7 @@ pub struct DiffView {
     jump: Option<usize>,
     /// Veri gelince ilk değişikliğe kaydır (diff açılınca / görünüm değişince; dosya izleyicisinin yenilemesinde değil).
     focus_first: bool,
-    /// Kullanıcı Split/Inline ya da File/Diff View seçti; tercih olarak kaydedilsin (app sıfırlar).
+    /// Kullanıcı Split/Inline, File/Diff View ya da boşluk seçeneğini seçti; tercih olarak kaydedilsin (app sıfırlar).
     pub view_changed: bool,
     /// Kısmi stage için ham patch ve seçili satırlar (hunk, idx).
     patch: Option<String>,
@@ -93,6 +95,7 @@ impl DiffView {
             path,
             full_file,
             split_view,
+            ignore_ws: false,
             loading: true,
             error: None,
             binary: false,
@@ -177,6 +180,17 @@ impl DiffView {
         }
         self.mode = mode;
         self.hscroll = 0.0;
+    }
+
+    fn toggle_ignore_ws(&mut self, actions: &mut Vec<Action>) {
+        self.ignore_ws = !self.ignore_ws;
+        self.view_changed = true;
+        self.focus_first = true;
+        self.loading = true;
+        // Eski görünümden kalan seçim/patch yeni veri gelene kadar kullanılmasın.
+        self.patch = None;
+        self.selected.clear();
+        actions.push(Action::ReloadDiff);
     }
 
     fn recompute_blocks(&mut self) {
@@ -293,7 +307,8 @@ pub fn show(ui: &mut egui::Ui, dv: &mut DiffView, actions: &mut Vec<Action>) {
     }
     let n = if dv.split_view { dv.split.len() } else { dv.inline.len() };
     if n == 0 {
-        ui.centered_and_justified(|ui| ui.label(t("No changes")));
+        let msg = if dv.ignore_ws { t("No changes to show while whitespace is ignored") } else { t("No changes") };
+        ui.centered_and_justified(|ui| ui.label(msg));
         return;
     }
 
@@ -458,6 +473,13 @@ fn header(ui: &mut egui::Ui, dv: &mut DiffView, actions: &mut Vec<Action>) {
                 dv.split_view = true;
                 dv.view_changed = true;
                 dv.recompute_blocks();
+            }
+            ui.separator();
+            if ui.selectable_label(dv.ignore_ws, t("Ignore whitespace")).clicked() {
+                dv.toggle_ignore_ws(actions);
+            }
+            if dv.ignore_ws && dv.mode == Mode::Diff && matches!(dv.source, DiffSource::WorkTree | DiffSource::Index) {
+                ui.label(RichText::new(t("Hunk and line actions are off")).color(theme::c().text_dim));
             }
         }
         ui.separator();
