@@ -7,7 +7,7 @@ pub(crate) mod modern;
 
 use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Painter, Pos2, Rect, Sense, Stroke, StrokeKind};
 use eframe::epaint::text::{LayoutJob, TextWrapping};
-use gc_git::{short, Commit, Oid, Op, RefKind, RefLabel, RepoSnapshot, ResetMode, TodoAction, TodoItem};
+use gc_git::{short, Commit, Oid, Op, RefKind, RefLabel, RepoOp, RepoSnapshot, ResetMode, TodoAction, TodoItem};
 use gc_graph::Row;
 
 use crate::app::{branch_dnd, Action, Dialog, DragBranch};
@@ -632,10 +632,19 @@ fn draw_node(p: &Painter, c: &Commit, center: Pos2, color: Color32) {
     p.circle_filled(center, 5.5, color);
 }
 
+/// Needs a commit to go back to, and no conflicts or merge-like operation that a reset would abort.
+pub(crate) fn can_discard_all(snap: &RepoSnapshot) -> bool {
+    snap.has_wip() && snap.head_id.is_some() && snap.conflicts() == 0 && !matches!(snap.op, RepoOp::Merge | RepoOp::CherryPick | RepoOp::Revert)
+}
+
 fn commit_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, c: &Commit, actions: &mut Vec<Action>) {
     if c.is_wip() {
         if ui.button(t("Stash changes")).clicked() {
             actions.push(Action::Op(gc_git::Op::StashPush(None)));
+            ui.close();
+        }
+        if can_discard_all(snap) && ui.button(t("Discard all changes…")).clicked() {
+            actions.push(Action::Dialog(Dialog::DiscardAll { backup: true }));
             ui.close();
         }
         return;

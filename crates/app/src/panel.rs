@@ -60,7 +60,14 @@ fn wip(ui: &mut egui::Ui, st: &mut TabUi, snap: &RepoSnapshot, open: Open, actio
 
     egui::ScrollArea::vertical().id_salt("wip_files").auto_shrink(false).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
-        toolbar_row(ui, st, &[&snap.unstaged, &snap.staged]);
+        toolbar_row(ui, st, &[&snap.unstaged, &snap.staged], |ui| {
+            if crate::graph_view::can_discard_all(snap) {
+                let trash = Button::new(RichText::new(icons::TRASH).color(theme::c().red)).frame(false);
+                if ui.add(trash).on_hover_text(t("Discard all changes…")).clicked() {
+                    actions.push(Action::Dialog(Dialog::DiscardAll { backup: true }));
+                }
+            }
+        });
         for unstaged in [true, false] {
             let (title, files, key) = if unstaged {
                 (t("Unstaged Files"), &snap.unstaged, "u")
@@ -105,9 +112,10 @@ fn wip(ui: &mut egui::Ui, st: &mut TabUi, snap: &RepoSnapshot, open: Open, actio
 }
 
 /// Path/Tree seçimi ve Expand/Collapse All.
-fn toolbar_row(ui: &mut egui::Ui, st: &mut TabUi, lists: &[&[FileChange]]) {
+fn toolbar_row(ui: &mut egui::Ui, st: &mut TabUi, lists: &[&[FileChange]], extra: impl FnOnce(&mut egui::Ui)) {
     ui.horizontal(|ui| {
         ui.add_space(8.0);
+        extra(ui);
         if !st.path_view {
             let any_closed = st.collapsed.iter().any(|k| ["u/", "s/", "c/"].iter().any(|p| k.starts_with(p)));
             let label = if any_closed { t("Expand All") } else { t("Collapse All") };
@@ -361,7 +369,7 @@ fn changes(ui: &mut egui::Ui, st: &mut TabUi, files: &[FileChange], (additions, 
 
     egui::ScrollArea::vertical().id_salt("commit_files").auto_shrink(false).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
-        toolbar_row(ui, st, &[files]);
+        toolbar_row(ui, st, &[files], |_| {});
         let mut row = |ui: &mut egui::Ui, f: &FileChange, name: &str, depth: usize| {
             let selected = open.as_ref().is_some_and(|(s, p)| *s == source && *p == f.path);
             file_row(ui, f, name, depth, selected, None, source, actions);

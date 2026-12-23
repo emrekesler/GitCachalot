@@ -110,6 +110,8 @@ pub enum Op {
     ApplyPatch { patch: String, cached: bool, reverse: bool },
     /// Dosyadaki stage edilmemiş değişiklikleri at; takip edilmeyen dosya silinir.
     Discard { path: String, untracked: bool },
+    /// Every staged, unstaged and untracked change; `backup` is the message of the stash that keeps them.
+    DiscardAll { backup: Option<String> },
     /// Kuralı `.gitignore`'a ekler; `path` ignore edilmesi beklenen dosyadır.
     Ignore { pattern: String, path: String },
     /// Put the version of `path` found in commit `from` (`before`: in its first parent) into the working directory.
@@ -385,6 +387,7 @@ pub fn run_op(repo: &Path, env: &GitEnv, op: &Op) -> Result<String, OpError> {
             Some(m) => git(&["stash", "push", "-u", "-m", m]),
             None => git(&["stash", "push", "-u"]),
         },
+        Op::DiscardAll { backup } => crate::discard::discard_all(repo, env, backup.as_deref()),
         Op::StashFile { path, message } => crate::stash::push_file(repo, env, path, message.as_deref()),
         Op::StashApply(i, id) => git(&["stash", "apply", &stash(i, id)?]),
         Op::StashPop(i, id) => git(&["stash", "pop", &stash(i, id)?]),

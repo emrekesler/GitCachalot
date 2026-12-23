@@ -58,6 +58,7 @@ Open a file from the selected commit to compare both versions side by side. Here
 - **Merge conflict resolution** — side-by-side ours / theirs view with per-conflict choices and an editable result.
 - **Partial staging** — stage, unstage or discard single hunks or selected lines.
 - **Restore a file** — bring back a single file as it was in any commit, or just before it.
+- **Discard all changes** — from the WIP row or the changes panel, with an optional backup in the stash list.
 - **Ignore files** — add an untracked file, its extension or its folder to `.gitignore` from the file menu.
 - **Diff viewer** — split and inline views, syntax highlighting, full-file view, an ignore-whitespace toggle, blame and file history.
 - **Undo / redo** for commits, checkouts, merges, rebases and branch deletions.

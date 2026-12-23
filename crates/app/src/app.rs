@@ -103,6 +103,8 @@ pub enum Dialog {
     StashFile { path: String, message: String },
     /// Geri alınamayan discard; `what` kullanıcıya gösterilir.
     ConfirmDiscard { what: String, op: Op },
+    /// `backup`: move the changes to the stash list instead of deleting them.
+    DiscardAll { backup: bool },
     /// `name`: `origin/x`; `only_here`: başka hiçbir branch ya da tag'de olmayan commit sayısı
     /// (hesaplanamadıysa `None`); `tracking`: bu branch'i takip eden local branch'ler.
     ConfirmDeleteRemoteBranch { name: String, remote: String, branch: String, expected: Oid, only_here: Option<usize>, tracking: Vec<String> },
@@ -996,7 +998,7 @@ impl GcApp {
                             if let (true, Op::Push { force: false, set_upstream }) = (e.rejected, &op) {
                                 self.dialog = Some((tab, Dialog::ForcePush { set_upstream: set_upstream.clone() }));
                             }
-                            self.status = Some((format!("{}\n{}", tf!("{op} failed", op = op_label(&op)), tr(&e.message)), true));
+                            self.status = Some((format!("{}\n{}", tf!("{op} failed", op = op_label(&op)), tr_error(&e.message)), true));
                         }
                     }
                     if matches!(op, Op::Fetch | Op::Pull { .. } | Op::Push { .. } | Op::DeleteRemoteBranch { .. }) {
@@ -1974,6 +1976,25 @@ impl GcApp {
                         Foot::None => {}
                     }
                 }
+                Dialog::DiscardAll { backup } => {
+                    dialog::head(ui, icons::TRASH, tr("Discard all changes?"), Some(tr("Staged, unstaged and untracked changes are discarded. Ignored files are kept.")));
+                    ui.checkbox(backup, tr("Keep a backup in the stash list"));
+                    ui.add_space(4.0);
+                    if *backup {
+                        ui.label(RichText::new(tr("Pop the stash to get them back.")).color(theme::c().text_dim));
+                    } else {
+                        dialog::warning(ui, tr("The changes are deleted permanently; this can't be undone."));
+                    }
+                    match dialog::foot(ui, &[(tr("Discard all"), Kind::Danger, true)], false) {
+                        Foot::Pick(_) => {
+                            let backup = backup.then(|| tr("Discarded changes").to_owned());
+                            actions.push(Action::Op(Op::DiscardAll { backup }));
+                            keep = false;
+                        }
+                        Foot::Cancel => keep = false,
+                        Foot::None => {}
+                    }
+                }
                 Dialog::ConfirmDeleteBranches { names, unpushed } => {
                     // Program karar verir: commit'ler bir remote'ta varsa kayıp yok; yoksa uyarıp yine siler (Undo ile geri gelir).
                     let title = match names.as_slice() {
@@ -2464,7 +2485,15 @@ impl eframe::App for GcApp {
     }
 }
 
-/// Çalışma dizinini değiştiren işlemler için yükleniyor ekranı metni (GitKraken'deki "Checking out branch").
+/// Translates the whole message, or only its first line when the rest is data (a path).
+fn tr_error(message: &str) -> String {
+    let whole = tr(message);
+    match message.split_once('\n') {
+        Some((head, rest)) if whole == message => format!("{}\n{rest}", tr(head)),
+        _ => whole.to_owned(),
+    }
+}
+
 /// İşlemin arayüzde görünen adı (durum çubuğu, bildirim, Undo listesi).
 fn op_label(op: &Op) -> String {
     match op {
@@ -2515,6 +2544,7 @@ fn op_label(op: &Op) -> String {
         Op::TakeSide { ours: true, .. } => tr("Took ours").into(),
         Op::TakeSide { .. } => tr("Took theirs").into(),
         Op::ApplyPatch { .. } | Op::Discard { .. } => tr("Discard").into(),
+        Op::DiscardAll { .. } => tr("Discard all").into(),
         Op::Commit { amend: true, .. } => tr("Amend").into(),
         Op::RewordHead(_) => tr("Edit commit message").into(),
         Op::Commit { .. } => tr("Commit").into(),
@@ -2536,6 +2566,7 @@ fn moved_head(old: &RepoSnapshot, new: &RepoSnapshot) -> Option<(usize, Oid)> {
     Some((*new.index_of.get(&head)?, head))
 }
 
+/// Çalışma dizinini değiştiren işlemler için yükleniyor ekranı metni (GitKraken'deki "Checking out branch").
 fn overlay_text(op: &Op) -> Option<&'static str> {
     Some(match op {
         Op::Checkout(_) | Op::CheckoutRemote(_) | Op::CheckoutDetached(_) | Op::CreateBranch { checkout: true, .. } => tr("Checking out branch"),

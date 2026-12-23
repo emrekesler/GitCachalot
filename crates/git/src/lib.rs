@@ -7,6 +7,7 @@
 mod cli;
 mod conflict;
 mod diff;
+mod discard;
 mod history;
 mod ignore;
 mod ops;
