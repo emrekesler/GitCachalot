@@ -53,6 +53,7 @@ Open a file from the selected commit to compare both versions side by side. Here
 - **Commit graph** — colored lanes, branch and tag labels, avatars, virtualized rendering for long histories.
 - **Branches** — checkout, create, rename, delete (single, a whole folder, or on the remote), drag a branch onto another to merge or rebase.
 - **Tags** — create lightweight or annotated tags, push them and delete them, locally and on the remote.
+- **Remotes** — add, edit, rename, fetch and remove remotes from the sidebar.
 - **Commit search** — `Ctrl+F` (`⌘F` on macOS) finds commits by message, author, SHA, branch or tag and jumps between the matches.
 - **Interactive rebase** — reorder, pick, reword, edit, squash, fixup and drop commits visually.
 - **Merge conflict resolution** — side-by-side ours / theirs view with per-conflict choices and an editable result.

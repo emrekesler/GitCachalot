@@ -420,6 +420,51 @@ pub fn tag_only_count(path: &Path, tag: &str) -> Result<usize, git2::Error> {
     Ok(walk.count())
 }
 
+/// What removing a remote takes away locally.
+#[derive(Debug, Default)]
+pub struct RemoteUsage {
+    /// Remote-tracking branches that disappear.
+    pub branches: usize,
+    /// Local branches that lose their upstream.
+    pub upstream_of: Vec<String>,
+    /// Commits no local branch, tag, HEAD or other remote contains.
+    pub only_here: usize,
+}
+
+pub fn remote_usage(path: &Path, remote: &str) -> Result<RemoteUsage, git2::Error> {
+    let repo = Repository::open(path)?;
+    let config = repo.config()?;
+    let prefix = format!("refs/remotes/{remote}/");
+    let mut usage = RemoteUsage::default();
+    let mut walk = repo.revwalk()?;
+    if repo.head().is_ok() {
+        walk.hide_head()?;
+    }
+    for r in repo.references()?.flatten() {
+        let Ok(name) = r.name() else { continue };
+        let Ok(commit) = r.peel_to_commit() else { continue };
+        if name.starts_with(&prefix) {
+            // `origin/HEAD` is symbolic, not a branch.
+            if r.target().is_some() {
+                usage.branches += 1;
+                walk.push(commit.id())?;
+            }
+        } else if ["refs/heads/", "refs/remotes/", "refs/tags/"].iter().any(|p| name.starts_with(p)) {
+            walk.hide(commit.id())?;
+        }
+    }
+    usage.only_here = walk.count();
+    for item in repo.branches(Some(BranchType::Local))? {
+        let (branch, _) = item?;
+        if let Some(name) = branch.name()?
+            && config.get_string(&format!("branch.{name}.remote")).ok().as_deref() == Some(remote)
+        {
+            usage.upstream_of.push(name.to_owned());
+        }
+    }
+    Ok(usage)
+}
+
 /// Interactive rebase için `onto..HEAD` commit'leri: (id, özet, tam mesaj), eskiden yeniye, merge'ler hariç.
 pub fn rebase_commits(path: &Path, onto: &str) -> Result<Vec<(Oid, String, String)>, git2::Error> {
     let repo = Repository::open(path)?;

@@ -99,6 +99,9 @@ pub enum Dialog {
     /// `upstream`: aynı adlı remote branch takip ediliyorsa adı; `untrack` yalnız o zaman sorulur.
     RenameBranch { from: String, name: String, upstream: Option<String>, untrack: bool },
     ForcePush { set_upstream: Option<(String, String)> },
+    /// Add a remote (`edit: None`) or edit one (`edit`: its current name and URL).
+    Remote { edit: Option<(String, String)>, name: String, url: String },
+    ConfirmRemoveRemote { name: String, url: String, usage: gc_git::RemoteUsage },
     ConfirmDropStash(usize, Oid),
     StashFile { path: String, message: String },
     /// Geri alınamayan discard; `what` kullanıcıya gösterilir.
@@ -1001,10 +1004,16 @@ impl GcApp {
                             self.status = Some((format!("{}\n{}", tf!("{op} failed", op = op_label(&op)), tr_error(&e.message)), true));
                         }
                     }
-                    if matches!(op, Op::Fetch | Op::Pull { .. } | Op::Push { .. } | Op::DeleteRemoteBranch { .. }) {
+                    if matches!(op, Op::Fetch | Op::FetchRemote(_) | Op::Pull { .. } | Op::Push { .. } | Op::DeleteRemoteBranch { .. }) {
                         self.load_prs(ctx, i);
                     }
                     self.reload(ctx, i);
+                    // A new remote is empty until fetched; a failure there is reported as its own step.
+                    if let Op::AddRemote { name, .. } = &op
+                        && !self.status.as_ref().is_some_and(|s| s.1)
+                    {
+                        self.start_op(ctx, i, Op::FetchRemote(name.clone()));
+                    }
                 }
                 Msg::RebaseList { tab, onto, result } => match result {
                     Ok(list) if list.is_empty() => self.status = Some((tr("No commits to rebase").into(), true)),
@@ -1227,6 +1236,10 @@ impl GcApp {
             }
             Action::PushCurrent => match t.snap.as_deref().and_then(push_op) {
                 Some(op) => self.start_op(ctx, i, op),
+                // No remote yet: offer to add one instead of only refusing.
+                None if t.snap.as_deref().is_some_and(|s| s.remotes.is_empty() && s.current_branch().is_some()) => {
+                    self.dialog = Some((t.id, Dialog::Remote { edit: None, name: "origin".into(), url: String::new() }));
+                }
                 None => self.status = Some((tr("Push needs a checked-out branch and a remote").into(), true)),
             },
             Action::OpenDiff { source, path } => {
@@ -1892,6 +1905,71 @@ impl GcApp {
                         Foot::None => {}
                     }
                 }
+                Dialog::Remote { edit, name, url } => {
+                    let tab = self.tabs.iter().find(|t| t.id == tab_id);
+                    let remotes = tab.and_then(|t| t.snap.as_ref()).map(|s| s.remotes.as_slice()).unwrap_or_default();
+                    let title = if edit.is_some() { tr("Edit remote") } else { tr("Add remote") };
+                    dialog::head(ui, icons::CLOUD, title, None);
+                    egui::Grid::new("remote_dialog").num_columns(2).spacing(vec2(10.0, 8.0)).show(ui, |ui| {
+                        ui.label(tr("Name"));
+                        let name_field = ui.add(TextEdit::singleline(name).desired_width(400.0));
+                        ui.end_row();
+                        ui.label(tr("URL"));
+                        let field = ui.add(TextEdit::singleline(url).hint_text("https://github.com/owner/repo.git").desired_width(400.0));
+                        // Focus once on open: the name if it is still empty, otherwise the URL.
+                        if ui.memory(|m| m.focused().is_none()) {
+                            if name.is_empty() { name_field.request_focus() } else { field.request_focus() }
+                        }
+                        ui.end_row();
+                    });
+                    let new_name = name.trim();
+                    let new_url = hosting::clone_url(url);
+                    let current = edit.as_ref().map(|(n, _)| n.as_str());
+                    let taken = remote_name_taken(remotes, current, new_name);
+                    if taken {
+                        dialog::warning(ui, tr("A remote with this name already exists."));
+                    }
+                    let op = match edit.as_ref() {
+                        None => Op::AddRemote { name: new_name.into(), url: new_url.clone() },
+                        Some((old_name, old_url)) => Op::EditRemote {
+                            name: old_name.clone(),
+                            new_name: (old_name.as_str() != new_name).then(|| new_name.into()),
+                            url: (url.as_str() != old_url.as_str()).then(|| new_url.clone()),
+                        },
+                    };
+                    let unchanged = matches!(op, Op::EditRemote { new_name: None, url: None, .. });
+                    // An existing name is only checked when it is being changed.
+                    let name_ok = current == Some(new_name) || valid_remote_name(new_name);
+                    let valid = name_ok && !new_url.is_empty() && !taken && !unchanged && !busy;
+                    let ok = if edit.is_some() { tr("Save") } else { tr("Add") };
+                    match dialog::foot(ui, &[(ok, Kind::Primary, valid)], true) {
+                        Foot::Pick(_) => {
+                            actions.push(Action::Op(op));
+                            keep = false;
+                        }
+                        Foot::Cancel => keep = false,
+                        Foot::None => {}
+                    }
+                }
+                Dialog::ConfirmRemoveRemote { name, url, usage } => {
+                    dialog::head(ui, icons::TRASH, &tf!("Remove remote '{name}'?", name), Some(url));
+                    ui.label(tr("Only this repository forgets the remote; nothing is deleted on the server."));
+                    ui.label(tf!("Remote-tracking branches removed here: {n}", n = usage.branches));
+                    if !usage.upstream_of.is_empty() {
+                        ui.add(egui::Label::new(tf!("Local branches that lose their upstream: {names}", names = usage.upstream_of.join(", "))).wrap());
+                    }
+                    if usage.only_here > 0 {
+                        dialog::warning(ui, &tf!("{n} commits are only on this remote's branches and will disappear from the graph.", n = usage.only_here));
+                    }
+                    match dialog::foot(ui, &[(tr("Remove"), Kind::Danger, !busy)], false) {
+                        Foot::Pick(_) => {
+                            actions.push(Action::Op(Op::RemoveRemote(name.clone())));
+                            keep = false;
+                        }
+                        Foot::Cancel => keep = false,
+                        Foot::None => {}
+                    }
+                }
                 Dialog::ConfirmDropStash(i, id) => {
                     dialog::head(ui, icons::TRASH, &tf!("Delete {stash}?", stash = format!("stash@{{{i}}}")), None);
                     dialog::warning(ui, tr("The changes in the stash are deleted permanently; this can't be undone."));
@@ -2498,6 +2576,10 @@ fn tr_error(message: &str) -> String {
 fn op_label(op: &Op) -> String {
     match op {
         Op::Fetch => tr("Fetch").into(),
+        Op::FetchRemote(name) => tf!("Fetch {remote}", remote = name),
+        Op::AddRemote { name, .. } => tf!("Add remote: {name}", name),
+        Op::EditRemote { name, .. } => tf!("Edit remote: {name}", name),
+        Op::RemoveRemote(name) => tf!("Remove remote: {name}", name),
         Op::Pull { rebase: true } => tr("Pull (rebase)").into(),
         Op::Pull { .. } => tr("Pull").into(),
         Op::Push { force: true, .. } => tr("Force push").into(),
@@ -2576,6 +2658,7 @@ fn overlay_text(op: &Op) -> Option<&'static str> {
         Op::Reset { .. } => tr("Resetting"),
         Op::DeleteRemoteBranch { .. } => tr("Deleting remote branch"),
         Op::Pull { .. } => tr("Pulling"),
+        Op::FetchRemote(_) => tr("Fetching"),
         Op::Push { force: true, .. } => tr("Force pushing"),
         Op::Push { .. } => tr("Pushing"),
         Op::PushTag { .. } => tr("Pushing"),
@@ -2624,6 +2707,24 @@ fn push_op(s: &RepoSnapshot) -> Option<Op> {
         }
     };
     Some(Op::Push { force: false, set_upstream })
+}
+
+/// Whether another remote than `current` has this name. Letter case is ignored: on Windows and macOS
+/// `Origin` and `origin` would share one folder of remote-tracking branches and overwrite each other.
+fn remote_name_taken(remotes: &[(String, String)], current: Option<&str>, name: &str) -> bool {
+    let name = name.to_lowercase();
+    remotes.iter().any(|(n, _)| current != Some(n) && n.to_lowercase() == name)
+}
+
+/// Names git would refuse or that the sidebar can't group (it splits at the first `/`).
+fn valid_remote_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with(['-', '.'])
+        && !name.ends_with('.')
+        && !name.ends_with(".lock")
+        && !name.contains("..")
+        && !name.contains("@{")
+        && !name.contains(|c: char| c.is_whitespace() || c.is_control() || "~^:?*[\\/".contains(c))
 }
 
 /// Sıralama, eylem seçimi ve reword mesajı. `false` dönerse diyalog kapanır.
@@ -2773,6 +2874,27 @@ fn open_terminal(dir: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_names_differing_in_case_count_as_taken() {
+        let remotes = [("origin".to_owned(), String::new()), ("fork".to_owned(), String::new())];
+        assert!(super::remote_name_taken(&remotes, None, "Origin"));
+        assert!(super::remote_name_taken(&remotes, Some("fork"), "origin"));
+        assert!(!super::remote_name_taken(&remotes, None, "upstream"));
+        // A remote may keep its name or only change its case.
+        assert!(!super::remote_name_taken(&remotes, Some("origin"), "origin"));
+        assert!(!super::remote_name_taken(&remotes, Some("origin"), "Origin"));
+    }
+
+    #[test]
+    fn remote_names_are_checked() {
+        for ok in ["origin", "upstream-2", "my.fork", "yedek_çalışma"] {
+            assert!(super::valid_remote_name(ok), "{ok}");
+        }
+        for bad in ["", "-x", "a b", "a/b", "a..b", ".a", "a.", "a.lock", "a:b", "a@{1", "a\\b"] {
+            assert!(!super::valid_remote_name(bad), "{bad}");
+        }
+    }
 
     /// Gerçek repoda: merge sonrası odak en üstteki merge commit'ine gider; HEAD değişmediyse yerinde kalır.
     #[test]

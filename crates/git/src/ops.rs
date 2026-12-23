@@ -63,6 +63,12 @@ pub struct Rename {
 #[derive(Debug, Clone)]
 pub enum Op {
     Fetch,
+    FetchRemote(String),
+    AddRemote { name: String, url: String },
+    /// `new_name` / `url`: only what changes. Renaming moves tracking branches and upstreams with it.
+    EditRemote { name: String, new_name: Option<String>, url: Option<String> },
+    /// Also drops its tracking branches and the upstream of local branches; the server is untouched.
+    RemoveRemote(String),
     Pull { rebase: bool },
     Push { force: bool, set_upstream: Option<(String, String)> },
     Checkout(String),
@@ -233,7 +239,7 @@ fn restore(repo: &Path, env: &GitEnv, to: &RefState, soft: bool) -> Result<Strin
 
 impl Op {
     fn network(&self) -> bool {
-        matches!(self, Op::Fetch | Op::Pull { .. } | Op::Push { .. } | Op::PushTag { .. } | Op::DeleteTag { remote: Some(_), .. } | Op::DeleteRemoteBranch { .. })
+        matches!(self, Op::Fetch | Op::FetchRemote(_) | Op::Pull { .. } | Op::Push { .. } | Op::PushTag { .. } | Op::DeleteTag { remote: Some(_), .. } | Op::DeleteRemoteBranch { .. })
     }
 }
 
@@ -259,6 +265,20 @@ pub fn run_op(repo: &Path, env: &GitEnv, op: &Op) -> Result<String, OpError> {
     };
     match op {
         Op::Fetch => git(&["fetch", "--all", "--prune"]),
+        Op::FetchRemote(name) => git(&["fetch", "--prune", name]),
+        Op::AddRemote { name, url } => git(&["remote", "add", "--", name, url]),
+        Op::EditRemote { name, new_name, url } => {
+            let mut out = String::new();
+            // Rename first: if the new name is refused, nothing has changed yet.
+            if let Some(new) = new_name {
+                out = git(&["remote", "rename", name, new])?;
+            }
+            if let Some(url) = url {
+                out = git(&["remote", "set-url", "--", new_name.as_ref().unwrap_or(name), url])?;
+            }
+            Ok(out)
+        }
+        Op::RemoveRemote(name) => git(&["remote", "remove", name]),
         // GitKraken gibi: yerel değişiklikler stash'lenir, pull sonrası geri uygulanır.
         Op::Pull { rebase } => {
             let out = git(&["pull", "--autostash", if *rebase { "--rebase" } else { "--ff-only" }])?;
@@ -799,6 +819,50 @@ mod apply_tests {
             assert_eq!(fd.hunks[0].lines.last().unwrap().text, text);
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn adds_fetches_edits_and_removes_remotes() {
+        let root = std::env::temp_dir().join(format!("gc-remote-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (server, dir) = (root.join("server"), root.join("local"));
+        Repository::init(&server).unwrap();
+        Repository::init(&dir).unwrap();
+        let env = GitEnv { identity: Some(("t".into(), "t@example.com".into())), ..GitEnv::default() };
+        let run = |repo: &Path, op: Op| run_op(repo, &env, &op);
+        std::fs::write(server.join("f.txt"), "1\n").unwrap();
+        run(&server, Op::Commit { message: "server".into(), amend: false, all: true }).unwrap();
+        std::fs::write(dir.join("g.txt"), "1\n").unwrap();
+        run(&dir, Op::Commit { message: "local".into(), amend: false, all: true }).unwrap();
+        let load = || crate::load(&dir, 50).unwrap();
+
+        run(&dir, Op::AddRemote { name: "origin".into(), url: slash(&server) }).unwrap();
+        assert!(run(&dir, Op::AddRemote { name: "origin".into(), url: slash(&server) }).is_err());
+        run(&dir, Op::FetchRemote("origin".into())).unwrap();
+        let server_branch = crate::load(&server, 50).unwrap().head_branch.unwrap();
+        let tracking = format!("origin/{server_branch}");
+        git(&dir, &env, false, &["branch", "--track", "mine", &tracking], &[], None).unwrap();
+        let info = crate::remote_usage(&dir, "origin").unwrap();
+        assert_eq!((info.branches, info.upstream_of, info.only_here), (1, vec!["mine".to_owned()], 0));
+
+        run(&dir, Op::EditRemote { name: "origin".into(), new_name: Some("up".into()), url: None }).unwrap();
+        let s = load();
+        assert_eq!(s.remotes, [("up".to_owned(), slash(&server))]);
+        let mine = s.branches.iter().find(|b| b.name == "mine").unwrap();
+        assert_eq!(mine.upstream, Some(format!("up/{server_branch}")));
+
+        let other = slash(&root.join("elsewhere"));
+        run(&dir, Op::EditRemote { name: "up".into(), new_name: None, url: Some(other.clone()) }).unwrap();
+        assert_eq!(load().remotes, [("up".to_owned(), other)]);
+
+        // Without the local branch the server commit is only reachable through the remote.
+        run(&dir, Op::DeleteBranches(vec!["mine".into()])).unwrap();
+        let info = crate::remote_usage(&dir, "up").unwrap();
+        assert_eq!((info.branches, info.upstream_of.len(), info.only_here), (1, 0, 1));
+        run(&dir, Op::RemoveRemote("up".into())).unwrap();
+        let s = load();
+        assert!(s.remotes.is_empty() && s.branches.iter().all(|b| b.remote.is_none()));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// Gerçek repoda: iki değişiklikten yalnız birini stage et, sonra diğerini discard et.

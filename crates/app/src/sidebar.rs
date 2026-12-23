@@ -89,6 +89,12 @@ pub fn show(ui: &mut egui::Ui, snap: &RepoSnapshot, prs: &[PullRequest], prs_err
             remotes.entry(r).or_default().push(b);
         }
     }
+    // A remote with no branches yet (just added, not fetched) still needs its row.
+    if !filtering {
+        for (name, _) in &snap.remotes {
+            remotes.entry(name).or_default();
+        }
+    }
     let remote_count: usize = remotes.values().map(Vec::len).sum();
 
     // GitKraken gibi: sıra sabit; açık bölümler alanı paylaşır, boş kalan alan son açık bölümden
@@ -189,13 +195,50 @@ fn remote_tree(
         let mut row = Row::new(remote, SIZE);
         row.caret = Some(open);
         row.icon = if is_github { icons::GITHUB_LOGO } else { icons::CLOUD };
-        if row.show(ui).clicked() && !filtering {
+        let r = row.show(ui);
+        if r.clicked() && !filtering {
             st.toggle(&key);
+        }
+        if let Some((_, url)) = snap.remotes.iter().find(|(n, _)| n == remote) {
+            r.on_hover_text(url).context_menu(|ui| remote_menu(ui, snap, remote, url, actions));
         }
         if open {
             let children = list.iter().map(|b| (remote_leaf(&b.name, remote), *b));
             branch_tree(ui, st, &key, children, 1, filtering, cx, actions);
         }
+    }
+    if !filtering {
+        let mut row = Row::new(t("Add remote…"), SIZE);
+        row.icon = icons::PLUS;
+        row.text_color = theme::c().text_dim;
+        if row.show(ui).clicked() {
+            let name = if snap.remotes.iter().any(|(n, _)| n == "origin") { "" } else { "origin" };
+            actions.push(Action::Dialog(Dialog::Remote { edit: None, name: name.into(), url: String::new() }));
+        }
+    }
+}
+
+fn remote_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, name: &str, url: &str, actions: &mut Vec<Action>) {
+    if ui.button(tf!("Fetch {remote}", remote = name)).clicked() {
+        actions.push(Action::Op(Op::FetchRemote(name.to_owned())));
+        ui.close();
+    }
+    if ui.button(t("Copy URL")).clicked() {
+        actions.push(Action::Copy(url.to_owned()));
+        ui.close();
+    }
+    ui.separator();
+    if ui.button(t("Edit…")).clicked() {
+        let edit = Some((name.to_owned(), url.to_owned()));
+        actions.push(Action::Dialog(Dialog::Remote { edit, name: name.to_owned(), url: url.to_owned() }));
+        ui.close();
+    }
+    if ui.button(t("Remove…")).clicked() {
+        // If this fails the dialog would claim nothing is affected, so it isn't opened.
+        if let Ok(usage) = gc_git::remote_usage(&snap.workdir, name) {
+            actions.push(Action::Dialog(Dialog::ConfirmRemoveRemote { name: name.to_owned(), url: url.to_owned(), usage }));
+        }
+        ui.close();
     }
 }
 
