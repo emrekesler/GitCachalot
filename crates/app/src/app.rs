@@ -2523,6 +2523,7 @@ fn op_label(op: &Op) -> String {
         Op::StashApply(i, _) => tf!("Stash apply #{i}", i),
         Op::StashPop(i, _) => tf!("Stash pop #{i}", i),
         Op::StashDrop(i, _) => tf!("Stash drop #{i}", i),
+        Op::RestoreFile { path, .. } => tf!("Restore file: {path}", path),
         Op::Restore { label, .. } | Op::RestoreRename { label, .. } => label.clone(),
     }
 }

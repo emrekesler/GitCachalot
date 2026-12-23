@@ -5,6 +5,7 @@ use std::path::Path;
 use git2::{BranchType, Oid, Repository, RepositoryState};
 
 use crate::cli::{run, slash, GitEnv, SEQ_EDITOR_ARG, TODO_ENV};
+use crate::restore_file::restore_file;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TodoAction {
@@ -111,6 +112,8 @@ pub enum Op {
     Discard { path: String, untracked: bool },
     /// Kuralı `.gitignore`'a ekler; `path` ignore edilmesi beklenen dosyadır.
     Ignore { pattern: String, path: String },
+    /// Put the version of `path` found in commit `from` (`before`: in its first parent) into the working directory.
+    RestoreFile { path: String, from: Oid, before: bool },
     /// `all`: önce tüm değişiklikleri stage'le (GitKraken'in "Stage Changes to Commit"i).
     Commit { message: String, amend: bool, all: bool },
     /// Son commit'in yalnız mesajını değiştirir; stage'deki değişiklikler commit'e girmez.
@@ -364,6 +367,7 @@ pub fn run_op(repo: &Path, env: &GitEnv, op: &Op) -> Result<String, OpError> {
                 fail("The rule was added to .gitignore, but the file is still not ignored: another ignore rule overrides it.".into())
             })
         }
+        Op::RestoreFile { path, from, before } => restore_file(repo, env, path, *from, *before),
         Op::Commit { message, amend, all } => {
             if *all {
                 git(&["add", "-A"])?;
@@ -444,7 +448,7 @@ fn with_paths<'a>(head: &[&'a str], paths: &'a [String]) -> Vec<&'a str> {
     head.iter().copied().chain(paths.iter().map(String::as_str)).collect()
 }
 
-fn git(
+pub(crate) fn git(
     repo: &Path,
     env: &GitEnv,
     network: bool,

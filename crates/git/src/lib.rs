@@ -10,6 +10,7 @@ mod diff;
 mod history;
 mod ignore;
 mod ops;
+mod restore_file;
 mod snapshot;
 mod stash;
 mod watch;

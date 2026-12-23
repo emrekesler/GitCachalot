@@ -437,6 +437,16 @@ fn file_row(
             let op = Op::Discard { path: f.path.clone(), untracked };
             item(ui, t("Discard changes…"), Action::Dialog(Dialog::ConfirmDiscard { what, op }));
         }
+        if let DiffSource::Commit(from) = source {
+            let op = |before| Action::Op(Op::RestoreFile { path: f.path.clone(), from, before });
+            if f.change != Change::Deleted {
+                item(ui, t("Restore this version"), op(false));
+            }
+            // A renamed file had another name before; an added one didn't exist.
+            if matches!(f.change, Change::Modified | Change::Deleted) {
+                item(ui, t("Restore the version before this commit"), op(true));
+            }
+        }
         item(ui, t("Copy path"), Action::Copy(f.path.clone()));
         // Yalnız takip edilmeyen dosyalar: `.gitignore` takip edilenleri etkilemez.
         if stage == Some(true) && f.change == Change::Added {
