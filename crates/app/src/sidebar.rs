@@ -587,9 +587,12 @@ pub fn branch_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, b: &Branch, actions: 
         let untrack = upstream.is_some();
         item(ui, t("Rename…").into(), Action::Dialog(Dialog::RenameBranch { from: name.clone(), name: name.clone(), upstream, untrack }));
     }
-    if is_local && !b.is_head && ui.button(t("Delete…")).clicked() {
-        actions.push(delete_dialog(snap, &[b]));
-        ui.close();
+    if is_local {
+        let delete = ui.add_enabled(!b.is_head, egui::Button::new(t("Delete…")));
+        if delete.on_disabled_hover_text(t("You are on this branch; switch to another one to delete it")).clicked() {
+            actions.push(delete_dialog(snap, &[b]));
+            ui.close();
+        }
     }
     if is_local {
         cleanup_item(ui, snap, actions);

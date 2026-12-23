@@ -9,6 +9,7 @@
 "Create" = "Oluştur"
 "Delete" = "Sil"
 "Delete…" = "Sil…"
+"You are on this branch; switch to another one to delete it" = "Bu branch'tesin; silmek için başka bir branch'e geç"
 "Rename" = "Yeniden adlandır"
 "Rename…" = "Yeniden adlandır…"
 "Edit" = "Düzenle"
