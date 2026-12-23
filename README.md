@@ -52,6 +52,7 @@ Open a file from the selected commit to compare both versions side by side. Here
 
 - **Commit graph** — colored lanes, branch and tag labels, avatars, virtualized rendering for long histories.
 - **Branches** — checkout, create, rename, delete (single, a whole folder, or on the remote), clean up merged and orphaned ones together, drag a branch onto another to merge or rebase.
+- **Focus** — show the history of just one or a few branches in the graph.
 - **Auto stash** — uncommitted changes that would block a checkout or pull are stashed and put back for you.
 - **Tags** — create lightweight or annotated tags, push them and delete them, locally and on the remote.
 - **Remotes** — add, edit, rename, fetch and remove remotes from the sidebar.

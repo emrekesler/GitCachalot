@@ -38,6 +38,8 @@ pub enum Action {
     /// Ctrl ile tıklama (`range: false`) seçime ekler/çıkarır; Shift ile (`range: true`) son seçilenden
     /// bu commit'e kadar hepsini seçer.
     SelectMore { id: Oid, range: bool },
+    /// Add this ref (`refs/heads/x`) to the ones in focus or take it out; `None` shows everything again.
+    FocusBranch(Option<String>),
     /// Seç ve graph'ı o satıra kaydır (sol panelden).
     Reveal(Oid),
     Op(Op),
@@ -176,6 +178,8 @@ pub struct RepoTab {
     pub loading: bool,
     pub reload_pending: bool,
     pub limit: usize,
+    /// Refs to show alone in the graph; the snapshot tells which ones it was loaded with.
+    focused_refs: Vec<String>,
     pub busy: Option<String>,
     /// Çalışma dizinini değiştiren iş sürerken repo görünümünü kapatan yükleniyor ekranının metni.
     pub overlay: Option<(&'static str, std::time::Instant)>,
@@ -368,6 +372,7 @@ impl GcApp {
             loading: false,
             reload_pending: false,
             limit: INITIAL_COMMITS,
+            focused_refs: Vec::new(),
             busy: None,
             overlay: None,
             selected: None,
@@ -831,8 +836,8 @@ impl GcApp {
         }
         t.loading = true;
         t.stale = false;
-        let (tab, path, limit) = (t.id, t.workdir(), t.limit);
-        self.spawn(ctx, move || Msg::Loaded { tab, result: gc_git::load(&path, limit).map(Arc::new).map_err(|e| e.message().to_owned()) });
+        let (tab, path, limit, focused_refs) = (t.id, t.workdir(), t.limit, t.focused_refs.clone());
+        self.spawn(ctx, move || Msg::Loaded { tab, result: gc_git::load_focused(&path, limit, &focused_refs).map(Arc::new).map_err(|e| e.message().to_owned()) });
     }
 
     fn load_details(&self, ctx: &egui::Context, i: usize, id: Oid) {
@@ -913,6 +918,13 @@ impl GcApp {
                                         details_for = Some(head);
                                     }
                                 }
+                            }
+                            if t.snap.as_deref().is_some_and(|old| old.focused_refs != s.focused_refs) {
+                                t.scroll_to = t.selected.and_then(|id| s.index_of.get(&id).copied());
+                            }
+                            // A branch in focus that was deleted is dropped (unless a newer choice is waiting to load).
+                            if !t.reload_pending {
+                                t.focused_refs = s.focused_refs.clone();
                             }
                             // New conflicts (merge, cherry-pick, rebase, stash pop…): show the changes with the conflicted files.
                             if s.conflicts() > 0 && t.snap.as_deref().is_none_or(|old| old.conflicts() == 0) {
@@ -1175,7 +1187,8 @@ impl GcApp {
                     match t.snap.as_ref().and_then(|s| s.index_of.get(&id)) {
                         Some(&row) => t.scroll_to = Some(row),
                         None => {
-                            self.status = Some((tr("This commit isn't loaded yet (scroll down to load more)").into(), true));
+                            let why = if t.focused_refs.is_empty() { tr("This commit isn't loaded yet (scroll down to load more)") } else { tr("This commit is hidden while a branch is in focus") };
+                            self.status = Some((why.into(), true));
                             return;
                         }
                     }
@@ -1223,6 +1236,22 @@ impl GcApp {
                         });
                     }
                 }
+            }
+            Action::FocusBranch(None) => {
+                t.focused_refs.clear();
+                self.reload(ctx, i);
+            }
+            Action::FocusBranch(Some(name)) => {
+                if t.focused_refs.contains(&name) {
+                    t.focused_refs.retain(|r| *r != name);
+                } else {
+                    let target = t.snap.as_deref().and_then(|s| s.branches.iter().find(|b| b.full_ref() == name)).map(|b| b.target);
+                    t.focused_refs.push(name);
+                    if let Some(id) = target {
+                        self.apply(ctx, Action::Select(id));
+                    }
+                }
+                self.reload(ctx, i);
             }
             Action::Op(op) => self.start_op(ctx, i, op),
             Action::Undo | Action::Redo => {

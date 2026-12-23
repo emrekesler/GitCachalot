@@ -45,7 +45,13 @@ pub fn show(ui: &mut egui::Ui, snap: &RepoSnapshot, prs: &[PullRequest], prs_err
     let matched = snap.branches.iter().filter(visible).count() + tags.len();
 
     // Üst şerit; filtre varken GitKraken gibi mavi: "Filtering eşleşen/toplam" + Clear filter.
-    let fill = if filtering { theme::c().accent.gamma_multiply(0.45) } else { theme::c().panel };
+    // Focus'ta turuncu: "In focus: 1/197" + Show all branches.
+    let focusing = !snap.focused_refs.is_empty();
+    let fill = match (filtering, focusing) {
+        (true, _) => theme::c().accent.gamma_multiply(0.45),
+        (_, true) => theme::c().orange.gamma_multiply(0.45),
+        _ => theme::c().panel,
+    };
     egui::Frame::NONE.fill(fill).inner_margin(egui::Margin { left: 8, right: 8, top: 8, bottom: 8 }).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
@@ -54,6 +60,13 @@ pub fn show(ui: &mut egui::Ui, snap: &RepoSnapshot, prs: &[PullRequest], prs_err
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.add(egui::Button::new(RichText::new(t("Clear filter")).size(13.0)).frame(false)).clicked() {
                         st.filter.clear();
+                    }
+                });
+            } else if focusing {
+                ui.label(RichText::new(tf!("In focus: {n}/{total}", n = snap.focused_refs.len(), total = snap.branches.len())).size(13.0).color(theme::c().text_strong));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.add(egui::Button::new(RichText::new(t("Show all branches")).size(13.0)).frame(false)).clicked() {
+                        actions.push(Action::FocusBranch(None));
                     }
                 });
             } else {
@@ -437,6 +450,13 @@ fn branch_row(ui: &mut egui::Ui, name: &str, b: &Branch, depth: usize, cx: &Cx, 
         row.text_color = theme::c().text_strong;
         row.icon_color = theme::c().text;
     }
+    if snap.focused_refs.contains(&b.full_ref()) {
+        row.bg = Some(theme::c().orange.gamma_multiply(0.4));
+        row.text_color = theme::c().text_strong;
+        row.right.push((icons::EYE.into(), theme::c().orange));
+    } else if !snap.focused_refs.is_empty() {
+        row.text_color = theme::c().text_disabled;
+    }
     let pr = cx.pr_for(b);
     if let Some(pr) = pr {
         row.right.push((format!("{} #{}", icons::GIT_PULL_REQUEST, pr.number), theme::c().accent));
@@ -556,6 +576,10 @@ pub fn branch_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, b: &Branch, actions: 
         };
         item(ui, t("Create pull request…").into(), Action::Dialog(pr));
     }
+    ui.separator();
+    let full = b.full_ref();
+    let label = if snap.focused_refs.contains(&full) { t("Remove from focus") } else { t("Focus") };
+    item(ui, label.into(), Action::FocusBranch(Some(full)));
     ui.separator();
     if is_local {
         // Yalnız aynı adlı remote branch takip ediliyorsa sorulur.

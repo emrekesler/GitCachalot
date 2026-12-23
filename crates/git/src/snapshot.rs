@@ -47,6 +47,12 @@ pub struct Branch {
     pub behind: usize,
 }
 
+impl Branch {
+    pub fn full_ref(&self) -> String {
+        format!("refs/{}/{}", if self.remote.is_some() { "remotes" } else { "heads" }, self.name)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Stash {
     pub index: usize,
@@ -106,6 +112,8 @@ pub struct RepoSnapshot {
     pub unstaged: Vec<FileChange>,
     pub staged: Vec<FileChange>,
     pub op: RepoOp,
+    /// Full names of the refs whose history alone was loaded; empty when everything is shown.
+    pub focused_refs: Vec<String>,
 }
 
 impl RepoSnapshot {
@@ -123,7 +131,14 @@ impl RepoSnapshot {
 }
 
 pub fn load(path: &Path, limit: usize) -> Result<RepoSnapshot, git2::Error> {
+    load_focused(path, limit, &[])
+}
+
+/// Loads only the history of the `focused_refs` (`refs/heads/x`). Refs that no longer exist are dropped;
+/// if none is left, everything is loaded.
+pub fn load_focused(path: &Path, limit: usize, focused_refs: &[String]) -> Result<RepoSnapshot, git2::Error> {
     let mut repo = Repository::discover(path)?;
+    let focused_refs: Vec<String> = focused_refs.iter().filter(|r| repo.refname_to_id(r).is_ok()).cloned().collect();
     let workdir = repo
         .workdir()
         .ok_or_else(|| git2::Error::from_str("bare repolar desteklenmiyor"))?
@@ -176,9 +191,13 @@ pub fn load(path: &Path, limit: usize) -> Result<RepoSnapshot, git2::Error> {
 
     let mut commits = Vec::with_capacity(limit + 1);
     if !unstaged.is_empty() || !staged.is_empty() {
+        // No line down from the changes row when HEAD itself isn't part of the history in focus.
+        let shown = |head: &Oid| {
+            focused_refs.is_empty() || focused_refs.iter().filter_map(|r| repo.refname_to_id(r).ok()).any(|tip| tip == *head || repo.graph_descendant_of(tip, *head).unwrap_or(false))
+        };
         commits.push(Commit {
             id: Oid::ZERO_SHA1,
-            parents: head_id.into_iter().collect(),
+            parents: head_id.filter(shown).into_iter().collect(),
             summary: "// WIP".into(),
             author: String::new(),
             email: String::new(),
@@ -188,11 +207,16 @@ pub fn load(path: &Path, limit: usize) -> Result<RepoSnapshot, git2::Error> {
     let mut has_more = false;
     let mut walk = repo.revwalk()?;
     walk.set_sorting(Sort::TOPOLOGICAL | Sort::TIME)?;
-    if head_id.is_some() {
-        walk.push_head()?;
+    if focused_refs.is_empty() {
+        if head_id.is_some() {
+            walk.push_head()?;
+        }
+        for glob in ["refs/heads", "refs/remotes", "refs/tags"] {
+            walk.push_glob(glob)?;
+        }
     }
-    for glob in ["refs/heads", "refs/remotes", "refs/tags"] {
-        walk.push_glob(glob)?;
+    for r in &focused_refs {
+        walk.push_ref(r)?;
     }
     for (n, oid) in walk.enumerate() {
         if n == limit {
@@ -275,6 +299,7 @@ pub fn load(path: &Path, limit: usize) -> Result<RepoSnapshot, git2::Error> {
         unstaged,
         staged,
         op,
+        focused_refs,
     })
 }
 
@@ -488,4 +513,43 @@ pub fn rebase_commits(path: &Path, onto: &str) -> Result<Vec<(Oid, String, Strin
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{run_op, GitEnv, Op};
+
+    #[test]
+    fn focus_loads_only_those_branches() {
+        let dir = std::env::temp_dir().join(format!("gc-focus-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        Repository::init(&dir).unwrap();
+        let env = GitEnv { identity: Some(("t".into(), "t@example.com".into())), ..GitEnv::default() };
+        let run = |op: Op| run_op(&dir, &env, &op).unwrap();
+        let commit = |name: &str| {
+            std::fs::write(dir.join(name), name).unwrap();
+            run(Op::Commit { message: name.into(), amend: false, all: true });
+        };
+        commit("base");
+        run(Op::CreateBranch { name: "one".into(), at: "HEAD".into(), checkout: true });
+        commit("one");
+        run(Op::CreateBranch { name: "two".into(), at: "HEAD~1".into(), checkout: true });
+        commit("two");
+        std::fs::write(dir.join("wip"), "").unwrap();
+        let load = |refs: &[&str]| {
+            let refs: Vec<String> = refs.iter().map(|r| r.to_string()).collect();
+            let s = load_focused(&dir, 10, &refs).unwrap();
+            let mut names: Vec<String> = s.commits[1..].iter().map(|c| c.summary.clone()).collect();
+            names.sort();
+            (names.join(" "), s.commits[0].parents.len(), s.focused_refs.len())
+        };
+        // The changes row stays; it hangs from HEAD only if HEAD is shown.
+        assert_eq!(load(&["refs/heads/one"]), ("base one".into(), 0, 1));
+        assert_eq!(load(&["refs/heads/two"]), ("base two".into(), 1, 1));
+        assert_eq!(load(&["refs/heads/one", "refs/heads/two"]), ("base one two".into(), 1, 2));
+        // A deleted branch doesn't leave an empty graph.
+        assert_eq!(load(&["refs/heads/gone"]), ("base one two".into(), 1, 0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
