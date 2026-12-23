@@ -109,6 +109,8 @@ pub enum Dialog {
     Remote { edit: Option<(String, String)>, name: String, url: String },
     ConfirmRemoveRemote { name: String, url: String, usage: gc_git::RemoteUsage },
     ConfirmDropStash(usize, Oid),
+    /// `current`: the whole message as listed.
+    RenameStash { index: usize, id: Oid, current: String, name: String },
     StashFile { path: String, message: String },
     /// Geri alınamayan discard; `what` kullanıcıya gösterilir.
     ConfirmDiscard { what: String, op: Op },
@@ -2154,6 +2156,20 @@ impl GcApp {
                         Foot::None => {}
                     }
                 }
+                Dialog::RenameStash { index, id, current, name } => {
+                    dialog::head(ui, icons::TRAY, tr("Rename stash"), Some(current));
+                    ui.add(TextEdit::singleline(name).hint_text(tr("Name")).desired_width(f32::INFINITY)).request_focus();
+                    let new = name.trim();
+                    let valid = !new.is_empty() && new != gc_git::stash_name(current) && !busy;
+                    match dialog::foot(ui, &[(tr("Rename"), Kind::Primary, valid)], true) {
+                        Foot::Pick(_) => {
+                            actions.push(Action::Op(Op::RenameStash { index: *index, id: *id, name: new.into() }));
+                            keep = false;
+                        }
+                        Foot::Cancel => keep = false,
+                        Foot::None => {}
+                    }
+                }
                 Dialog::DropBranch { source, target } => {
                     let cur = self.tabs.iter().find(|t| t.id == tab_id).and_then(|t| t.snap.as_ref()).and_then(|s| s.head_branch.clone());
                     dialog::head(ui, icons::GIT_BRANCH, &format!("{} → {}", source.name, target.name), Some(tr("What should happen?")));
@@ -2817,6 +2833,7 @@ fn op_label(op: &Op) -> String {
         Op::StashApply(i, _) => tf!("Stash apply #{i}", i),
         Op::StashPop(i, _) => tf!("Stash pop #{i}", i),
         Op::StashDrop(i, _) => tf!("Stash drop #{i}", i),
+        Op::RenameStash { index, .. } => tf!("Rename stash #{i}", i = index),
         Op::RestoreFile { path, .. } => tf!("Restore file: {path}", path),
         Op::Restore { label, .. } | Op::RestoreRename { label, .. } => label.clone(),
     }

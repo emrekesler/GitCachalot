@@ -280,6 +280,11 @@ fn stash_list(ui: &mut egui::Ui, snap: &RepoSnapshot, selected: Option<Oid>, act
                     ui.close();
                 }
             }
+            if ui.button(t("Rename…")).clicked() {
+                let name = gc_git::stash_name(&s.message).to_owned();
+                actions.push(Action::Dialog(Dialog::RenameStash { index: s.index, id: s.id, current: s.message.clone(), name }));
+                ui.close();
+            }
             if ui.button(t("Delete…")).clicked() {
                 actions.push(Action::Dialog(Dialog::ConfirmDropStash(s.index, s.id)));
                 ui.close();

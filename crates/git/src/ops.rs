@@ -133,6 +133,8 @@ pub enum Op {
     StashPush(Option<String>),
     /// Yalnız bu dosyanın (stage'deki ve edilmemiş) değişikliklerini stash'ler.
     StashFile { path: String, message: Option<String> },
+    /// The stash keeps its place in the list. `index` and `id`: as in `StashApply`.
+    RenameStash { index: usize, id: Oid, name: String },
     /// (sıra, commit): sıra listede kaymışsa (dışarıdan stash eklendi/silindi) işlem reddedilir.
     StashApply(usize, Oid),
     StashPop(usize, Oid),
@@ -422,6 +424,7 @@ pub fn run_op(repo: &Path, env: &GitEnv, op: &Op) -> Result<String, OpError> {
         },
         Op::DiscardAll { backup } => crate::discard::discard_all(repo, env, backup.as_deref()),
         Op::StashFile { path, message } => crate::stash::push_file(repo, env, path, message.as_deref()),
+        Op::RenameStash { index, id, name } => crate::rename_stash::rename_stash(repo, *index, *id, name),
         Op::StashApply(i, id) => git(&["stash", "apply", &stash(i, id)?]),
         Op::StashPop(i, id) => git(&["stash", "pop", &stash(i, id)?]),
         Op::StashDrop(i, id) => git(&["stash", "drop", &stash(i, id)?]),

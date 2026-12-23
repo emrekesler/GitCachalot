@@ -232,7 +232,11 @@ fn commit(ui: &mut egui::Ui, st: &mut TabUi, d: &CommitDetails, editable: bool, 
     ui.separator();
     ui.add_space(6.0);
 
-    let (summary, body) = split_message(&d.message);
+    let stash = snap.stashes.iter().find(|s| s.id == d.id);
+    let (summary, body) = match stash {
+        Some(s) => stash_message(&s.message, &d.message),
+        None => split_message(&d.message),
+    };
     if st.edit_msg.as_ref().is_some_and(|(id, ..)| *id != d.id) {
         st.edit_msg = None;
     }
@@ -291,7 +295,7 @@ fn commit(ui: &mut egui::Ui, st: &mut TabUi, d: &CommitDetails, editable: bool, 
         });
         ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
             // Stash'in diğer ebeveynleri git'in iç kayıtları (index, untracked); yalnız gerçek ebeveyn gösterilir.
-            let shown = if snap.stashes.iter().any(|s| s.id == d.id) { 1 } else { d.parents.len() };
+            let shown = if stash.is_some() { 1 } else { d.parents.len() };
             let parents: Vec<String> = d.parents.iter().take(shown).map(|p| short(*p)).collect();
             ui.label(RichText::new(parents.join(", ")).size(13.0).color(theme::c().text));
             ui.label(RichText::new(format!("{}:", t("parent"))).size(13.0).color(theme::c().text_dim));
@@ -694,6 +698,17 @@ fn split_message(msg: &str) -> (&str, &str) {
     }
 }
 
+/// Title and body of a stash. Renaming one changes only its name in the list, not its commit: then the new
+/// name is the title and what the commit says stays readable below it.
+fn stash_message<'a>(listed: &'a str, commit: &'a str) -> (&'a str, &'a str) {
+    // The list holds the message on a single line.
+    if listed.split_whitespace().eq(commit.split_whitespace()) {
+        split_message(commit)
+    } else {
+        (listed, commit.trim())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -786,6 +801,12 @@ mod tests {
         for (files, stage) in [(&files[..], None), (&files[4..5], Some(true))] {
             assert!(matches!(folder_menu_entry(files, stage, 0).pop(), Some(Action::Copy(p)) if p == "src"));
         }
+    }
+
+    #[test]
+    fn a_renamed_stash_shows_its_new_name_above_the_old_message() {
+        assert_eq!(super::stash_message("On main: a b", "On main: a\n\nb\n"), ("On main: a", "b"));
+        assert_eq!(super::stash_message("On main: login", "WIP on main: 1a2b3c4 x\n"), ("On main: login", "WIP on main: 1a2b3c4 x"));
     }
 
     #[test]

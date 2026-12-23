@@ -111,6 +111,8 @@
 "Stash apply #{i}" = "Stash apply #{i}"
 "Stash pop #{i}" = "Stash pop #{i}"
 "Stash drop #{i}" = "Stash drop #{i}"
+"Rename stash #{i}" = "Stash #{i} yeniden adlandırma"
+"Rename stash" = "Stash'i yeniden adlandır"
 "Undo: {op}" = "Geri al: {op}"
 "Redo: {op}" = "Yinele: {op}"
 
@@ -168,6 +170,7 @@
 "Staged and unstaged changes of this file move to a stash; other files stay as they are." = "Bu dosyanın staged ve unstaged değişiklikleri stash'e taşınır; diğer dosyalar olduğu gibi kalır."
 "A single file can't be stashed while there are conflicts or a merge, cherry-pick or revert is in progress." = "Conflict varken ya da merge, cherry-pick veya revert sürerken tek dosya stash'lenemez."
 "Folders and submodules can't be stashed on their own." = "Klasör ve submodule tek başına stash'lenemez."
+"Enter a name for the stash." = "Stash için bir ad gir."
 "This file has no changes to stash." = "Bu dosyada stash'lenecek değişiklik yok."
 "Checkout finished, but reapplying your local changes caused conflicts.\nResolve the conflicted files; your changes are also kept in the stash list (autostash), you can delete it afterwards." = "Checkout tamamlandı ama yerel değişiklikler geri uygulanırken conflict çıktı.\nConflict olan dosyaları çöz; değişikliklerin ayrıca stash listesinde (autostash) duruyor, sonra silebilirsin."
 "Merge finished, but reapplying your local changes caused conflicts.\nResolve the conflicted files; your changes are also kept in the stash list (autostash), you can delete it afterwards." = "Merge tamamlandı ama yerel değişiklikler geri uygulanırken conflict çıktı.\nConflict olan dosyaları çöz; değişikliklerin ayrıca stash listesinde (autostash) duruyor, sonra silebilirsin."
