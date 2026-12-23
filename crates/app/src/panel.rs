@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use eframe::egui::{self, vec2, Align, Button, Color32, Frame, Layout, Margin, Rect, RichText, Stroke, TextEdit};
-use gc_git::{short, Change, CommitDetails, DiffSource, FileChange, Op, RepoSnapshot};
+use gc_git::{ignore_patterns, short, Change, CommitDetails, DiffSource, FileChange, Op, RepoSnapshot};
 
 use crate::app::{Action, Dialog, RepoTab, TabUi};
 use crate::avatar::{self, Avatars};
@@ -434,6 +434,20 @@ fn file_row(
             item(ui, t("Discard changes…"), Action::Dialog(Dialog::ConfirmDiscard { what, op }));
         }
         item(ui, t("Copy path"), Action::Copy(f.path.clone()));
+        // Yalnız takip edilmeyen dosyalar: `.gitignore` takip edilenleri etkilemez.
+        if stage == Some(true) && f.change == Change::Added {
+            let patterns = ignore_patterns(&f.path);
+            if !patterns.is_empty() {
+                ui.menu_button(t("Add to .gitignore"), |ui| {
+                    for pattern in patterns {
+                        if ui.button(&pattern).clicked() {
+                            actions.push(Action::Op(Op::Ignore { pattern, path: f.path.clone() }));
+                            ui.close();
+                        }
+                    }
+                });
+            }
+        }
     });
     // Stage düğmesi yalnızca satırın üzerine gelince (GitKraken gibi).
     if let Some(unstaged) = stage

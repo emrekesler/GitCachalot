@@ -109,6 +109,8 @@ pub enum Op {
     ApplyPatch { patch: String, cached: bool, reverse: bool },
     /// Dosyadaki stage edilmemiş değişiklikleri at; takip edilmeyen dosya silinir.
     Discard { path: String, untracked: bool },
+    /// Kuralı `.gitignore`'a ekler; `path` ignore edilmesi beklenen dosyadır.
+    Ignore { pattern: String, path: String },
     /// `all`: önce tüm değişiklikleri stage'le (GitKraken'in "Stage Changes to Commit"i).
     Commit { message: String, amend: bool, all: bool },
     /// Son commit'in yalnız mesajını değiştirir; stage'deki değişiklikler commit'e girmez.
@@ -349,6 +351,14 @@ pub fn run_op(repo: &Path, env: &GitEnv, op: &Op) -> Result<String, OpError> {
         }
         Op::Discard { path, untracked: true } => git(&["clean", "-f", "--", path]),
         Op::Discard { path, untracked: false } => git(&["restore", "--worktree", "--", path]),
+        Op::Ignore { pattern, path } => {
+            let fail = |message: String| OpError { message, rejected: false };
+            crate::ignore::append_ignore(repo, pattern).map_err(fail)?;
+            // Daha öncelikli bir kural (alt klasörde `!ad` gibi) eklenen kuralı geçersiz kılabilir.
+            git(&["check-ignore", "-q", "--", path]).map_err(|_| {
+                fail("The rule was added to .gitignore, but the file is still not ignored: another ignore rule overrides it.".into())
+            })
+        }
         Op::Commit { message, amend, all } => {
             if *all {
                 git(&["add", "-A"])?;

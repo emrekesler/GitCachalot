@@ -2471,6 +2471,7 @@ fn op_label(op: &Op) -> String {
         Op::Commit { amend: true, .. } => tr("Amend").into(),
         Op::RewordHead(_) => tr("Edit commit message").into(),
         Op::Commit { .. } => tr("Commit").into(),
+        Op::Ignore { pattern, .. } => tf!("Add {pattern} to .gitignore", pattern),
         Op::StashPush(_) => tr("Stash").into(),
         Op::StashApply(i, _) => tf!("Stash apply #{i}", i),
         Op::StashPop(i, _) => tf!("Stash pop #{i}", i),
