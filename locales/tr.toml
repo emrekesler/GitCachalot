@@ -153,6 +153,13 @@
 "Can't undo while a merge or rebase is in progress" = "Merge/rebase devam ederken geri alınamaz"
 "There are uncommitted changes in the working directory; commit or stash them first." = "Çalışma dizininde commit'lenmemiş değişiklik var; önce commit'le veya stash'le."
 "The stash list changed; refresh it and try again." = "Stash listesi değişti; listeyi yenileyip tekrar dene."
+"Stash file…" = "Dosyayı stash'le…"
+"Stash file" = "Dosyayı stash'le"
+"Message (optional)" = "Mesaj (isteğe bağlı)"
+"Staged and unstaged changes of this file move to a stash; other files stay as they are." = "Bu dosyanın staged ve unstaged değişiklikleri stash'e taşınır; diğer dosyalar olduğu gibi kalır."
+"A single file can't be stashed while there are conflicts or a merge, cherry-pick or revert is in progress." = "Conflict varken ya da merge, cherry-pick veya revert sürerken tek dosya stash'lenemez."
+"Folders and submodules can't be stashed on their own." = "Klasör ve submodule tek başına stash'lenemez."
+"This file has no changes to stash." = "Bu dosyada stash'lenecek değişiklik yok."
 "Pull finished, but reapplying your local changes caused conflicts.\nResolve the conflicted files; your changes are also kept in the stash list (autostash), you can delete it afterwards." = "Pull tamamlandı ama yerel değişiklikler geri uygulanırken conflict çıktı.\nConflict olan dosyaları çöz; değişikliklerin ayrıca stash listesinde (autostash) duruyor, sonra silebilirsin."
 
 # ---- Dialogs ----

@@ -100,6 +100,7 @@ pub enum Dialog {
     RenameBranch { from: String, name: String, upstream: Option<String>, untrack: bool },
     ForcePush { set_upstream: Option<(String, String)> },
     ConfirmDropStash(usize, Oid),
+    StashFile { path: String, message: String },
     /// Geri alınamayan discard; `what` kullanıcıya gösterilir.
     ConfirmDiscard { what: String, op: Op },
     /// `name`: `origin/x`; `only_here`: başka hiçbir branch ya da tag'de olmayan commit sayısı
@@ -1870,6 +1871,22 @@ impl GcApp {
                         Foot::None => {}
                     }
                 }
+                Dialog::StashFile { path, message } => {
+                    dialog::head(ui, icons::TRAY_ARROW_DOWN, tr("Stash file"), Some(path));
+                    ui.add(TextEdit::singleline(message).hint_text(tr("Message (optional)")).desired_width(f32::INFINITY))
+                        .request_focus();
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(tr("Staged and unstaged changes of this file move to a stash; other files stay as they are.")).color(theme::c().text_dim));
+                    match dialog::foot(ui, &[(tr("Stash"), Kind::Primary, true)], true) {
+                        Foot::Pick(_) => {
+                            let message = Some(message.trim().to_owned()).filter(|m| !m.is_empty());
+                            actions.push(Action::Op(Op::StashFile { path: path.clone(), message }));
+                            keep = false;
+                        }
+                        Foot::Cancel => keep = false,
+                        Foot::None => {}
+                    }
+                }
                 Dialog::ConfirmDropStash(i, id) => {
                     dialog::head(ui, icons::TRASH, &tf!("Delete {stash}?", stash = format!("stash@{{{i}}}")), None);
                     dialog::warning(ui, tr("The changes in the stash are deleted permanently; this can't be undone."));
@@ -2499,7 +2516,7 @@ fn op_label(op: &Op) -> String {
         Op::RewordHead(_) => tr("Edit commit message").into(),
         Op::Commit { .. } => tr("Commit").into(),
         Op::Ignore { pattern, .. } => tf!("Add {pattern} to .gitignore", pattern),
-        Op::StashPush(_) => tr("Stash").into(),
+        Op::StashPush(_) | Op::StashFile { .. } => tr("Stash").into(),
         Op::StashApply(i, _) => tf!("Stash apply #{i}", i),
         Op::StashPop(i, _) => tf!("Stash pop #{i}", i),
         Op::StashDrop(i, _) => tf!("Stash drop #{i}", i),

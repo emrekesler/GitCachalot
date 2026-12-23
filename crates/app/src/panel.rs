@@ -426,6 +426,10 @@ fn file_row(
         if stage.is_some() {
             item(ui, t("Open file"), Action::OpenFile(f.path.clone()));
         }
+        if stage.is_some() && f.change != Change::Conflicted {
+            let dialog = Dialog::StashFile { path: f.path.clone(), message: String::new() };
+            item(ui, t("Stash file…"), Action::Dialog(dialog));
+        }
         if stage == Some(true) && f.change != Change::Conflicted {
             // Unstaged listede "Added" = git'in takip etmediği yeni dosya: discard onu siler.
             let untracked = f.change == Change::Added;

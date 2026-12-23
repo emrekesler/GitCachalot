@@ -60,6 +60,7 @@ Open a file from the selected commit to compare both versions side by side. Here
 - **Ignore files** — add an untracked file, its extension or its folder to `.gitignore` from the file menu.
 - **Diff viewer** — split and inline views, syntax highlighting, full-file view, blame and file history.
 - **Undo / redo** for commits, checkouts, merges, rebases and branch deletions.
+- **Stash a single file** — move one file’s changes to a stash from the file menu and leave the rest in place.
 - **Profiles** — separate work and personal profiles, each with its own open tabs, commit identity, SSH key, GitHub account and Bitbucket Cloud account.
 - **GitHub and Bitbucket Cloud** — list open pull requests, see badges on branches and create pull requests. Tokens live in the OS keychain.
 - **Workspaces** — point at a folder and every repository inside it is listed on the start page.

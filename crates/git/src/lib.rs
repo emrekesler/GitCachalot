@@ -11,6 +11,7 @@ mod history;
 mod ignore;
 mod ops;
 mod snapshot;
+mod stash;
 mod watch;
 
 pub use cli::*;

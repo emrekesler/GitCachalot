@@ -116,6 +116,8 @@ pub enum Op {
     /// Son commit'in yalnız mesajını değiştirir; stage'deki değişiklikler commit'e girmez.
     RewordHead(String),
     StashPush(Option<String>),
+    /// Yalnız bu dosyanın (stage'deki ve edilmemiş) değişikliklerini stash'ler.
+    StashFile { path: String, message: Option<String> },
     /// (sıra, commit): sıra listede kaymışsa (dışarıdan stash eklendi/silindi) işlem reddedilir.
     StashApply(usize, Oid),
     StashPop(usize, Oid),
@@ -377,6 +379,7 @@ pub fn run_op(repo: &Path, env: &GitEnv, op: &Op) -> Result<String, OpError> {
             Some(m) => git(&["stash", "push", "-u", "-m", m]),
             None => git(&["stash", "push", "-u"]),
         },
+        Op::StashFile { path, message } => crate::stash::push_file(repo, env, path, message.as_deref()),
         Op::StashApply(i, id) => git(&["stash", "apply", &stash(i, id)?]),
         Op::StashPop(i, id) => git(&["stash", "pop", &stash(i, id)?]),
         Op::StashDrop(i, id) => git(&["stash", "drop", &stash(i, id)?]),
