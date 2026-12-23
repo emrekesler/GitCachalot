@@ -2806,7 +2806,7 @@ fn op_label(op: &Op) -> String {
         Op::Unstage(_) | Op::UnstageAll | Op::ApplyPatch { cached: true, .. } => tr("Unstage").into(),
         Op::TakeSide { ours: true, .. } => tr("Took ours").into(),
         Op::TakeSide { .. } => tr("Took theirs").into(),
-        Op::ApplyPatch { .. } | Op::Discard { .. } => tr("Discard").into(),
+        Op::ApplyPatch { .. } | Op::Discard { .. } | Op::DiscardFiles { .. } => tr("Discard").into(),
         Op::DiscardAll { .. } => tr("Discard all").into(),
         Op::Commit { amend: true, .. } => tr("Amend").into(),
         Op::RewordHead(_) => tr("Edit commit message").into(),

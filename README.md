@@ -65,6 +65,7 @@ Open a file from the selected commit to compare both versions side by side. Here
 - **Restore a file** — bring back a single file as it was in any commit, or just before it.
 - **Discard all changes** — from the WIP row or the changes panel, with an optional backup in the stash list.
 - **Ignore files** — add an untracked file, its extension or its folder to `.gitignore` from the file menu.
+- **Stage by folder** — stage, unstage or discard everything in a folder from the file tree.
 - **Diff viewer** — split and inline views, syntax highlighting, full-file view, an ignore-whitespace toggle, blame and file history.
 - **Find in a diff** — `Ctrl+F` (`⌘F` on macOS) in an open diff or blame marks every match and jumps between them.
 - **Undo / redo** for commits, checkouts, merges, rebases and branch deletions.

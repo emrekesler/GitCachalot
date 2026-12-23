@@ -6,10 +6,22 @@ use std::path::Path;
 use git2::{Repository, RepositoryState};
 
 use crate::cli::{run, GitEnv};
-use crate::ops::OpError;
+use crate::ops::{git_on_files, OpError};
 
 fn error(message: impl Into<String>) -> OpError {
     OpError { message: message.into(), rejected: false }
+}
+
+/// Runs git and returns only its stdout, untouched.
+fn stdout(workdir: &Path, env: &GitEnv, args: &[&str]) -> Result<String, OpError> {
+    let mut cmd = env.command(workdir, false);
+    cmd.args(args);
+    let out = run(cmd, None).map_err(|e| error(format!("Couldn't run git: {e}")))?;
+    if out.ok {
+        Ok(out.stdout)
+    } else {
+        Err(error(format!("{}{}", out.stdout, out.stderr).trim()))
+    }
 }
 
 /// Staged, unstaged and untracked changes go; ignored files stay.
@@ -28,16 +40,7 @@ pub(crate) fn discard_all(workdir: &Path, env: &GitEnv, backup: Option<&str>) ->
     if merging || repo.index().map_err(|e| error(e.message()))?.has_conflicts() {
         return Err(error("Changes can't be discarded all at once while there are conflicts or a merge, cherry-pick or revert is in progress."));
     }
-    let git = |args: &[&str]| -> Result<String, OpError> {
-        let mut cmd = env.command(workdir, false);
-        cmd.args(args);
-        let out = run(cmd, None).map_err(|e| error(format!("Couldn't run git: {e}")))?;
-        if out.ok {
-            Ok(out.stdout)
-        } else {
-            Err(error(format!("{}{}", out.stdout, out.stderr).trim()))
-        }
-    };
+    let git = |args: &[&str]| stdout(workdir, env, args);
     let ignore_case = repo.config().and_then(|c| c.get_bool("core.ignorecase")).unwrap_or(false);
     let head = git(&["ls-tree", "-r", "-z", "--name-only", "HEAD"])?;
     let ignored = git(&["ls-files", "-z", "--others", "--ignored", "--exclude-standard"])?;
@@ -52,6 +55,37 @@ pub(crate) fn discard_all(workdir: &Path, env: &GitEnv, backup: Option<&str>) ->
             git(&["reset", "--hard", "--quiet"])
         }
     }
+}
+
+/// Discards the unstaged changes of exactly these files: `untracked` ones are deleted, `tracked` ones go back to
+/// their staged version. Staged changes and every other file stay as they are.
+pub(crate) fn discard_files(workdir: &Path, env: &GitEnv, tracked: &[String], untracked: &[String]) -> Result<String, OpError> {
+    let repo = Repository::open(workdir).map_err(|e| error(e.message()))?;
+    let ignore_case = repo.config().and_then(|c| c.get_bool("core.ignorecase")).unwrap_or(false);
+    if !tracked.is_empty() {
+        // Git replaces whatever took a deleted file's place, even a folder with ignored files in it.
+        let others = stdout(workdir, env, &["ls-files", "-z", "--others"])?;
+        let deleted: HashSet<&str> = untracked.iter().map(String::as_str).collect();
+        let others: Vec<&str> = others.split('\0').filter(|p| !deleted.contains(p)).collect();
+        if let Some(path) = ignored_in_the_way(&tracked.join("\0"), &others.join("\0"), ignore_case) {
+            return Err(error(format!("Nothing was discarded: a file outside this selection would be overwritten. Move it away first.\n{path}")));
+        }
+    }
+    // Untracked files first: they can be in the way of a tracked one.
+    git_on_files(workdir, env, &["clean", "--force", "--quiet"], untracked)?;
+    // Git skips a file that was staged or ignored while the dialog was open; going on could overwrite it.
+    if let Some(path) = untracked.iter().find(|p| workdir.join(p).symlink_metadata().is_ok()) {
+        return Err(error(format!("Stopped: a file is no longer untracked and was not deleted. Check the list and try again.\n{path}")));
+    }
+    for path in untracked {
+        // Folders that are empty now go too, as with `git clean -d`; `remove_dir` refuses the others.
+        for dir in Path::new(path).ancestors().skip(1).filter(|d| !d.as_os_str().is_empty()) {
+            if std::fs::remove_dir(workdir.join(dir)).is_err() {
+                break;
+            }
+        }
+    }
+    git_on_files(workdir, env, &["restore", "--worktree"], tracked)
 }
 
 /// An ignored, untracked file that restoring HEAD would overwrite (e.g. after `git rm --cached`).
@@ -229,6 +263,112 @@ mod tests {
             assert_eq!(f.discard(backup).is_err(), same_file);
             assert_eq!(f.read("Config.ini"), "local\n");
         }
+    }
+
+    fn discard_files(f: &Fixture, tracked: &[&str], untracked: &[&str]) -> Result<String, OpError> {
+        let list = |l: &[&str]| l.iter().map(|s| s.to_string()).collect();
+        run_op(&f.dir, &f.env, &Op::DiscardFiles { tracked: list(tracked), untracked: list(untracked) })
+    }
+
+    #[test]
+    fn discards_only_the_given_files() {
+        let f = Fixture::new("files");
+        f.write("sub/[b].txt", "b\n");
+        f.commit();
+        f.write("sub/b.txt", "staged\n");
+        f.git(&["add", "sub/b.txt"]);
+        for path in ["a.txt", "sub/b.txt", "sub/[b].txt", "sub/other.txt", "sub/ğ new/[n].txt", "sub/ğ new/n.txt", "sub/x.log", "sub/empty/e.txt"] {
+            f.write(path, "mine\n");
+        }
+        fs::remove_file(f.dir.join("a.txt")).unwrap();
+
+        discard_files(&f, &["sub/[b].txt"], &["sub/ğ new/[n].txt", "sub/empty/e.txt"]).unwrap();
+        assert_eq!(f.read("sub/[b].txt"), "b\n");
+        assert!(!f.dir.join("sub/ğ new/[n].txt").exists());
+        assert!(!f.dir.join("sub/empty").exists());
+        assert!(!f.dir.join("a.txt").exists());
+        for path in ["sub/b.txt", "sub/other.txt", "sub/ğ new/n.txt", "sub/x.log"] {
+            assert_eq!(f.read(path), "mine\n", "{path}");
+        }
+
+        // Staged changes stay.
+        discard_files(&f, &["sub/b.txt", "a.txt"], &[]).unwrap();
+        assert_eq!((f.read("sub/b.txt"), f.read("a.txt")), ("staged\n".into(), "a\n".into()));
+        // Nothing given, nothing touched.
+        discard_files(&f, &[], &[]).unwrap();
+        assert_eq!(f.read("sub/other.txt"), "mine\n");
+        let _ = fs::remove_dir_all(&f.dir);
+    }
+
+    #[test]
+    fn discarding_files_never_overwrites_a_file_outside_the_list() {
+        let f = Fixture::new("files-way");
+        // A folder took a tracked file's place; the ignored file in it isn't in the list.
+        fs::remove_file(f.dir.join("sub/b.txt")).unwrap();
+        f.write("sub/b.txt/keep.log", "local\n");
+        f.write("sub/b.txt/new", "new\n");
+        let error = discard_files(&f, &["sub/b.txt"], &["sub/b.txt/new"]).unwrap_err();
+        assert!(error.message.ends_with("\nsub/b.txt/keep.log"), "{}", error.message);
+        // The same for a single file.
+        assert!(run_op(&f.dir, &f.env, &Op::Discard { path: "sub/b.txt".into(), untracked: false }).is_err());
+        assert_eq!((f.read("sub/b.txt/keep.log"), f.read("sub/b.txt/new")), ("local\n".into(), "new\n".into()));
+        // Without it the folder only holds files the user chose.
+        fs::remove_file(f.dir.join("sub/b.txt/keep.log")).unwrap();
+        discard_files(&f, &["sub/b.txt"], &["sub/b.txt/new"]).unwrap();
+        assert_eq!(f.read("sub/b.txt"), "b\n");
+
+        // A file took the folder's place.
+        fs::remove_dir_all(f.dir.join("sub")).unwrap();
+        f.write("sub", "local\n");
+        assert!(discard_files(&f, &["sub/b.txt"], &[]).is_err());
+        assert_eq!(f.read("sub"), "local\n");
+        let _ = fs::remove_dir_all(&f.dir);
+    }
+
+    #[test]
+    fn stops_when_an_untracked_file_was_ignored_meanwhile() {
+        let f = Fixture::new("files-ignored");
+        fs::remove_file(f.dir.join("a.txt")).unwrap();
+        f.write("a.txt/new.log", "local\n");
+        assert!(discard_files(&f, &["a.txt"], &["a.txt/new.log"]).is_err());
+        assert_eq!(f.read("a.txt/new.log"), "local\n");
+        let _ = fs::remove_dir_all(&f.dir);
+    }
+
+    #[test]
+    fn handles_more_files_than_fit_on_a_command_line() {
+        let f = Fixture::new("files-many");
+        let name = |i: usize| format!("many/{}-{i}.txt", "long".repeat(30));
+        let paths: Vec<String> = (0..400).map(name).collect();
+        for p in &paths {
+            f.write(p, "x\n");
+        }
+        let counts = || {
+            let s = load(&f.dir, 10).unwrap();
+            (s.unstaged.len(), s.staged.len())
+        };
+        let op = |op: Op| run_op(&f.dir, &f.env, &op).unwrap();
+        op(Op::Stage(paths.clone()));
+        assert_eq!(counts(), (0, 400));
+        op(Op::Unstage(paths.clone()));
+        assert_eq!(counts(), (400, 0));
+        op(Op::DiscardFiles { tracked: Vec::new(), untracked: paths });
+        assert_eq!(counts(), (0, 0));
+        let _ = fs::remove_dir_all(&f.dir);
+    }
+
+    #[test]
+    fn unstages_before_the_first_commit() {
+        let dir = std::env::temp_dir().join(format!("gc-unstage-unborn-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        Repository::init(&dir).unwrap();
+        fs::write(dir.join("a.txt"), "a\n").unwrap();
+        let env = GitEnv::default();
+        run_op(&dir, &env, &Op::StageAll).unwrap();
+        run_op(&dir, &env, &Op::Unstage(vec!["a.txt".into()])).unwrap();
+        let s = load(&dir, 10).unwrap();
+        assert_eq!((s.unstaged.len(), s.staged.len()), (1, 0));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -116,6 +116,8 @@ pub enum Op {
     ApplyPatch { patch: String, cached: bool, reverse: bool },
     /// Dosyadaki stage edilmemiş değişiklikleri at; takip edilmeyen dosya silinir.
     Discard { path: String, untracked: bool },
+    /// Same as `Discard` for exactly these files (a folder): `tracked` go back to their staged or committed version.
+    DiscardFiles { tracked: Vec<String>, untracked: Vec<String> },
     /// Every staged, unstaged and untracked change; `backup` is the message of the stash that keeps them.
     DiscardAll { backup: Option<String> },
     /// Kuralı `.gitignore`'a ekler; `path` ignore edilmesi beklenen dosyadır.
@@ -368,9 +370,10 @@ pub fn run_op(repo: &Path, env: &GitEnv, op: &Op) -> Result<String, OpError> {
             };
             git(&["reset", flag, &to.to_string()])
         }
-        Op::Stage(paths) => files(&with_paths(&["add", "-A", "--"], paths)),
+        Op::Stage(paths) => git_on_files(repo, env, &["add", "-A"], paths),
         Op::StageAll => stage_all(repo, env),
-        Op::Unstage(paths) => files(&with_paths(&["restore", "--staged", "--"], paths)),
+        // `restore --staged` needs a commit to restore from; `reset` also works before the first one.
+        Op::Unstage(paths) => git_on_files(repo, env, &["reset", "-q"], paths),
         Op::UnstageAll => git(&["reset", "-q"]),
         Op::TakeSide { path, ours } => {
             files(&["checkout", if *ours { "--ours" } else { "--theirs" }, "--", path])?;
@@ -386,8 +389,12 @@ pub fn run_op(repo: &Path, env: &GitEnv, op: &Op) -> Result<String, OpError> {
             }
             self::git(repo, env, false, &args, &[], Some(patch.as_bytes()))
         }
-        Op::Discard { path, untracked: true } => files(&["clean", "-f", "--", path]),
-        Op::Discard { path, untracked: false } => files(&["restore", "--worktree", "--", path]),
+        Op::Discard { path, untracked } => {
+            let file = std::slice::from_ref(path);
+            let (tracked, untracked): (&[String], &[String]) = if *untracked { (&[], file) } else { (file, &[]) };
+            crate::discard::discard_files(repo, env, tracked, untracked)
+        }
+        Op::DiscardFiles { tracked, untracked } => crate::discard::discard_files(repo, env, tracked, untracked),
         Op::Ignore { pattern, path } => {
             let fail = |message: String| OpError { message, rejected: false };
             crate::ignore::append_ignore(repo, pattern).map_err(fail)?;
@@ -526,6 +533,35 @@ fn with_paths<'a>(head: &[&'a str], paths: &'a [String]) -> Vec<&'a str> {
     head.iter().copied().chain(paths.iter().map(String::as_str)).collect()
 }
 
+/// Runs `args` on exactly these files, in several steps if the list doesn't fit on one command line.
+pub(crate) fn git_on_files(repo: &Path, env: &GitEnv, args: &[&str], paths: &[String]) -> Result<String, OpError> {
+    let head = [&["--literal-pathspecs"], args, &["--"]].concat();
+    let mut out = String::new();
+    for part in chunks(paths) {
+        out = git(repo, env, false, &with_paths(&head, part), &[], None)?;
+    }
+    Ok(out)
+}
+
+/// Splits the paths so that each part fits on a command line (32k characters on Windows).
+fn chunks(paths: &[String]) -> Vec<&[String]> {
+    const MAX: usize = 16_000;
+    let (mut out, mut start, mut len) = (Vec::new(), 0, 0);
+    for (i, path) in paths.iter().enumerate() {
+        // Quotes and the space between two arguments.
+        let l = path.len() + 3;
+        if i > start && len + l > MAX {
+            out.push(&paths[start..i]);
+            (start, len) = (i, 0);
+        }
+        len += l;
+    }
+    if start < paths.len() {
+        out.push(&paths[start..]);
+    }
+    out
+}
+
 pub(crate) fn git(
     repo: &Path,
     env: &GitEnv,
@@ -615,7 +651,16 @@ pub fn short(id: Oid) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::repo_dir_name;
+    use super::{chunks, repo_dir_name};
+
+    #[test]
+    fn chunks_keep_every_path_and_stay_short() {
+        let paths: Vec<String> = (0..500).map(|i| format!("{}{i}", "p".repeat(100))).chain(["q".repeat(20_000), "r".into()]).collect();
+        let parts = chunks(&paths);
+        assert_eq!(parts.concat(), paths);
+        assert!(parts.iter().all(|p| p.len() == 1 || p.iter().map(|s| s.len() + 3).sum::<usize>() <= 16_000));
+        assert!(chunks(&[]).is_empty());
+    }
 
     #[test]
     fn dir_name_from_clone_urls() {

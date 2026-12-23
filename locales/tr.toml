@@ -362,6 +362,12 @@
 "Copy path" = "Yolu kopyala"
 "Stage File" = "Stage File"
 "Unstage File" = "Unstage File"
+"Stage folder" = "Klasörü stage et"
+"Unstage folder" = "Klasörü unstage et"
+"Discard changes in folder…" = "Klasördeki değişiklikleri discard et…"
+"Unstaged changes in {path} (changed files: {n}, untracked files that will be deleted: {new})" = "{path} içindeki unstaged değişiklikler (değişen dosya: {n}, silinecek untracked dosya: {new})"
+"Nothing was discarded: a file outside this selection would be overwritten. Move it away first." = "Hiçbir şey discard edilmedi: bu seçimin dışındaki bir dosyanın üzerine yazılacaktı. Önce onu başka yere taşı."
+"Stopped: a file is no longer untracked and was not deleted. Check the list and try again." = "Durduruldu: bir dosya artık untracked değil ve silinmedi. Listeyi kontrol edip yeniden dene."
 
 # ---- Diff ----
 "Pick a commit on the left" = "Soldan bir commit seç"

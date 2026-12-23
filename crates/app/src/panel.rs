@@ -115,11 +115,11 @@ fn wip(ui: &mut egui::Ui, st: &mut TabUi, snap: &RepoSnapshot, open: Open, actio
             }
             if open_section {
                 let source = if unstaged { DiffSource::WorkTree } else { DiffSource::Index };
-                let mut row = |ui: &mut egui::Ui, f: &FileChange, name: &str, depth: usize| {
+                let mut row = |ui: &mut egui::Ui, f: &FileChange, name: &str, depth: usize, actions: &mut Vec<Action>| {
                     let selected = open.as_ref().is_some_and(|(s, p)| *s == source && *p == f.path);
                     file_row(ui, f, name, depth, selected, Some(unstaged), source, actions);
                 };
-                files_view(ui, files, st, key, 1, &mut row);
+                files_view(ui, files, st, key, 1, Some(unstaged), actions, &mut row);
             }
             ui.add_space(10.0);
         }
@@ -392,11 +392,11 @@ pub fn changes(ui: &mut egui::Ui, st: &mut TabUi, files: &[FileChange], (additio
     egui::ScrollArea::vertical().id_salt("commit_files").auto_shrink(false).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         toolbar_row(ui, st, &[files], |_| {});
-        let mut row = |ui: &mut egui::Ui, f: &FileChange, name: &str, depth: usize| {
+        let mut row = |ui: &mut egui::Ui, f: &FileChange, name: &str, depth: usize, actions: &mut Vec<Action>| {
             let selected = open.as_ref().is_some_and(|(s, p)| *s == source && *p == f.path);
             file_row(ui, f, name, depth, selected, None, source, actions);
         };
-        files_view(ui, files, st, "c", 0, &mut row);
+        files_view(ui, files, st, "c", 0, None, actions, &mut row);
     });
 }
 
@@ -518,18 +518,62 @@ struct Dir<'a> {
     counts: [usize; 3],
 }
 
+/// Draws one file: (file, shown name, depth).
+type FileRow<'a> = dyn FnMut(&mut egui::Ui, &FileChange, &str, usize, &mut Vec<Action>) + 'a;
+
+impl<'a> Dir<'a> {
+    fn all_files(&self) -> Vec<&'a FileChange> {
+        let below = self.dirs.values().flat_map(Dir::all_files);
+        below.chain(self.files.iter().map(|&(_, f)| f)).collect()
+    }
+}
+
+/// Right-click menu of a folder; `stage` as in `file_row`.
+fn folder_menu(ui: &mut egui::Ui, path: &str, files: &[&FileChange], stage: Option<bool>, actions: &mut Vec<Action>) {
+    let mut item = |ui: &mut egui::Ui, text: &str, a: Action| {
+        if ui.button(text).clicked() {
+            actions.push(a);
+            ui.close();
+        }
+    };
+    // Conflicts are resolved one by one. A repository inside this one is a single entry ending in `/`.
+    let files: Vec<&FileChange> = files.iter().copied().filter(|f| f.change != Change::Conflicted && !f.path.ends_with('/')).collect();
+    let paths = || files.iter().map(|f| f.path.clone()).collect();
+    match stage {
+        Some(true) if !files.is_empty() => {
+            item(ui, t("Stage folder"), Action::Op(Op::Stage(paths())));
+            item(ui, t("Discard changes in folder…"), Action::Dialog(discard_folder(path, &files)));
+        }
+        Some(false) if !files.is_empty() => item(ui, t("Unstage folder"), Action::Op(Op::Unstage(paths()))),
+        _ => {}
+    }
+    item(ui, t("Copy path"), Action::Copy(path.to_owned()));
+}
+
+/// Asks before discarding the unstaged changes of exactly these files.
+fn discard_folder(path: &str, files: &[&FileChange]) -> Dialog {
+    // Unstaged "Added" = untracked, as in `file_row`.
+    let (untracked, tracked): (Vec<_>, Vec<_>) = files.iter().map(|f| (f.change == Change::Added, f.path.clone())).partition(|(new, _)| *new);
+    let list = |v: Vec<(bool, String)>| v.into_iter().map(|(_, p)| p).collect::<Vec<_>>();
+    let what = tf!("Unstaged changes in {path} (changed files: {n}, untracked files that will be deleted: {new})", path, n = tracked.len(), new = untracked.len());
+    Dialog::ConfirmDiscard { what, op: Op::DiscardFiles { tracked: list(tracked), untracked: list(untracked) } }
+}
+
 /// Dosyaları düz liste ya da açılıp kapanan ağaç olarak çizer.
+#[allow(clippy::too_many_arguments)]
 fn files_view(
     ui: &mut egui::Ui,
     files: &[FileChange],
     st: &mut TabUi,
     key: &str,
     depth: usize,
-    row: &mut dyn FnMut(&mut egui::Ui, &FileChange, &str, usize),
+    stage: Option<bool>,
+    actions: &mut Vec<Action>,
+    row: &mut FileRow,
 ) {
     if st.path_view {
         for f in files {
-            row(ui, f, &f.path, depth);
+            row(ui, f, &f.path, depth, actions);
         }
         return;
     }
@@ -548,16 +592,19 @@ fn files_view(
         }
         d.files.push((name, f));
     }
-    render_dir(ui, &root, key, depth, st, row);
+    render_dir(ui, &root, key, depth, st, stage, actions, row);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_dir(
     ui: &mut egui::Ui,
     d: &Dir,
     path: &str,
     depth: usize,
     st: &mut TabUi,
-    row: &mut dyn FnMut(&mut egui::Ui, &FileChange, &str, usize),
+    stage: Option<bool>,
+    actions: &mut Vec<Action>,
+    row: &mut FileRow,
 ) {
     for (name, sub) in &d.dirs {
         let key = format!("{path}/{name}");
@@ -577,15 +624,19 @@ fn render_dir(
                 }
             }
         }
-        if r.show(ui).clicked() {
+        let r = r.show(ui);
+        if r.clicked() {
             st.toggle(&key);
         }
+        // The key is the list's letter, then the folder's path.
+        let folder = key.split_once('/').map_or("", |(_, p)| p);
+        r.context_menu(|ui| folder_menu(ui, folder, &sub.all_files(), stage, actions));
         if open {
-            render_dir(ui, sub, &key, depth + 1, st, row);
+            render_dir(ui, sub, &key, depth + 1, st, stage, actions, row);
         }
     }
     for (name, f) in &d.files {
-        row(ui, f, name, depth);
+        row(ui, f, name, depth, actions);
     }
 }
 
@@ -645,7 +696,7 @@ fn split_message(msg: &str) -> (&str, &str) {
 
 #[cfg(test)]
 mod tests {
-    use eframe::egui;
+    use super::*;
 
     #[test]
     fn escape_cancels_the_message_only_from_its_own_fields() {
@@ -670,6 +721,71 @@ mod tests {
         assert!(!frame(false, true), "Escape closes the search and keeps the typed message");
         settle(false);
         assert!(frame(false, true), "the message has the focus again");
+    }
+
+    /// Right-clicks the first folder of the tree, clicks the menu's `n`-th entry and returns what it asked for.
+    fn folder_menu_entry(files: &[FileChange], stage: Option<bool>, n: usize) -> Vec<Action> {
+        let ctx = egui::Context::default();
+        let mut st = TabUi::default();
+        let mut frame = |events: Vec<egui::Event>| {
+            let mut actions = Vec::new();
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(600.0, 600.0))), events, ..Default::default() };
+            ctx.run_ui(input, |ui| files_view(ui, files, &mut st, "u", 0, stage, &mut actions, &mut |_, _, _, _, _| {})).drop_without_applying_deltas();
+            actions
+        };
+        let click = |pos, button, pressed| egui::Event::PointerButton { pos, button, pressed, modifiers: Default::default() };
+        let folder = egui::pos2(60.0, 12.0);
+        frame(vec![]);
+        frame(vec![egui::Event::PointerMoved(folder)]);
+        frame(vec![click(folder, egui::PointerButton::Secondary, true)]);
+        frame(vec![click(folder, egui::PointerButton::Secondary, false)]);
+        frame(vec![]);
+        let height = ctx.global_style().spacing.interact_size.y + ctx.global_style().spacing.item_spacing.y;
+        let entry = folder + vec2(20.0, 14.0 + n as f32 * height);
+        let mut out = frame(vec![egui::Event::PointerMoved(entry)]);
+        for pressed in [true, false] {
+            out.extend(frame(vec![click(entry, egui::PointerButton::Primary, pressed)]));
+        }
+        out
+    }
+
+    #[test]
+    fn folder_menu_acts_on_the_files_below_it() {
+        let file = |path: &str, change| FileChange { path: path.into(), change };
+        let files = [
+            file("other.txt", Change::Modified),
+            file("src/a.txt", Change::Modified),
+            file("src/deep/gone.txt", Change::Deleted),
+            file("src/deep/new.txt", Change::Added),
+            file("src/fight.txt", Change::Conflicted),
+            file("src/nested/", Change::Added),
+            file("srcs/b.txt", Change::Modified),
+        ];
+        let sorted = |mut v: Vec<String>| {
+            v.sort();
+            v
+        };
+        let mine = ["src/a.txt", "src/deep/gone.txt", "src/deep/new.txt"];
+        match folder_menu_entry(&files, Some(true), 0).pop() {
+            Some(Action::Op(Op::Stage(paths))) => assert_eq!(sorted(paths), mine),
+            _ => panic!("no stage"),
+        }
+        match folder_menu_entry(&files, Some(true), 1).pop() {
+            Some(Action::Dialog(Dialog::ConfirmDiscard { what, op: Op::DiscardFiles { tracked, untracked } })) => {
+                assert_eq!(sorted(tracked), mine[..2]);
+                assert_eq!(untracked, mine[2..]);
+                assert!(what.contains("src"), "{what}");
+            }
+            _ => panic!("no discard dialog"),
+        }
+        match folder_menu_entry(&files, Some(false), 0).pop() {
+            Some(Action::Op(Op::Unstage(paths))) => assert_eq!(sorted(paths), mine),
+            _ => panic!("no unstage"),
+        }
+        // A commit's files, and a folder with nothing but conflicts: only the path can be copied.
+        for (files, stage) in [(&files[..], None), (&files[4..5], Some(true))] {
+            assert!(matches!(folder_menu_entry(files, stage, 0).pop(), Some(Action::Copy(p)) if p == "src"));
+        }
     }
 
     #[test]
