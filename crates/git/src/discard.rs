@@ -215,16 +215,17 @@ mod tests {
 
     #[test]
     fn keeps_an_ignored_file_whose_name_differs_in_letter_case() {
-        let f = Fixture::new("case");
-        f.write("config.ini", "shared\n");
-        f.commit();
-        f.git(&["rm", "-q", "--cached", "config.ini"]);
-        fs::remove_file(f.dir.join("config.ini")).unwrap();
-        f.write(".gitignore", "*.log\nConfig.ini\n");
-        f.write("Config.ini", "local\n");
-        // One file on Windows and macOS (refused), two on a case-sensitive disk (nothing in the way).
-        let same_file = f.dir.join("config.ini").exists();
-        for backup in [Some("x"), None] {
+        // A fresh repository for each mode: a discard that goes through also reverts `.gitignore`.
+        for (name, backup) in [("case-stash", Some("x")), ("case-delete", None)] {
+            let f = Fixture::new(name);
+            f.write("config.ini", "shared\n");
+            f.commit();
+            f.git(&["rm", "-q", "--cached", "config.ini"]);
+            fs::remove_file(f.dir.join("config.ini")).unwrap();
+            f.write(".gitignore", "*.log\nConfig.ini\n");
+            f.write("Config.ini", "local\n");
+            // One file on Windows and macOS (refused), two on a case-sensitive disk (nothing in the way).
+            let same_file = f.dir.join("config.ini").exists();
             assert_eq!(f.discard(backup).is_err(), same_file);
             assert_eq!(f.read("Config.ini"), "local\n");
         }
