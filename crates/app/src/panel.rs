@@ -237,7 +237,7 @@ fn commit(ui: &mut egui::Ui, st: &mut TabUi, d: &CommitDetails, editable: bool, 
         st.edit_msg = None;
     }
     if let Some((_, new_summary, new_body)) = &mut st.edit_msg {
-        edit_message(ui, new_summary, new_body);
+        let escape = edit_message(ui, new_summary, new_body);
         if crate::graph_view::is_pushed(snap, d.id) {
             ui.label(RichText::new(format!("{}  {}", icons::WARNING, t("This commit is already pushed: after changing it you'll need to force push."))).size(12.5).color(theme::c().yellow));
         }
@@ -247,7 +247,7 @@ fn commit(ui: &mut egui::Ui, st: &mut TabUi, d: &CommitDetails, editable: bool, 
             let ok = !new_summary.trim().is_empty();
             let update = Button::new(t("Update message")).fill(theme::c().green.gamma_multiply(0.55)).min_size(vec2(w, 32.0));
             save = ui.add_enabled(ok, update).clicked();
-            cancel = ui.add(Button::new(t("Cancel")).min_size(vec2(w, 32.0))).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape));
+            cancel = ui.add(Button::new(t("Cancel")).min_size(vec2(w, 32.0))).clicked() || escape;
         });
         if save {
             let message = join_message(new_summary, new_body);
@@ -615,20 +615,24 @@ fn join_message(summary: &str, body: &str) -> String {
 }
 
 /// Var olan bir commit'in mesajını düzenleme kutuları: özet ve kaydırılabilir açıklama.
-fn edit_message(ui: &mut egui::Ui, summary: &mut String, body: &mut String) {
+/// Returns whether Escape was pressed in one of them; pressed elsewhere (a search bar), it must not discard the text.
+fn edit_message(ui: &mut egui::Ui, summary: &mut String, body: &mut String) -> bool {
+    let mut left = false;
     Frame::NONE.fill(theme::c().input).stroke(Stroke::new(1.0, theme::c().accent)).corner_radius(4).inner_margin(Margin::same(8)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         let r = ui.add(TextEdit::singleline(summary).font(egui::FontId::proportional(16.0)).hint_text(t("Commit summary")).frame(Frame::NONE).desired_width(f32::INFINITY));
+        left |= r.lost_focus();
         // Açılınca imleç özette; kullanıcı başka kutuya geçtiyse dokunulmaz.
         if ui.memory(|m| m.focused().is_none()) {
             r.request_focus();
         }
         ui.separator();
         egui::ScrollArea::vertical().id_salt("edit_msg_body").max_height(140.0).show(ui, |ui| {
-            ui.add(TextEdit::multiline(body).hint_text(t("Description")).frame(Frame::NONE).desired_rows(4).desired_width(f32::INFINITY));
+            left |= ui.add(TextEdit::multiline(body).hint_text(t("Description")).frame(Frame::NONE).desired_rows(4).desired_width(f32::INFINITY)).lost_focus();
         });
     });
     ui.add_space(6.0);
+    left && ui.input(|i| i.key_pressed(egui::Key::Escape))
 }
 
 fn split_message(msg: &str) -> (&str, &str) {
@@ -641,6 +645,33 @@ fn split_message(msg: &str) -> (&str, &str) {
 
 #[cfg(test)]
 mod tests {
+    use eframe::egui;
+
+    #[test]
+    fn escape_cancels_the_message_only_from_its_own_fields() {
+        let ctx = egui::Context::default();
+        let search = egui::Id::unique("search");
+        let frame = |focus_search: bool, escape: bool| {
+            let key = |pressed| egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed, repeat: false, modifiers: Default::default() };
+            let events = if escape { vec![key(true), key(false)] } else { vec![] };
+            let mut cancelled = false;
+            ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                cancelled |= super::edit_message(ui, &mut "summary".into(), &mut "body".into());
+                let r = ui.add(egui::TextEdit::singleline(&mut String::new()).id(search));
+                if focus_search {
+                    r.request_focus();
+                }
+            })
+            .drop_without_applying_deltas();
+            cancelled
+        };
+        let settle = |focus_search| (0..4).for_each(|_| assert!(!frame(focus_search, false)));
+        settle(true);
+        assert!(!frame(false, true), "Escape closes the search and keeps the typed message");
+        settle(false);
+        assert!(frame(false, true), "the message has the focus again");
+    }
+
     #[test]
     fn co_author_trailers_are_split_off() {
         let (body, found) = super::co_authors("Detay\n\nCo-Authored-By: Claude <noreply@anthropic.com>\nco-authored-by: Ali Veli <ali@x.com>");

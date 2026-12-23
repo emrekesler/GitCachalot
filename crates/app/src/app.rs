@@ -1683,7 +1683,8 @@ impl GcApp {
                     actions.push(Action::Op(Op::StashPop(i, id)));
                 }
                 ui.separator();
-                let search = tf!("Search commits ({shortcut})", shortcut = commit_search::SHORTCUT);
+                // In a diff the shortcut finds text in it instead.
+                let search = if t.diff.is_some() { tr("Search commits").to_owned() } else { tf!("Search commits ({shortcut})", shortcut = commit_search::SHORTCUT) };
                 if tool_button(ui, icons::MAGNIFYING_GLASS, &search, snap.is_some() && t.conflict.is_none()) {
                     actions.push(Action::Search);
                 }
@@ -2649,9 +2650,13 @@ impl eframe::App for GcApp {
                 actions.push(if z && !shift { Action::Undo } else { Action::Redo });
             }
         }
-        // Ctrl+F: commit search. A diff or conflict view stays as it is.
-        if self.dialog.is_none() && self.tabs[i].diff.is_none() && ctx.input(|i| i.modifiers.command && !i.modifiers.alt && i.key_pressed(egui::Key::F)) {
-            actions.push(Action::Search);
+        // Ctrl+F: find in the open diff, otherwise commit search. A conflict view stays as it is.
+        if self.dialog.is_none() && ctx.input(|i| i.modifiers.command && !i.modifiers.alt && i.key_pressed(egui::Key::F)) {
+            let t = &mut self.tabs[i];
+            match &mut t.diff {
+                Some(dv) if t.conflict.is_none() => dv.open_search(),
+                _ => actions.push(Action::Search),
+            }
         }
         if self.tabs[i].snap.is_none() && !self.tabs[i].loading && self.tabs[i].error.is_none() {
             self.reload(&ctx, i);

@@ -10,6 +10,7 @@ mod conflict_view;
 mod dialog;
 mod highlight;
 mod i18n;
+mod diff_search;
 mod diff_view;
 mod github;
 mod gk_import;

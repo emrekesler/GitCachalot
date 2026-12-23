@@ -2,12 +2,15 @@
 //! "File View" (tüm dosya). Eşleşmeyen satırların karşısı taralı boşlukla gösterilir.
 
 use std::collections::HashSet;
+use std::ops::Range;
 
 use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, FontId, Frame, Layout, Margin, Painter, Rect, RichText, Sense, Stroke};
 use gc_git::{partial_patch, short, split_rows, BlameLine, DiffSource, FileDiff, HistoryEntry, Line, LineKind, Op, SplitRow};
 
 use crate::app::{Action, Dialog};
+use crate::commit_search;
+use crate::diff_search::{DiffSearch, Hit};
 use crate::highlight::{Highlight, Spans};
 use crate::i18n::t;
 use crate::tf;
@@ -54,6 +57,9 @@ pub struct DiffView {
     jump: Option<usize>,
     /// Veri gelince ilk değişikliğe kaydır (diff açılınca / görünüm değişince; dosya izleyicisinin yenilemesinde değil).
     focus_first: bool,
+    /// Part of the scroll area's id, new for every jump to the first change. egui judges an offset by the
+    /// previous content's height, so with the old state a longer view would spring back from its first change.
+    scroll_id: u32,
     /// Kullanıcı Split/Inline, File/Diff View ya da boşluk seçeneğini seçti; tercih olarak kaydedilsin (app sıfırlar).
     pub view_changed: bool,
     /// Kısmi stage için ham patch ve seçili satırlar (hunk, idx).
@@ -65,6 +71,19 @@ pub struct DiffView {
     longest: usize,
     /// Kaydırma çubuğu işaretleri: (satır, silinen var mı, eklenen var mı).
     marks: Vec<(usize, bool, bool)>,
+    /// The find bar, while it is open.
+    search: Option<DiffSearch>,
+    /// Changes whenever the lines do, so that the find bar searches again.
+    version: u64,
+    /// Rows drawn on the last frame; empty when new content arrived since.
+    visible: Range<usize>,
+    /// Horizontal extent of a match to bring into view.
+    reveal_x: Option<(f32, f32)>,
+}
+
+/// Columns a line takes up; the font draws a tab four columns wide.
+fn columns(text: &str) -> usize {
+    text.chars().map(|c| if c == '\t' { 4 } else { 1 }).sum()
 }
 
 /// Paint fonksiyonlarına giden ortak bağlam.
@@ -72,6 +91,7 @@ struct Ctx<'a> {
     sel: &'a HashSet<(usize, usize)>,
     hl: &'a Highlight,
     hscroll: f32,
+    search: Option<&'a DiffSearch>,
 }
 
 /// Kısmi işlemin kapsamı.
@@ -105,6 +125,7 @@ impl DiffView {
             cursor: None,
             jump: None,
             focus_first: true,
+            scroll_id: 0,
             view_changed: false,
             patch: None,
             selected: HashSet::new(),
@@ -112,12 +133,17 @@ impl DiffView {
             hscroll: 0.0,
             longest: 0,
             marks: Vec::new(),
+            search: None,
+            version: 0,
+            visible: 0..0,
+            reveal_x: None,
         }
     }
 
     pub fn set_data(&mut self, result: Result<(FileDiff, Highlight), String>) {
         self.loading = false;
         self.cursor = None;
+        self.content_changed();
         let fd = match result {
             Ok((fd, hl)) => {
                 self.hl = hl;
@@ -132,7 +158,7 @@ impl DiffView {
         self.binary = fd.binary;
         self.patch = fd.patch.clone();
         self.selected.clear();
-        self.longest = fd.hunks.iter().flat_map(|h| &h.lines).map(|l| l.text.chars().count()).max().unwrap_or(0);
+        self.longest = fd.hunks.iter().flat_map(|h| &h.lines).map(|l| columns(&l.text)).max().unwrap_or(0);
         // File View'da tek hunk var; başlığını göstermeye gerek yok.
         let keep_headers = !self.full_file;
         self.split = split_rows(&fd).into_iter().filter(|r| keep_headers || !matches!(r, SplitRow::Header(..))).collect();
@@ -145,6 +171,7 @@ impl DiffView {
         }
         self.recompute_blocks();
         if std::mem::take(&mut self.focus_first) {
+            self.scroll_id += 1;
             self.step(true);
         }
     }
@@ -156,6 +183,67 @@ impl DiffView {
 
     pub fn set_blame(&mut self, b: (Vec<BlameLine>, Vec<Spans>)) {
         self.blame = Some(b);
+        self.content_changed();
+    }
+
+    fn content_changed(&mut self) {
+        self.version += 1;
+        self.visible = 0..0;
+    }
+
+    /// Opens the find bar, or focuses it if it is already open.
+    pub fn open_search(&mut self) {
+        self.search.get_or_insert_default().focus = true;
+    }
+
+    /// Whether lines are on screen (not loading, failed, binary or waiting for a commit to be picked).
+    fn has_lines(&self) -> bool {
+        match self.mode {
+            Mode::Blame => self.blame.is_some(),
+            Mode::History if self.hist_sel.is_none() => false,
+            _ => !self.loading && self.error.is_none() && !self.binary,
+        }
+    }
+
+    /// Every line of the current view as (row, right column, text); see `Hit`.
+    fn lines(&self) -> Box<dyn Iterator<Item = (usize, bool, &str)> + '_> {
+        match (&self.blame, self.mode, self.split_view) {
+            (Some((lines, _)), Mode::Blame, _) => Box::new(lines.iter().enumerate().map(|(i, l)| (i, true, l.text.as_str()))),
+            (None, Mode::Blame, _) => Box::new(std::iter::empty()),
+            (_, _, true) => Box::new(self.split.iter().enumerate().flat_map(|(i, r)| {
+                let (a, b) = match r {
+                    SplitRow::Pair(a, b) => (a.as_ref().filter(|l| l.kind != LineKind::Context), b.as_ref()),
+                    SplitRow::Header(..) => (None, None),
+                };
+                a.map(|l| (i, false, l.text.as_str())).into_iter().chain(b.map(|l| (i, true, l.text.as_str())))
+            })),
+            (_, _, false) => Box::new(self.inline.iter().enumerate().filter_map(|(i, r)| match r {
+                InlineRow::Line(l) => Some((i, true, l.text.as_str())),
+                InlineRow::Header(..) => None,
+            })),
+        }
+    }
+
+    fn search_bar(&mut self, ui: &mut egui::Ui) {
+        let Some(mut search) = self.search.take() else { return };
+        let version = self.has_lines().then_some(self.version);
+        let layout = (self.mode == Mode::Blame, self.split_view);
+        let top = self.visible.start;
+        if search.show(ui, top, |s| s.refresh(layout, version, top, || self.lines())) {
+            self.search = Some(search);
+        }
+    }
+
+    /// A match to jump to: its row if that needs scrolling. Its columns are left to `horizontal_scroll`.
+    fn reveal_match(&mut self, ui: &egui::Ui) -> Option<usize> {
+        let Hit { row, right, start, end } = self.search.as_mut()?.take_reveal()?;
+        let text = self.lines().find(|l| (l.0, l.1) == (row, right))?.2;
+        let width = |s: &str| ui.painter().layout_no_wrap(s.to_owned(), FontId::monospace(12.5), Color32::WHITE).size().x;
+        let x = width(&text[..start]);
+        self.reveal_x = Some((x, x + width(&text[start..end])));
+        // The first and last drawn rows may be cut off.
+        let comfortable = self.visible.start + 1..self.visible.end.saturating_sub(2);
+        (!comfortable.contains(&row)).then_some(row)
     }
 
     fn set_mode(&mut self, mode: Mode, full: bool, actions: &mut Vec<Action>) {
@@ -180,6 +268,7 @@ impl DiffView {
         }
         self.mode = mode;
         self.hscroll = 0.0;
+        self.visible = 0..0;
     }
 
     fn toggle_ignore_ws(&mut self, actions: &mut Vec<Action>) {
@@ -274,6 +363,7 @@ pub fn show(ui: &mut egui::Ui, dv: &mut DiffView, actions: &mut Vec<Action>) {
     egui::Panel::top("diff_header")
         .frame(Frame::NONE.fill(theme::c().panel).inner_margin(Margin::symmetric(10, 6)))
         .show(ui, |ui| header(ui, dv, actions));
+    dv.search_bar(ui);
 
     match dv.mode {
         Mode::Blame => return blame_view(ui, dv),
@@ -313,19 +403,22 @@ pub fn show(ui: &mut egui::Ui, dv: &mut DiffView, actions: &mut Vec<Action>) {
     }
 
     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-    let mut area = egui::ScrollArea::vertical().id_salt(("diff", &dv.path)).auto_shrink(false);
-    if let Some(row) = dv.jump.take() {
+    let mut area = egui::ScrollArea::vertical().id_salt(("diff", &dv.path, dv.scroll_id)).auto_shrink(false);
+    let jump = dv.jump.take();
+    if let Some(row) = dv.reveal_match(ui).or(jump) {
         area = area.vertical_scroll_offset((row as f32 * ROW_H - 80.0).max(0.0));
     }
     let mut clicked: Option<Line> = None;
     let mut hunk_action: Option<(Scope, bool)> = None;
-    let cx = Ctx { sel: &dv.selected, hl: &dv.hl, hscroll: dv.hscroll };
+    let cx = Ctx { sel: &dv.selected, hl: &dv.hl, hscroll: dv.hscroll, search: dv.search.as_ref() };
+    let mut visible = 0..0;
     let out = area.show_rows(ui, ROW_H, n, |ui, range| {
+        visible = range.clone();
         for i in range {
             let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
             let p = ui.painter_at(rect);
             let header = if dv.split_view {
-                paint_split(&p, rect, &dv.split[i], &cx);
+                paint_split(&p, rect, i, &dv.split[i], &cx);
                 match &dv.split[i] {
                     SplitRow::Header(h, _) => Some(*h),
                     SplitRow::Pair(a, b) => {
@@ -338,7 +431,7 @@ pub fn show(ui: &mut egui::Ui, dv: &mut DiffView, actions: &mut Vec<Action>) {
                     }
                 }
             } else {
-                paint_inline(&p, rect, &dv.inline[i], &cx);
+                paint_inline(&p, rect, i, &dv.inline[i], &cx);
                 match &dv.inline[i] {
                     InlineRow::Header(h, _) => Some(*h),
                     InlineRow::Line(l) => {
@@ -357,6 +450,7 @@ pub fn show(ui: &mut egui::Ui, dv: &mut DiffView, actions: &mut Vec<Action>) {
             }
         }
     });
+    dv.visible = visible;
     let view = out.inner_rect;
     scroll_markers(ui, view, n, &dv.marks);
     let code_left = view.left() + if dv.split_view { GUTTER } else { 106.0 };
@@ -423,6 +517,10 @@ fn header(ui: &mut egui::Ui, dv: &mut DiffView, actions: &mut Vec<Action>) {
             };
             if ui.button(icon).on_hover_text(label).clicked() {
                 dv.expanded = !dv.expanded;
+            }
+            let find = tf!("Find in the lines shown ({shortcut})", shortcut = commit_search::SHORTCUT);
+            if ui.add_enabled(dv.has_lines(), egui::Button::new(theme::icons::MAGNIFYING_GLASS)).on_hover_text(find).clicked() {
+                dv.open_search();
             }
             let badge = match dv.source {
                 DiffSource::WorkTree => t("Unstaged").to_owned(),
@@ -551,6 +649,13 @@ fn horizontal_scroll(ui: &egui::Ui, dv: &mut DiffView, view: Rect, code_left: f3
         let (dx, shift_dy) = ui.input(|i| (i.smooth_scroll_delta.x, if i.modifiers.shift { i.smooth_scroll_delta.y } else { 0.0 }));
         dv.hscroll -= dx + shift_dy;
     }
+    if let Some((left, right)) = dv.reveal_x.take()
+        && (left < dv.hscroll || right > dv.hscroll + code_w - 20.0)
+    {
+        // Back to the start of the line if the match fits there, otherwise with some text before it.
+        dv.hscroll = if right <= code_w - 20.0 { 0.0 } else { left - code_w / 3.0 };
+        ui.ctx().request_repaint();
+    }
     dv.hscroll = dv.hscroll.clamp(0.0, max);
     if max <= 0.0 {
         return;
@@ -607,13 +712,21 @@ fn history_list(ui: &mut egui::Ui, dv: &mut DiffView, actions: &mut Vec<Action>)
 /// Her satırın son değiştiği commit: grup başında yazar · tarih · sha, solda commit'e özgü renk şeridi.
 fn blame_view(ui: &mut egui::Ui, dv: &mut DiffView) {
     const INFO_W: f32 = 300.0;
+    let jump = dv.reveal_match(ui);
     let Some((lines, spans)) = &dv.blame else {
         ui.centered_and_justified(|ui| ui.spinner());
         return;
     };
     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
     let hscroll = dv.hscroll;
-    let out = egui::ScrollArea::vertical().id_salt(("blame", &dv.path)).auto_shrink(false).show_rows(ui, ROW_H, lines.len(), |ui, range| {
+    let mut area = egui::ScrollArea::vertical().id_salt(("blame", &dv.path)).auto_shrink(false);
+    if let Some(row) = jump {
+        area = area.vertical_scroll_offset((row as f32 * ROW_H - 80.0).max(0.0));
+    }
+    let search = dv.search.as_ref();
+    let mut visible = 0..0;
+    let out = area.show_rows(ui, ROW_H, lines.len(), |ui, range| {
+        visible = range.clone();
         for i in range {
             let l = &lines[i];
             let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::hover());
@@ -633,28 +746,29 @@ fn blame_view(ui: &mut egui::Ui, dv: &mut DiffView) {
             }
             let font = FontId::monospace(11.5);
             p.text(pos2(info.right() + 44.0, rect.center().y), Align2::RIGHT_CENTER, (i + 1).to_string(), font, theme::c().text_dim);
-            code_text(&p, rect, info.right() + 56.0, &l.text, spans.get(i), hscroll);
+            code_text(&p, rect, info.right() + 56.0, &l.text, spans.get(i), hscroll, search.map(|s| (s, (i, true))));
         }
     });
     let view = out.inner_rect;
-    dv.longest = lines.iter().map(|l| l.text.chars().count()).max().unwrap_or(0);
+    dv.visible = visible;
+    dv.longest = lines.iter().map(|l| columns(&l.text)).max().unwrap_or(0);
     horizontal_scroll(ui, dv, view, view.left() + INFO_W + 56.0);
 }
 
-fn paint_split(p: &Painter, rect: Rect, row: &SplitRow, cx: &Ctx) {
+fn paint_split(p: &Painter, rect: Rect, i: usize, row: &SplitRow, cx: &Ctx) {
     match row {
         SplitRow::Header(_, h) => paint_header(p, rect, h),
         SplitRow::Pair(a, b) => {
             let mid = rect.center().x;
             let left = Rect::from_x_y_ranges(rect.left()..=mid - 1.0, rect.y_range());
             let right = Rect::from_x_y_ranges(mid + 1.0..=rect.right(), rect.y_range());
-            paint_side(p, left, a.as_ref(), true, cx);
-            paint_side(p, right, b.as_ref(), false, cx);
+            paint_side(p, left, i, a.as_ref(), true, cx);
+            paint_side(p, right, i, b.as_ref(), false, cx);
         }
     }
 }
 
-fn paint_side(p: &Painter, r: Rect, line: Option<&Line>, old: bool, cx: &Ctx) {
+fn paint_side(p: &Painter, r: Rect, i: usize, line: Option<&Line>, old: bool, cx: &Ctx) {
     let p = p.with_clip_rect(r);
     let Some(l) = line else {
         hatch(&p, r);
@@ -671,10 +785,10 @@ fn paint_side(p: &Painter, r: Rect, line: Option<&Line>, old: bool, cx: &Ctx) {
     mark_selected(&p, r, l, cx.sel);
     let no = if old { l.old_no } else { l.new_no };
     gutter(&p, r, no, mark);
-    code(&p, r, r.left() + GUTTER, l, cx);
+    code(&p, r, r.left() + GUTTER, l, (i, !old || l.kind == LineKind::Context), cx);
 }
 
-fn paint_inline(p: &Painter, rect: Rect, row: &InlineRow, cx: &Ctx) {
+fn paint_inline(p: &Painter, rect: Rect, i: usize, row: &InlineRow, cx: &Ctx) {
     let l = match row {
         InlineRow::Header(_, h) => return paint_header(p, rect, h),
         InlineRow::Line(l) => l,
@@ -696,7 +810,7 @@ fn paint_inline(p: &Painter, rect: Rect, row: &InlineRow, cx: &Ctx) {
         }
     }
     p.text(pos2(rect.left() + 92.0, y), Align2::LEFT_CENTER, mark, font, theme::c().text_dim);
-    code(p, rect, rect.left() + 106.0, l, cx);
+    code(p, rect, rect.left() + 106.0, l, (i, true), cx);
 }
 
 /// Seçili satır: mavi ton ve solda şerit.
@@ -722,11 +836,12 @@ fn gutter(p: &Painter, r: Rect, no: Option<u32>, mark: &str) {
 }
 
 /// Kod metni: renkli (varsa), yatay kaymaya göre ve gutter'ın üstüne taşmadan.
-fn code(p: &Painter, row: Rect, left: f32, l: &Line, cx: &Ctx) {
-    code_text(p, row, left, &l.text, cx.hl.get(l), cx.hscroll);
+/// `at`: aramada satırın yeri (satır, sağ sütun mu).
+fn code(p: &Painter, row: Rect, left: f32, l: &Line, at: (usize, bool), cx: &Ctx) {
+    code_text(p, row, left, &l.text, cx.hl.get(l), cx.hscroll, cx.search.map(|s| (s, at)));
 }
 
-fn code_text(p: &Painter, row: Rect, left: f32, text: &str, spans: Option<&Spans>, hscroll: f32) {
+fn code_text(p: &Painter, row: Rect, left: f32, text: &str, spans: Option<&Spans>, hscroll: f32, search: Option<(&DiffSearch, (usize, bool))>) {
     let p = p.with_clip_rect(p.clip_rect().intersect(row.with_min_x(left - 2.0)));
     let font = FontId::monospace(12.5);
     let fmt = |c: Color32| TextFormat { font_id: font.clone(), color: c, ..Default::default() };
@@ -734,6 +849,9 @@ fn code_text(p: &Painter, row: Rect, left: f32, text: &str, spans: Option<&Spans
     match spans {
         Some(spans) if !spans.is_empty() => append_spans(&mut job, text, spans, &fmt),
         _ => job.append(text, 0.0, fmt(theme::c().text)),
+    }
+    if let Some((search, (i, right))) = search {
+        search.mark(&mut job, i, right);
     }
     let galley = p.layout_job(job);
     let y = row.center().y - galley.size().y / 2.0;
@@ -762,5 +880,128 @@ fn hatch(p: &Painter, r: Rect) {
     while x < r.right() {
         p.line_segment([pos2(x, r.bottom()), pos2(x + h, r.top())], Stroke::new(1.0, Color32::from_white_alpha(14)));
         x += 7.0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::egui::{Event, Key, Modifiers, RawInput};
+    use gc_git::Hunk;
+
+    fn diff(lines: Vec<(LineKind, String)>) -> FileDiff {
+        let lines = lines
+            .into_iter()
+            .enumerate()
+            .map(|(i, (kind, text))| Line { kind, old_no: Some(i as u32), new_no: Some(i as u32), text, hunk: 0, idx: i })
+            .collect();
+        FileDiff { hunks: vec![Hunk { header: "@@ needle @@".into(), lines }], ..Default::default() }
+    }
+
+    struct Ui(egui::Context);
+
+    impl Ui {
+        fn frame(&self, dv: &mut DiffView, events: Vec<Event>) {
+            let input = RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 400.0))), events, ..Default::default() };
+            self.0.run_ui(input, |ui| show(ui, dv, &mut Vec::new())).drop_without_applying_deltas();
+        }
+
+        fn key(&self, dv: &mut DiffView, key: Key, modifiers: Modifiers) {
+            for pressed in [true, false] {
+                self.frame(dv, vec![Event::Key { key, physical_key: None, pressed, repeat: false, modifiers }]);
+            }
+            self.frame(dv, vec![]);
+        }
+    }
+
+    /// 200 lines; "needle" is deleted and added in row 101 and stands far right, after tabs, in row 151.
+    fn long_diff() -> FileDiff {
+        diff((0..200)
+            .flat_map(|i| match i {
+                100 => vec![(LineKind::Del, "old Needle".into()), (LineKind::Add, "new needle".into())],
+                150 => vec![(LineKind::Context, format!("{}needle", "\t".repeat(100)))],
+                _ => vec![(LineKind::Context, format!("line {i}"))],
+            })
+            .collect())
+    }
+
+    #[test]
+    fn find_types_jumps_and_closes() {
+        let ui = Ui(egui::Context::default());
+        for split in [true, false] {
+            let mut dv = DiffView::new(DiffSource::WorkTree, "a.txt".into(), false, split);
+            dv.set_data(Ok((long_diff(), Highlight::default())));
+            dv.jump = None;
+            dv.open_search();
+            ui.frame(&mut dv, vec![]);
+            ui.frame(&mut dv, vec![Event::Text("needle".into())]);
+            for _ in 0..2 {
+                ui.frame(&mut dv, vec![]);
+            }
+            let first = 101;
+            assert!(dv.visible.contains(&first), "typing scrolls to the match: {:?}", dv.visible);
+            assert_eq!(dv.lines().filter(|l| l.2.to_lowercase().contains("needle")).count(), 3, "context counts once, the header not at all");
+
+            let far = if split { 151 } else { 152 };
+            for _ in 0..2 {
+                assert!(!dv.visible.contains(&far));
+                assert_eq!(dv.hscroll, 0.0);
+                ui.key(&mut dv, Key::Enter, Modifiers::NONE);
+            }
+            assert!(dv.visible.contains(&far), "{:?}", dv.visible);
+            assert!(dv.hscroll > 1000.0, "scrolled sideways past the tabs: {}", dv.hscroll);
+            ui.key(&mut dv, Key::Enter, Modifiers::SHIFT);
+            assert!(dv.visible.contains(&first));
+            assert_eq!(dv.hscroll, 0.0);
+
+            // The file changed on disk: the view stays where it is.
+            let before = dv.visible.clone();
+            dv.set_data(Ok((long_diff(), Highlight::default())));
+            ui.frame(&mut dv, vec![]);
+            assert_eq!(dv.visible, before);
+            // Shorter content: old matches point past the end and must not be drawn or jumped to.
+            dv.set_data(Ok((diff(vec![(LineKind::Add, "ş".into())]), Highlight::default())));
+            ui.key(&mut dv, Key::Enter, Modifiers::NONE);
+
+            ui.key(&mut dv, Key::Escape, Modifiers::NONE);
+            assert!(dv.search.is_none());
+        }
+    }
+
+    #[test]
+    fn stays_at_the_first_change_when_the_view_gets_longer() {
+        let ui = Ui(egui::Context::default());
+        let lines = |n: usize, change: usize| diff((0..n).map(|i| (if i == change { LineKind::Add } else { LineKind::Context }, format!("line {i}"))).collect());
+        let mut dv = DiffView::new(DiffSource::WorkTree, "a.txt".into(), false, true);
+        for (n, change) in [(100, 3), (6000, 399)] {
+            dv.focus_first = true;
+            dv.set_data(Ok((lines(n, change), Highlight::default())));
+            for _ in 0..30 {
+                ui.frame(&mut dv, vec![]);
+            }
+            assert!(dv.visible.contains(&change), "{:?}", dv.visible);
+        }
+    }
+
+    #[test]
+    fn find_works_in_blame_and_waits_for_content() {
+        let ui = Ui(egui::Context::default());
+        let mut dv = DiffView::new(DiffSource::WorkTree, "a.txt".into(), false, true);
+        dv.mode = Mode::Blame;
+        dv.open_search();
+        ui.frame(&mut dv, vec![]);
+        ui.frame(&mut dv, vec![Event::Text("needle".into())]);
+        assert!(!dv.has_lines());
+        let line = |i: usize| BlameLine {
+            id: gc_git::Oid::ZERO_SHA1,
+            author: "a".into(),
+            time: 0,
+            first: i == 0,
+            text: if i == 120 { "a needle".into() } else { "x".into() },
+        };
+        dv.set_blame(((0..200).map(line).collect(), Vec::new()));
+        ui.frame(&mut dv, vec![]);
+        ui.key(&mut dv, Key::Enter, Modifiers::NONE);
+        assert!(dv.visible.contains(&120), "{:?}", dv.visible);
     }
 }

@@ -29,10 +29,22 @@ pub struct CommitSearch {
     cache: Option<(Weak<RepoSnapshot>, String)>,
 }
 
-/// Case-insensitive comparison key. Turkish dotted and dotless i all become `i`, so that
-/// "ilk" finds "İlk" and "isik" finds "ışik".
+/// Case-insensitive comparison key of a character. Turkish dotted and dotless i all become `i`,
+/// so that "ilk" finds "İlk" and "isik" finds "ışik".
+pub fn fold_char(c: char) -> std::char::ToLowercase {
+    if matches!(c, 'İ' | 'ı') { 'i'.to_lowercase() } else { c.to_lowercase() }
+}
+
 fn fold(s: &str) -> String {
-    s.chars().flat_map(|c| if matches!(c, 'İ' | 'ı') { 'i'.to_lowercase() } else { c.to_lowercase() }).collect()
+    s.chars().flat_map(fold_char).collect()
+}
+
+/// Focuses a text field and selects its content, so that typing replaces it.
+pub fn select_all(ctx: &egui::Context, out: &mut egui::text_edit::TextEditOutput, text: &str) {
+    out.response.request_focus();
+    let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(text.chars().count()));
+    out.state.cursor.set_char_range(Some(all));
+    out.state.clone().store(ctx, out.response.id);
 }
 
 /// Rows of the commits that contain every whitespace-separated term of `query`.
@@ -102,13 +114,10 @@ pub fn show(ui: &mut egui::Ui, snap: &Arc<RepoSnapshot>, tab: &mut RepoTab, acti
             let width = (ui.available_width() - 200.0).clamp(160.0, 340.0);
             let edit = TextEdit::singleline(&mut search.query).hint_text(t("Message, author, SHA, branch or tag")).desired_width(width);
             let mut out = edit.show(ui);
-            let field = &out.response;
             if std::mem::take(&mut search.focus) {
-                field.request_focus();
-                let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(search.query.chars().count()));
-                out.state.cursor.set_char_range(Some(all));
-                out.state.clone().store(ui.ctx(), field.id);
+                select_all(ui.ctx(), &mut out, &search.query);
             }
+            let field = &out.response;
             // A single-line field gives up focus on Enter and Escape.
             if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 go = Some(ui.input(|i| !i.modifiers.shift));
