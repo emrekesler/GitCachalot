@@ -280,16 +280,10 @@ pub fn run_op(repo: &Path, env: &GitEnv, op: &Op) -> Result<String, OpError> {
         }
         Op::RemoveRemote(name) => git(&["remote", "remove", name]),
         // GitKraken gibi: yerel değişiklikler stash'lenir, pull sonrası geri uygulanır.
-        Op::Pull { rebase } => {
-            let out = git(&["pull", "--autostash", if *rebase { "--rebase" } else { "--ff-only" }])?;
-            if out.contains("resulted in conflicts") {
-                return Err(OpError {
-                    message: "Pull finished, but reapplying your local changes caused conflicts.\nResolve the conflicted files; your changes are also kept in the stash list (autostash), you can delete it afterwards.".into(),
-                    rejected: false,
-                });
-            }
-            Ok(out)
-        }
+        Op::Pull { rebase } => reapplied(
+            git(&["pull", "--autostash", if *rebase { "--rebase" } else { "--ff-only" }])?,
+            "Pull finished, but reapplying your local changes caused conflicts.\nResolve the conflicted files; your changes are also kept in the stash list (autostash), you can delete it afterwards.",
+        ),
         Op::Push { force, set_upstream } => {
             let mut args = vec!["push"];
             if *force {
@@ -300,10 +294,10 @@ pub fn run_op(repo: &Path, env: &GitEnv, op: &Op) -> Result<String, OpError> {
             }
             git(&args)
         }
-        Op::Checkout(b) => git(&["switch", b]),
-        Op::CheckoutRemote(b) => git(&["switch", "--track", b]),
-        Op::CheckoutDetached(id) => git(&["switch", "--detach", &id.to_string()]),
-        Op::CreateBranch { name, at, checkout: true } => git(&["switch", "-c", name, at]),
+        Op::Checkout(b) => switch(repo, env, &[b]),
+        Op::CheckoutRemote(b) => switch(repo, env, &["--track", b]),
+        Op::CheckoutDetached(id) => switch(repo, env, &["--detach", &id.to_string()]),
+        Op::CreateBranch { name, at, checkout: true } => switch(repo, env, &["-c", name, at]),
         Op::CreateBranch { name, at, checkout: false } => git(&["branch", name, at]),
         Op::DeleteBranches(names) => git(&with_paths(&["branch", "-D", "--"], names)),
         Op::CreateTag { name, at, message: None } => git(&["tag", "--no-sign", "--", name, &at.to_string()]),
@@ -339,8 +333,11 @@ pub fn run_op(repo: &Path, env: &GitEnv, op: &Op) -> Result<String, OpError> {
         Op::FastForward(b) => git(&["merge", "--ff-only", b]),
         Op::Rebase(b) => git(&["rebase", b]),
         Op::CheckoutAndMerge { target, source } => {
-            git(&["switch", target])?;
-            git(&["merge", "--no-ff", "--no-edit", source])
+            switch(repo, env, &[target])?;
+            reapplied(
+                git(&["merge", "--autostash", "--no-ff", "--no-edit", source])?,
+                "Merge finished, but reapplying your local changes caused conflicts.\nResolve the conflicted files; your changes are also kept in the stash list (autostash), you can delete it afterwards.",
+            )
         }
         Op::RebaseBranch { branch, onto } => git(&["rebase", onto, branch]),
         Op::InteractiveRebase { onto, items } => interactive_rebase(repo, env, onto, items),
@@ -428,6 +425,45 @@ pub fn run_op(repo: &Path, env: &GitEnv, op: &Op) -> Result<String, OpError> {
             })
         }
         Op::Restore { to, soft, .. } => restore(repo, env, to, *soft),
+    }
+}
+
+/// Git's own `--autostash` reports conflicts from putting the changes back only in its output, not as a failure.
+fn reapplied(out: String, conflict: &str) -> Result<String, OpError> {
+    if out.contains("resulted in conflicts") {
+        return Err(OpError { message: conflict.into(), rejected: false });
+    }
+    Ok(out)
+}
+
+/// `git switch` has no `--autostash`: when uncommitted changes block it, stash them, switch and put them back.
+fn switch(repo: &Path, env: &GitEnv, args: &[&str]) -> Result<String, OpError> {
+    let git = |args: &[&str]| git(repo, env, false, args, &[], None);
+    let switch = || git(&[&["switch"], args].concat());
+    let blocked = match switch() {
+        Err(e) if e.message.contains("Your local changes to the following files would be overwritten") => e,
+        other => return other,
+    };
+    let top = || git(&["rev-parse", "-q", "--verify", "refs/stash"]).ok();
+    let before = top();
+    git(&["stash", "push", "-m", "autostash"])?;
+    // Nothing was stashed: popping now would take an older stash of the user.
+    if top() == before {
+        return Err(blocked);
+    }
+    let switched = switch();
+    // `--index` keeps staged files staged; git refuses it before touching anything if the staged part conflicts.
+    let popped = git(&["stash", "pop", "--index"]).or_else(|_| git(&["stash", "pop"]));
+    match (switched, popped) {
+        (switched, Ok(_)) => switched,
+        (Ok(_), Err(_)) => Err(OpError {
+            message: "Checkout finished, but reapplying your local changes caused conflicts.\nResolve the conflicted files; your changes are also kept in the stash list (autostash), you can delete it afterwards.".into(),
+            rejected: false,
+        }),
+        (Err(e), Err(_)) => Err(OpError {
+            message: format!("Checkout failed and your local changes couldn't be put back; they are in the stash list (autostash).\n{}", e.message),
+            rejected: false,
+        }),
     }
 }
 
@@ -678,6 +714,54 @@ mod apply_tests {
         let (before, _) = undoable(Op::DeleteBranches(vec!["yeni".into()]));
         restore(&before, false);
         assert_eq!(ref_state(&dir).unwrap(), before);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Uncommitted changes that block a checkout are carried over; an older stash is never touched.
+    #[test]
+    fn checkout_stashes_blocking_changes_and_puts_them_back() {
+        let dir = std::env::temp_dir().join(format!("gc-autostash-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        Repository::init(&dir).unwrap();
+        let env = GitEnv { identity: Some(("t".into(), "t@example.com".into())), ..GitEnv::default() };
+        let run = |op: Op| run_op(&dir, &env, &op);
+        let out = |args: &[&str]| git(&dir, &env, false, args, &[], None).unwrap();
+        let write = |text: &str| std::fs::write(dir.join("f.txt"), text).unwrap();
+        let read = || std::fs::read_to_string(dir.join("f.txt")).unwrap().replace('\r', "");
+        let commit = |message: &str| run(Op::Commit { message: message.into(), amend: false, all: true }).unwrap();
+        out(&["config", "core.autocrlf", "false"]);
+
+        write("1\n2\n3\n4\n5\n6\n7\n");
+        commit("base");
+        let main = ref_state(&dir).unwrap().head.unwrap();
+        run(Op::CreateBranch { name: "other".into(), at: "HEAD".into(), checkout: true }).unwrap();
+        write("one\n2\n3\n4\n5\n6\n7\n");
+        commit("other");
+        run(Op::Checkout(main.clone())).unwrap();
+        write("older stash\n");
+        run(Op::StashPush(Some("mine".into()))).unwrap();
+
+        // Different lines: carried over, still staged.
+        write("1\n2\n3\n4\n5\n6\nseven\n");
+        run(Op::StageAll).unwrap();
+        run(Op::Checkout("other".into())).unwrap();
+        assert_eq!(read(), "one\n2\n3\n4\n5\n6\nseven\n");
+        assert_eq!(out(&["diff", "--cached", "--name-only"]), "f.txt");
+        assert_eq!(out(&["stash", "list"]).lines().count(), 1);
+
+        // Dropping a branch onto another carries them over both the checkout and the merge.
+        run(Op::CheckoutAndMerge { target: main.clone(), source: "other".into() }).unwrap();
+        assert_eq!(read(), "one\n2\n3\n4\n5\n6\nseven\n");
+        assert_eq!(out(&["stash", "list"]).lines().count(), 1);
+
+        // Same line: the checkout is done, the file is conflicted and the changes stay in the stash.
+        out(&["reset", "--hard", "HEAD~1"]);
+        write("ONE\n2\n3\n4\n5\n6\n7\n");
+        let e = run(Op::Checkout("other".into())).unwrap_err();
+        assert!(e.message.starts_with("Checkout finished"), "{}", e.message);
+        assert_eq!(ref_state(&dir).unwrap().head.as_deref(), Some("other"));
+        assert_eq!(crate::load(&dir, 10).unwrap().conflicts(), 1);
+        assert_eq!(out(&["stash", "list"]).lines().count(), 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
