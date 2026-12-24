@@ -28,7 +28,8 @@ use crate::workspace::{self, RepoInfo};
 use crate::i18n::{self, t as tr, Lang};
 use crate::tf;
 use crate::theme::icons;
-use crate::{graph_view, panel, sidebar, theme};
+use crate::system::{self, open_external};
+use crate::{graph_view, panel, rows, sidebar, theme};
 
 const INITIAL_COMMITS: usize = 2000;
 const PAGE_COMMITS: usize = 200;
@@ -352,7 +353,7 @@ impl GcApp {
             status: None,
             status_seen: None,
             tokens: HashMap::new(),
-            exe: std::env::current_exe().unwrap_or_default(),
+            exe: system::helper_exe(),
             was_focused: true,
             start_open: false,
             start_active: false,
@@ -379,6 +380,29 @@ impl GcApp {
             }
         }
         app
+    }
+
+    /// Nothing is running in the background that would still change the screen.
+    #[cfg(test)]
+    pub fn idle(&self) -> bool {
+        let sending = matches!(self.dialog, Some((_, Dialog::CreatePr { sending: true, .. } | Dialog::Clone { sending: true, .. })));
+        let settings = self.settings.as_ref().is_some_and(SettingsPage::waiting);
+        let tab = self.tabs.get(self.active).filter(|_| !self.start_active);
+        !sending && !settings && self.ws_scanning.is_empty() && tab.is_none_or(|t| {
+            let details = t.multi.is_empty() && t.compare.is_none() && t.details.is_none() && t.selected.is_some_and(|id| !id.is_zero());
+            t.busy.is_none() && !t.loading && (t.snap.is_some() || t.error.is_some()) && !details && t.diff.as_ref().is_none_or(|d| !d.loading)
+        })
+    }
+
+    /// The notification on screen, and whether it is an error.
+    #[cfg(test)]
+    pub fn status(&self) -> Option<&(String, bool)> {
+        self.status.as_ref()
+    }
+
+    #[cfg(test)]
+    pub fn config(&self) -> &Config {
+        &self.config
     }
 
     // ---- sekmeler ve profiller -------------------------------------------------
@@ -506,7 +530,7 @@ impl GcApp {
     }
 
     fn open_repo_dialog(&mut self, ctx: &egui::Context) {
-        if let Some(dir) = rfd::FileDialog::new().set_title(tr("Choose a repo folder")).pick_folder() {
+        if let Some(dir) = system::pick_folder(tr("Choose a repo folder")) {
             self.open_repo(ctx, dir);
         }
     }
@@ -578,12 +602,12 @@ impl GcApp {
             StartAction::Clone => {
                 // Varsayılan hedef: en son açılan reponun bulunduğu klasör.
                 let parent = self.config.profile().recent_repos.first().and_then(|p| p.parent().map(Path::to_path_buf));
-                let parent = parent.or_else(dirs::home_dir).unwrap_or_default();
+                let parent = parent.or_else(system::home_dir).unwrap_or_default();
                 let parent = parent.to_string_lossy().into_owned();
                 self.dialog = Some((0, Dialog::Clone { url: String::new(), parent, sending: false }));
             }
             StartAction::Create => {
-                let Some(dir) = rfd::FileDialog::new().set_title(tr("New repo folder")).pick_folder() else { return };
+                let Some(dir) = system::pick_folder(tr("New repo folder")) else { return };
                 let env = self.git_env();
                 self.spawn(ctx, move || {
                     let result = gc_git::init_repo(&dir, &env).map(|_| ()).map_err(|e| e.message);
@@ -596,7 +620,7 @@ impl GcApp {
                 self.save_tabs();
             }
             StartAction::NewWorkspace => {
-                let Some(dir) = rfd::FileDialog::new().set_title(tr("Choose a workspace folder")).pick_folder() else { return };
+                let Some(dir) = system::pick_folder(tr("Choose a workspace folder")) else { return };
                 let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 let folder = dir.to_string_lossy().into_owned();
                 self.dialog = Some((0, Dialog::Workspace { edit: None, name, folder, all_profiles: false }));
@@ -1450,7 +1474,7 @@ impl GcApp {
             }
             Action::CloseDiff => t.diff = None,
             Action::OpenUrl(url) => {
-                if let Err(e) = launch_browser(&url) {
+                if let Err(e) = system::open(&url) {
                     self.status = Some((tf!("Couldn't open the browser: {e}", e), true));
                 }
             }
@@ -1913,7 +1937,9 @@ impl GcApp {
                         ui.set_width(width.max(detail_width).ceil().min(480.0));
                         ui.horizontal(|ui| {
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                close = ui.add(egui::Button::new(RichText::new(icons::X).size(14.0)).frame(false)).clicked();
+                                let x = ui.add(egui::Button::new(RichText::new(icons::X).size(14.0)).frame(false));
+                                rows::name(&x, tr("Close"));
+                                close = x.clicked();
                                 if inline {
                                     theme::copy_button(ui, &msg, tr("Copy error"));
                                 }
@@ -2131,7 +2157,7 @@ impl GcApp {
                             *folder = Some(path.clone());
                         }
                         if ui.button(tr("Choose…")).clicked()
-                            && let Some(d) = rfd::FileDialog::new().set_title(tr("Target folder")).pick_folder()
+                            && let Some(d) = system::pick_folder(tr("Target folder"))
                         {
                             let leaf = Path::new(&path).file_name().map(|n| n.to_owned()).unwrap_or_default();
                             *folder = Some(d.join(leaf).to_string_lossy().into_owned());
@@ -2488,7 +2514,7 @@ impl GcApp {
                         ui.horizontal(|ui| {
                             ui.add(TextEdit::singleline(parent).desired_width(330.0));
                             if ui.button(tr("Choose…")).clicked()
-                                && let Some(d) = rfd::FileDialog::new().set_title(tr("Target folder")).pick_folder()
+                                && let Some(d) = system::pick_folder(tr("Target folder"))
                             {
                                 *parent = d.to_string_lossy().into_owned();
                             }
@@ -2593,7 +2619,7 @@ impl GcApp {
                         ui.horizontal(|ui| {
                             ui.add(TextEdit::singleline(folder).desired_width(290.0));
                             if ui.button(tr("Choose…")).clicked()
-                                && let Some(d) = rfd::FileDialog::new().set_title(tr("Workspace folder")).pick_folder()
+                                && let Some(d) = system::pick_folder(tr("Workspace folder"))
                             {
                                 *folder = d.to_string_lossy().into_owned();
                             }
@@ -3153,10 +3179,15 @@ fn interactive_rebase_dialog(ui: &mut egui::Ui, onto: &str, items: &mut [TodoIte
         let n = items.len();
         for (i, it) in items.iter_mut().enumerate() {
             ui.horizontal(|ui| {
-                if ui.add_enabled(i > 0, egui::Button::new("⬆").small()).clicked() {
+                let mut arrow = |icon, enabled, tip| {
+                    let r = ui.add_enabled(enabled, egui::Button::new(icon).small()).on_hover_text(tip);
+                    rows::name(&r, tip);
+                    r.clicked()
+                };
+                if arrow(icons::ARROW_UP, i > 0, tr("Move up")) {
                     swap = Some((i, i - 1));
                 }
-                if ui.add_enabled(i + 1 < n, egui::Button::new("⬇").small()).clicked() {
+                if arrow(icons::ARROW_DOWN, i + 1 < n, tr("Move down")) {
                     swap = Some((i, i + 1));
                 }
                 egui::ComboBox::from_id_salt(("todo", i)).width(80.0).selected_text(it.action.label()).show_ui(ui, |ui| {
@@ -3204,13 +3235,17 @@ fn tool_button(ui: &mut egui::Ui, icon: &str, label: &str, enabled: bool) -> boo
     } else {
         button = button.frame_when_inactive(false);
     }
-    ui.add_enabled(enabled, button).on_hover_text(label).clicked()
+    let r = ui.add_enabled(enabled, button).on_hover_text(label);
+    rows::name(&r, label);
+    r.clicked()
 }
 
 fn icon_button(ui: &mut egui::Ui, icon: &str, tip: &str) -> bool {
     // Çerçeve yalnızca üzerine gelince görünür.
     let btn = egui::Button::new(RichText::new(icon).size(17.0)).frame_when_inactive(false).min_size(vec2(30.0, 30.0));
-    ui.add(btn).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked()
+    let r = ui.add(btn).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip);
+    rows::name(&r, tip);
+    r.clicked()
 }
 
 fn tab_widget(ui: &mut egui::Ui, label: &str, icon: &str, selected: bool, max_w: f32, closable: bool) -> (egui::Response, bool) {
@@ -3223,6 +3258,7 @@ fn tab_widget(ui: &mut egui::Ui, label: &str, icon: &str, selected: bool, max_w:
     let galley = ui.painter().layout_job(job);
     let width = (galley.size().x + pad).clamp(110.0_f32.min(max_w), max_w);
     let (rect, resp) = ui.allocate_exact_size(vec2(width, 34.0), Sense::click());
+    rows::name(&resp, label);
     let p = ui.painter_at(rect);
     let hovered = ui.rect_contains_pointer(rect);
     if selected || hovered {
@@ -3241,6 +3277,7 @@ fn tab_widget(ui: &mut egui::Ui, label: &str, icon: &str, selected: bool, max_w:
     if closable && (selected || hovered) {
         let close_rect = egui::Rect::from_center_size(egui::pos2(rect.right() - 16.0, y), vec2(20.0, 20.0));
         let cr = ui.interact(close_rect, resp.id.with("close"), Sense::click());
+        rows::name(&cr, &format!("{}: {label}", tr("Close")));
         if cr.hovered() {
             p.rect_filled(close_rect, 3.0, theme::c().toolbar_hover);
         }
@@ -3248,21 +3285,6 @@ fn tab_widget(ui: &mut egui::Ui, label: &str, icon: &str, selected: bool, max_w:
         close = cr.clicked();
     }
     (resp, close)
-}
-
-/// URL veya dosyayı varsayılan uygulamayla açar (kabuk ayrıştırması olmadan).
-fn open_external(target: &str) {
-    let _ = launch_browser(target);
-}
-
-pub(crate) fn launch_browser(target: &str) -> Result<(), String> {
-    #[cfg(windows)]
-    let cmd = std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", target]).spawn();
-    #[cfg(target_os = "macos")]
-    let cmd = std::process::Command::new("open").arg(target).spawn();
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let cmd = std::process::Command::new("xdg-open").arg(target).spawn();
-    cmd.map(|_| ()).map_err(|e| e.to_string())
 }
 
 fn open_terminal(dir: &Path) {

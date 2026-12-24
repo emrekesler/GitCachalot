@@ -48,7 +48,9 @@ pub fn show(ui: &mut egui::Ui, cv: &mut ConflictView, actions: &mut Vec<Action>)
                 ui.label(RichText::new(&cv.path).strong());
                 ui.label(RichText::new(format!("  {}", tf!("{done}/{total} conflicts chosen", done, total))).color(theme::c().text_dim));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button(icons::X).on_hover_text(t("Close")).clicked() {
+                    let x = ui.button(icons::X).on_hover_text(t("Close"));
+                    crate::rows::name(&x, t("Close"));
+                    if x.clicked() {
                         actions.push(Action::CloseConflict);
                     }
                     let save = egui::Button::new(t("Save and mark resolved")).fill(theme::c().green.gamma_multiply(0.55));

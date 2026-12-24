@@ -385,6 +385,7 @@ fn expand_refs(ui: &egui::Ui, snap: &RepoSnapshot, c: &Commit, resp: &egui::Resp
                 for ((l, _), galley) in entries.iter().zip(galleys) {
                     let op = checkout_op(l);
                     let (rect, mut r) = ui.allocate_exact_size(vec2(width, ITEM_H), Sense::click_and_drag());
+                    crate::rows::name(&r, &l.name);
                     if l.is_head {
                         ui.painter().rect_filled(rect, 3.0, color.gamma_multiply(0.3));
                     }
@@ -420,6 +421,7 @@ fn expand_refs(ui: &egui::Ui, snap: &RepoSnapshot, c: &Commit, resp: &egui::Resp
 /// Her iki grafikte de yalnızca dal etiketi sütunu checkout ve sürükleme başlatır.
 #[allow(clippy::too_many_arguments)]
 fn handle_row(ui: &mut egui::Ui, snap: &RepoSnapshot, c: &Commit, resp: &egui::Response, refs: (f32, f32), right: bool, color: Color32, multi: &[Oid], actions: &mut Vec<Action>) {
+    crate::rows::name(resp, if c.is_wip() { t("// Changes") } else { &c.summary });
     if resp.clicked() {
         actions.push(select_action(ui, c.id));
     }

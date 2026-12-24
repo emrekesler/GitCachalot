@@ -1,0 +1,269 @@
+//! Remotes, and GitHub and Bitbucket Cloud against the stand-in server: no account or network needed.
+
+use super::server::{Server, BITBUCKET_TOKEN, GITHUB_TOKEN, OAUTH_TOKENS};
+use super::support::{At, App, Home, Repo};
+use crate::system;
+
+fn opened() -> Option<String> {
+    system::state().opened.last().cloned()
+}
+
+fn saved(key: &str) -> Option<String> {
+    system::state().keychain.get(key).cloned()
+}
+
+/// `main` pushed to `url`, and `feature/x` checked out with a commit that isn't.
+fn hosted(name: &str, url: &str) -> Repo {
+    let repo = Repo::new(name).hosted_at(url);
+    repo.git(&["switch", "-qc", "feature/x"]);
+    repo.commit("x.txt", "x\n", "Add x");
+    repo
+}
+
+fn integrations(app: &mut App) {
+    app.click_at(At::Toolbar, "Settings");
+    app.click("Integrations");
+}
+
+#[test]
+fn push_pull_and_force_push() {
+    let home = Home::new();
+    let repo = Repo::new("sync").with_origin();
+    let colleague = repo.colleague();
+    repo.commit("b.txt", "b\n", "Mine");
+    let mut app = home.open(&[&repo]);
+    app.click_at(At::Toolbar, "Push");
+    app.done("Push done");
+    colleague.git(&["pull", "-q"]);
+    colleague.commit("c.txt", "c\n", "Theirs");
+    colleague.git(&["push", "-q"]);
+    app.click_at(At::Toolbar, "Pull");
+    assert_eq!(repo.log("main"), ["Theirs", "Mine", "First"]);
+
+    // Both sides moved: the push is refused and the app offers a way out.
+    colleague.commit("d.txt", "d\n", "Theirs again");
+    colleague.git(&["push", "-q"]);
+    repo.commit("e.txt", "e\n", "Mine again");
+    app.refresh();
+    app.click_at(At::Toolbar, "Push");
+    app.sees("Push rejected");
+    app.click("Pull (rebase) first");
+    assert_eq!(repo.log("main")[..2], ["Mine again", "Theirs again"]);
+    app.click_at(At::Toolbar, "Push");
+    assert_eq!(repo.sha("main"), repo.sha("origin/main"));
+
+    // A rewritten commit needs a force push.
+    repo.git(&["commit", "-q", "--amend", "-m", "Mine, reworded"]);
+    app.refresh();
+    app.click_at(At::Toolbar, "Push");
+    app.click("Force push");
+    assert_eq!(repo.git(&["ls-remote", "origin", "main"])[..40], repo.sha("main"));
+}
+
+#[test]
+fn update_and_push_a_branch_without_checking_it_out() {
+    let home = Home::new();
+    let repo = Repo::new("other").with_origin();
+    let colleague = repo.colleague();
+    repo.git(&["switch", "-qc", "topic"]);
+    repo.commit("t.txt", "t\n", "Topic");
+    repo.git(&["branch", "second"]);
+    colleague.commit("c.txt", "c\n", "Theirs");
+    colleague.git(&["push", "-q"]);
+    let mut app = home.open(&[&repo]);
+    app.menu_first(At::Sidebar, "main", &["Pull 'main' (fast-forward)"]);
+    assert_eq!(repo.log("main"), ["Theirs", "First"]);
+    app.menu(At::Sidebar, "second", &["Push 'second'"]);
+    assert_eq!(repo.sha("origin/second"), repo.sha("second"));
+    assert_eq!(repo.head(), "topic");
+}
+
+#[test]
+fn manage_remotes() {
+    let home = Home::new();
+    let repo = Repo::new("remotes").with_origin();
+    let colleague = repo.colleague();
+    let mut app = home.open(&[&repo]);
+    app.click_at(At::Sidebar, "Add remote…");
+    app.fill(At::Middle, 0, "Origin");
+    app.fill(At::Middle, 1, colleague.dir.to_str().unwrap());
+    app.sees("A remote with this name already exists.");
+    app.fill(At::Middle, 0, "fork");
+    app.click("Add");
+    assert_eq!(repo.sha("fork/main"), repo.sha("main"), "added and fetched");
+    app.menu(At::Sidebar, "fork", &["Edit…"]);
+    app.fill(At::Middle, 0, "colleague");
+    app.click("Save");
+    assert_eq!(repo.git(&["remote"]), "colleague\norigin");
+    app.menu(At::Sidebar, "colleague", &["Remove…"]);
+    app.click("Remove");
+    assert_eq!(repo.git(&["remote"]), "origin");
+}
+
+#[test]
+fn check_out_and_delete_a_remote_branch() {
+    let home = Home::new();
+    let repo = Repo::new("remote-branch").with_origin();
+    let colleague = repo.colleague();
+    colleague.git(&["switch", "-qc", "theirs"]);
+    colleague.commit("t.txt", "t\n", "Their work");
+    colleague.git(&["push", "-q", "-u", "origin", "theirs"]);
+    let mut app = home.open(&[&repo]);
+    app.menu(At::Sidebar, "origin", &["Fetch origin"]);
+    app.double_click(At::Sidebar, "theirs");
+    assert_eq!(repo.git(&["rev-parse", "--abbrev-ref", "theirs@{upstream}"]), "origin/theirs");
+    app.click_at(At::Sidebar, "LOCAL");
+    app.menu(At::Sidebar, "theirs", &["Delete from 'origin'…"]);
+    app.sees("Local branches are kept: theirs");
+    app.click("Delete");
+    assert!(!repo.git(&["ls-remote", "origin"]).contains("theirs"));
+}
+
+#[test]
+fn a_commit_on_the_web() {
+    let home = Home::new();
+    let repo = hosted("web", "git@github.com:acme/web.git");
+    let mut app = home.open(&[&repo]);
+    app.menu(At::Middle, "First", &["Open commit on GitHub"]);
+    assert_eq!(opened(), Some(format!("https://github.com/acme/web/commit/{}", repo.sha("main"))));
+    app.menu(At::Middle, "First", &["Copy link to commit"]);
+    assert_eq!(app.copied(), format!("https://github.com/acme/web/commit/{}", repo.sha("main")));
+}
+
+#[test]
+fn github_with_a_token() {
+    let home = Home::new();
+    let server = Server::start();
+    server.add_pr(3, "Speed things up", "main", "release");
+    let repo = hosted("github", "https://github.com/acme/web.git");
+    let mut app = home.open(&[&repo]);
+    app.sees("Couldn't load pull requests: Can't access the repository; check the GitHub token in the profile settings");
+
+    integrations(&mut app);
+    app.click("Use a GitHub personal access token");
+    app.fill(At::Any, 0, "wrong");
+    app.click("Connect to GitHub");
+    app.failed("The token is invalid or has expired");
+    assert_eq!(saved("github:work"), None);
+    app.fill(At::Any, 0, GITHUB_TOKEN);
+    app.click("Connect to GitHub");
+    app.done("GitHub connected: @octo → Work");
+    app.sees("Octo Cat");
+    app.sees("This email is not on the connected GitHub account (@octo)");
+    assert_eq!(saved("github:work").as_deref(), Some(GITHUB_TOKEN));
+    app.click("Exit settings");
+    app.wait("the list", |a| a.has(At::Sidebar, "#3 Speed things up"));
+    app.menu(At::Sidebar, "#3 Speed things up", &["Open in browser"]);
+    assert_eq!(opened().as_deref(), Some("https://github.com/acme/web/pull/3"));
+
+    // Push the branch, then open a pull request for it.
+    app.click_at(At::Toolbar, "Push");
+    app.menu_first(At::Sidebar, "x", &["Create pull request…"]);
+    app.fill(At::Middle, 0, "Add the x file");
+    app.fill(At::Middle, 1, "It was missing.");
+    app.click("Create PR");
+    app.done("Pull request opened: https://github.com/acme/web/pull/7");
+    assert_eq!(server.online().created, [serde_json::json!({"title": "Add the x file", "body": "It was missing.", "head": "feature/x", "base": "main"})]);
+    app.wait("the new one in the list", |a| a.has(At::Sidebar, "#7 Add the x file"));
+
+    // The server's reason reaches the user and what was typed stays.
+    app.menu_first(At::Sidebar, "x", &["Create pull request…"]);
+    app.click("Create PR");
+    app.failed("A pull request already exists for acme:feature/x.");
+    app.sees("Create pull request");
+    app.click("Cancel");
+
+    integrations(&mut app);
+    app.click("Disconnect");
+    assert_eq!(saved("github:work"), None);
+}
+
+#[test]
+fn github_in_the_browser() {
+    let home = Home::new();
+    let server = Server::start();
+    let repo = hosted("github-oauth", "https://github.com/acme/web.git");
+    let mut app = home.open(&[&repo]);
+    integrations(&mut app);
+    app.click_only("Sign in with GitHub");
+    app.wait("the sign-in page", |_| opened().is_some());
+    let page = std::thread::scope(|s| {
+        let browser = s.spawn(|| server.approve_in_browser(false));
+        app.settle();
+        browser.join().unwrap()
+    });
+    assert!(page.contains("result denied"));
+    app.sees("Sign-in cancelled.");
+    assert_eq!(saved("github:work"), None);
+
+    app.click_only("Sign in with GitHub");
+    app.wait("the sign-in page", |_| opened().is_some());
+    let page = std::thread::scope(|s| {
+        let browser = s.spawn(|| server.approve_in_browser(true));
+        app.settle();
+        browser.join().unwrap()
+    });
+    assert!(page.contains("result ok"));
+    app.done("GitHub connected: @octo → Work");
+    app.sees("@octo · OAuth");
+    let grant = saved("github:work").unwrap();
+    assert!(grant.contains(OAUTH_TOKENS[0]));
+
+    // An expired sign-in renews itself on the next request.
+    let old = serde_json::json!({"access_token": "expired", "refresh_token": "refresh-1", "expires_at": 1});
+    system::state().keychain.insert("github:work".into(), format!("{}{old}", crate::oauth::PREFIX));
+    server.add_pr(4, "After the renewal", "main", "release");
+    let mut app = app.restart();
+    app.wait("the list", |a| a.has(At::Sidebar, "#4 After the renewal"));
+    assert!(saved("github:work").unwrap().contains(OAUTH_TOKENS[1]));
+}
+
+#[test]
+fn bitbucket() {
+    let home = Home::new();
+    let server = Server::start();
+    server.add_pr(5, "Fix the pipeline", "main", "release");
+    let repo = hosted("bitbucket", "https://bitbucket.org/acme/web.git");
+    let mut app = home.open(&[&repo]);
+    integrations(&mut app);
+    app.click("Use a Bitbucket API token");
+    app.fill(At::Any, 0, "me@example.com");
+    app.fill(At::Any, 1, "wrong");
+    app.click("Connect to Bitbucket");
+    app.sees("Bitbucket 401");
+    app.fill(At::Any, 1, BITBUCKET_TOKEN);
+    app.click("Connect to Bitbucket");
+    app.sees("Bucket Bob");
+    app.click("Exit settings");
+    app.wait("the list", |a| a.has(At::Sidebar, "#5 Fix the pipeline"));
+
+    app.click_at(At::Toolbar, "Push");
+    app.menu_first(At::Sidebar, "x", &["Create pull request…"]);
+    app.click("Create PR");
+    app.done("Pull request opened: https://bitbucket.org/acme/web/pull-requests/7");
+    assert_eq!(server.online().created[0]["source"]["branch"]["name"], "feature/x");
+
+    integrations(&mut app);
+    app.click_only("Sign in with Bitbucket");
+    app.wait("the sign-in page", |_| opened().is_some_and(|url| url.contains("/auth/bitbucket?")));
+    std::thread::scope(|s| {
+        let browser = s.spawn(|| server.approve_in_browser(true));
+        app.settle();
+        browser.join().unwrap()
+    });
+    app.sees("OAuth");
+    assert!(saved("bitbucket:work").unwrap().contains(OAUTH_TOKENS[0]));
+}
+
+#[test]
+fn a_service_that_is_down_is_reported() {
+    let home = Home::new();
+    let server = Server::start();
+    server.online().outage = Some(503);
+    let repo = hosted("outage", "https://github.com/acme/web.git");
+    let mut app = home.open(&[&repo]);
+    app.wait("the reason", |a| a.mentions("GitHub 503: Down for maintenance"));
+    // The app works on without it.
+    app.click_at(At::Toolbar, "Push");
+    app.done("Push done");
+}

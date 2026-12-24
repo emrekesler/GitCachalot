@@ -86,7 +86,9 @@ pub fn show(ui: &mut egui::Ui, st: &mut TabUi, c: &Compare, avatars: &mut Avatar
     ui.horizontal(|ui| {
         ui.label(RichText::new(format!("{}  {}", icons::GIT_DIFF, t("Compare"))).font(theme::semibold(13.0)));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui.add(Button::new(icons::X).frame(false)).on_hover_text(t("Close")).clicked() {
+            let x = ui.add(Button::new(icons::X).frame(false)).on_hover_text(t("Close"));
+            crate::rows::name(&x, t("Close"));
+            if x.clicked() {
                 actions.push(Action::CloseCompare);
             }
             let swap = Button::new(RichText::new(format!("{}  {}", icons::SWAP, t("Swap"))).size(13.0));

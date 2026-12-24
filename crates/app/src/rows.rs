@@ -25,6 +25,11 @@ pub struct Row<'a> {
     pub sense: Sense,
 }
 
+/// Names something drawn by hand, or a button that shows only an icon, for screen readers and UI tests.
+pub fn name(r: &Response, label: &str) {
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, r.enabled(), label));
+}
+
 impl<'a> Row<'a> {
     pub fn new(text: &'a str, size: f32) -> Self {
         Self {
@@ -79,6 +84,7 @@ impl<'a> Row<'a> {
         for (text, color) in &self.after {
             after_x = clip.text(pos2(after_x, y), Align2::LEFT_CENTER, text, FontId::proportional(self.size - 1.0), *color).right() + 8.0;
         }
+        name(&resp, self.text);
         resp
     }
 }

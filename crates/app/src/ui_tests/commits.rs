@@ -1,0 +1,348 @@
+//! Staging, committing, changing history, conflicts and stashes.
+
+use eframe::egui::{Key, Modifiers};
+
+use super::support::{At, Home, Repo};
+
+fn lines(n: usize) -> String {
+    (1..=n).map(|i| format!("line {i}\n")).collect()
+}
+
+#[test]
+fn stage_commit_and_amend() {
+    let home = Home::new();
+    let repo = Repo::new("commit");
+    repo.write("a.txt", "two\n");
+    repo.write("new.txt", "new\n");
+    let mut app = home.open(&[&repo]);
+    app.hover(At::Panel, "a.txt");
+    app.click("Stage File");
+    assert_eq!(repo.status(), "M  a.txt\n?? new.txt");
+    app.commit("Change a", "Commit changes to 1 files");
+    app.done("Commit done");
+    assert_eq!(repo.git(&["show", "--format=%an <%ae>", "--name-only", "HEAD"]), "Tester <tester@example.com>\n\na.txt");
+    assert_eq!(repo.status(), "?? new.txt");
+
+    app.click_at(At::Panel, "Stage All Changes");
+    app.click_nth(At::Panel, "Amend previous commit", 0);
+    app.fill(At::Panel, 0, "Change a, add new");
+    app.click_nth(At::Panel, "Amend previous commit", 1);
+    assert_eq!(repo.log("main"), ["Change a, add new", "First"]);
+    assert_eq!(repo.status(), "");
+
+    // The commit's changes come back staged.
+    app.click_at(At::Toolbar, "Undo");
+    assert_eq!(repo.log("main"), ["Change a", "First"]);
+    assert_eq!(repo.status(), "A  new.txt");
+}
+
+#[test]
+fn commit_everything_at_once() {
+    let home = Home::new();
+    let repo = Repo::empty("first");
+    repo.write("a.txt", "one\n");
+    let mut app = home.open(&[&repo]);
+    app.commit("Start", "Stage Changes to Commit");
+    assert_eq!(repo.log("main"), ["Start"]);
+    assert_eq!(repo.status(), "");
+}
+
+#[test]
+fn unstage_and_discard() {
+    let home = Home::new();
+    let repo = Repo::new("discard");
+    repo.write("a.txt", "two\n");
+    repo.write("src/new.txt", "new\n");
+    let mut app = home.open(&[&repo]);
+    app.click_at(At::Panel, "Stage All Changes");
+    assert_eq!(repo.status(), "M  a.txt\nA  src/new.txt");
+    app.click_at(At::Panel, "Unstage All");
+    app.menu(At::Panel, "src", &["Stage folder"]);
+    assert_eq!(repo.status(), " M a.txt\nA  src/new.txt");
+    app.menu(At::Panel, "src", &["Unstage folder"]);
+
+    app.menu(At::Panel, "a.txt", &["Discard changes…"]);
+    app.sees("this can't be undone");
+    app.click("Cancel");
+    assert_eq!(repo.read("a.txt"), "two\n");
+    app.menu(At::Panel, "a.txt", &["Discard changes…"]);
+    app.click("Discard");
+    assert_eq!(repo.read("a.txt"), "one\n");
+
+    repo.write("a.txt", "three\n");
+    app.refresh();
+    app.click_at(At::Panel, "Discard all changes…");
+    app.click("Discard all");
+    assert_eq!(repo.status(), "");
+    assert!(repo.git(&["stash", "list"]).contains("Discarded changes"), "a backup is kept");
+}
+
+#[test]
+fn ignore_a_file() {
+    let home = Home::new();
+    let repo = Repo::new("ignore");
+    repo.write("debug.log", "x");
+    let mut app = home.open(&[&repo]);
+    app.menu(At::Panel, "debug.log", &["Add to .gitignore", "*.log"]);
+    assert_eq!(repo.read(".gitignore").trim(), "*.log");
+    assert_eq!(repo.status(), "?? .gitignore");
+}
+
+#[test]
+fn stage_a_hunk_and_a_line() {
+    let home = Home::new();
+    let repo = Repo::new("hunks");
+    repo.commit("long.txt", &lines(30), "Long");
+    let changed = lines(30).replace("line 2\n", "line 2\nadded top\n").replace("line 28\n", "line 28\nadded a\nadded b\n");
+    repo.write("long.txt", &changed);
+    let mut app = home.open(&[&repo]);
+    app.click_at(At::Panel, "long.txt");
+    app.click_nth(At::Middle, "Stage Hunk", 0);
+    let staged = repo.git(&["diff", "--cached"]);
+    assert!(staged.contains("+added top") && !staged.contains("+added a"));
+
+    app.click_at(At::Middle, "added b");
+    app.click("Stage 1 lines");
+    let staged = repo.git(&["diff", "--cached"]);
+    assert!(staged.contains("+added b") && !staged.contains("+added a\n"));
+
+    app.click_nth(At::Middle, "Discard Hunk", 0);
+    app.click("Discard");
+    assert!(!repo.read("long.txt").contains("added a\n"));
+}
+
+#[test]
+fn the_diff_viewer() {
+    let home = Home::new();
+    let repo = Repo::new("diff");
+    repo.commit("long.txt", &lines(30), "Long");
+    repo.commit("long.txt", &lines(30).replace("line 15\n", "  line 15\n"), "Indent");
+    repo.commit("long.txt", &lines(30).replace("line 15\n", "  line 15\n").replace("line 16\n", "LINE 16\n"), "Shout");
+    let mut app = home.open(&[&repo]);
+    app.click_at(At::Panel, "long.txt");
+    assert!(app.has(At::Middle, "line 16\nLINE 16") && !app.has(At::Middle, "line 1"));
+    app.click("Inline");
+    assert!(app.has(At::Middle, "line 16") && app.has(At::Middle, "LINE 16"));
+    app.click("File View");
+    app.wait("the whole file", |a| a.has(At::Middle, "line 1"));
+
+    app.key(Modifiers::COMMAND, Key::F);
+    app.type_text("line 2");
+    app.steps(3);
+    app.sees("1 / 11");
+    app.key(Modifiers::NONE, Key::Escape);
+
+    app.click("History");
+    app.wait("the history", |a| a.has(At::Any, "Indent"));
+    app.click("Indent");
+    app.click("Ignore whitespace");
+    app.sees("No changes to show while whitespace is ignored");
+    app.click("Blame");
+    app.wait("blame", |a| a.has(At::Middle, "Tester: LINE 16"));
+    app.click("Close diff");
+    assert!(app.has(At::Middle, "Shout"), "back to the graph");
+
+    // The chosen view is remembered.
+    let mut app = app.restart();
+    app.click_at(At::Panel, "long.txt");
+    assert!(app.has(At::Middle, "LINE 16"));
+}
+
+#[test]
+fn change_an_earlier_commit() {
+    let home = Home::new();
+    let repo = Repo::new("rewrite");
+    repo.commit("b.txt", "b\n", "Second");
+    repo.commit("c.txt", "c\n", "Third");
+    repo.write("b.txt", "better\n");
+    let mut app = home.open(&[&repo]);
+    app.click_at(At::Panel, "Stage All Changes");
+    app.menu(At::Middle, "Second", &["Add staged changes to this commit"]);
+    assert_eq!(repo.git(&["show", "HEAD~1:b.txt"]), "better");
+    assert_eq!(repo.log("main"), ["Third", "Second", "First"]);
+
+    app.click_at(At::Middle, "Second");
+    app.click("Click to edit the commit message");
+    app.fill(At::Panel, 0, "The second one");
+    app.click("Update message");
+    assert_eq!(repo.log("main"), ["Third", "The second one", "First"]);
+
+    // Two commits into one.
+    app.click_at(At::Middle, "Third");
+    app.click_with(At::Middle, "The second one", Modifiers::SHIFT);
+    app.sees("2 commits selected");
+    app.menu(At::Middle, "The second one", &["Squash 2 commits"]);
+    assert_eq!(repo.log("main"), ["The second one", "First"]);
+    assert_eq!(repo.git(&["show", "HEAD:c.txt"]), "c");
+}
+
+#[test]
+fn interactive_rebase() {
+    let home = Home::new();
+    let repo = Repo::new("interactive");
+    for n in ["Two", "Three", "Four"] {
+        repo.commit(&format!("{n}.txt"), n, n);
+    }
+    let mut app = home.open(&[&repo]);
+    app.menu(At::Middle, "First", &["Interactive rebase: commits after this one…"]);
+    app.wait("the list", |a| a.mentions("oldest to newest"));
+    app.click_nth(At::Middle, "Move down", 0);
+    app.click_nth(At::Middle, "pick", 2);
+    app.click("drop");
+    app.click("Start rebase");
+    assert_eq!(repo.log("main"), ["Two", "Three", "First"]);
+    app.click_at(At::Toolbar, "Undo");
+    assert_eq!(repo.log("main"), ["Four", "Three", "Two", "First"]);
+}
+
+#[test]
+fn cherry_pick_revert_reset_and_detached_head() {
+    let home = Home::new();
+    let repo = Repo::new("pick");
+    repo.git(&["switch", "-qc", "side"]);
+    repo.commit("side.txt", "s\n", "Side work");
+    repo.git(&["switch", "-q", "main"]);
+    let mut app = home.open(&[&repo]);
+    app.menu(At::Middle, "Side work", &["Cherry-pick commit"]);
+    app.done("Cherry-pick");
+    assert!(repo.dir.join("side.txt").exists() && repo.head() == "main");
+    app.menu(At::Middle, "First", &["Reset 'main' to this commit", "Hard: discard all changes"]);
+    assert_eq!(repo.log("main"), ["First"]);
+    app.double_click(At::Sidebar, "side");
+    app.menu(At::Middle, "Side work", &["Revert commit"]);
+    assert_eq!(repo.log("side")[0], "Revert \"Side work\"");
+    app.menu(At::Middle, "First", &["Checkout (detached HEAD)"]);
+    assert_eq!(repo.head(), "HEAD");
+    app.sees("(detached)");
+}
+
+#[test]
+fn restore_an_old_version_of_a_file() {
+    let home = Home::new();
+    let repo = Repo::new("restore");
+    repo.commit("a.txt", "two\n", "Second");
+    let mut app = home.open(&[&repo]);
+    app.menu(At::Panel, "a.txt", &["Restore the version before this commit"]);
+    assert_eq!(repo.read("a.txt"), "one\n");
+}
+
+/// `main` and `other` both changed the only line of `a.txt`.
+fn conflicting(name: &str) -> Repo {
+    let repo = Repo::new(name);
+    repo.git(&["switch", "-qc", "other"]);
+    repo.commit("a.txt", "theirs\n", "Their change");
+    repo.git(&["switch", "-q", "main"]);
+    repo.commit("a.txt", "ours\n", "Our change");
+    repo
+}
+
+#[test]
+fn resolve_a_merge_conflict() {
+    let home = Home::new();
+    let repo = conflicting("conflict");
+    let mut app = home.open(&[&repo]);
+    app.menu(At::Sidebar, "other", &["Merge 'other' into 'main'"]);
+    app.failed("Merge other failed");
+    app.sees("Merge in progress");
+    app.click_at(At::Panel, "a.txt");
+    app.sees("0/1 conflicts chosen");
+    app.click("All theirs");
+    app.click("Save and mark resolved");
+    assert_eq!(repo.read("a.txt"), "theirs\n");
+    app.click("Commit merge");
+    assert_eq!(repo.git(&["rev-list", "--count", "--merges", "HEAD"]), "1");
+    assert_eq!(repo.status(), "");
+}
+
+#[test]
+fn abort_or_take_one_side() {
+    let home = Home::new();
+    let repo = conflicting("sides");
+    let mut app = home.open(&[&repo]);
+    app.menu(At::Sidebar, "other", &["Merge 'other' into 'main'"]);
+    app.click("Abort");
+    assert_eq!((repo.read("a.txt").as_str(), repo.status().as_str()), ("ours\n", ""));
+
+    app.menu(At::Sidebar, "other", &["Rebase 'main' onto 'other'"]);
+    app.sees("Rebase in progress (1/1)");
+    app.menu(At::Panel, "a.txt", &["Take theirs"]);
+    app.click("Continue");
+    assert_eq!(repo.log("main"), ["Our change", "Their change", "First"]);
+    assert_eq!(repo.read("a.txt"), "ours\n");
+}
+
+#[test]
+fn stashes() {
+    let home = Home::new();
+    let repo = Repo::new("stash");
+    repo.commit("b.txt", "b\n", "Second");
+    repo.write("a.txt", "changed\n");
+    repo.write("b.txt", "changed\n");
+    let mut app = home.open(&[&repo]);
+    app.menu(At::Panel, "a.txt", &["Stash file…"]);
+    app.type_text("only a");
+    app.click_at(At::Middle, "Stash");
+    assert_eq!(repo.status(), " M b.txt");
+    app.click_at(At::Toolbar, "Stash");
+    assert_eq!(repo.status(), "");
+    app.click_at(At::Toolbar, "Pop");
+    assert_eq!(repo.read("b.txt"), "changed\n");
+
+    app.click_at(At::Sidebar, "STASHES");
+    app.menu(At::Sidebar, "On main: only a", &["Rename…"]);
+    app.fill(At::Middle, 0, "half done");
+    app.click("Rename");
+    assert!(repo.git(&["stash", "list"]).contains("half done"));
+    app.menu(At::Sidebar, "On main: half done", &["Apply"]);
+    assert_eq!(repo.read("a.txt"), "changed\n");
+    app.menu(At::Sidebar, "On main: half done", &["Delete…"]);
+    app.click("Delete");
+    assert_eq!(repo.git(&["stash", "list"]), "");
+}
+
+#[test]
+fn find_commits() {
+    let home = Home::new();
+    let repo = Repo::new("search");
+    for i in 0..60 {
+        repo.commit("n.txt", &i.to_string(), &format!("Number {i}"));
+    }
+    let sha = repo.sha("HEAD~55");
+    let mut app = home.open(&[&repo]);
+    app.key(Modifiers::COMMAND, Key::F);
+    app.type_text("number 1");
+    app.settle();
+    app.sees("1 / 15");
+    app.key(Modifiers::NONE, Key::Enter);
+    app.sees("2 / 15");
+    app.fill(At::Middle, 0, &sha[..8]);
+    app.settle();
+    app.sees("1 / 1");
+    assert!(app.has(At::Middle, "Number 4"), "scrolled to it");
+    assert!(app.has(At::Panel, "Number 4"), "and selected it");
+}
+
+#[test]
+fn the_classic_graph_has_the_same_menus() {
+    let home = Home::new();
+    let repo = Repo::new("classic");
+    repo.commit("b.txt", "b\n", "Second");
+    let mut app = home.open_with(&[&repo], "[ui]\nclassic_graph = true");
+    app.click_at(At::Middle, "First");
+    assert!(app.has(At::Panel, "a.txt"));
+    app.menu(At::Middle, "First", &["Copy SHA"]);
+    assert_eq!(app.copied(), repo.sha("HEAD~1"));
+    app.menu(At::Middle, "First", &["Create branch here…"]);
+    app.type_text("old");
+    app.click("Create");
+    assert_eq!(repo.sha("old"), repo.sha("main~1"));
+}
+
+#[test]
+fn changes_made_elsewhere_show_up_by_themselves() {
+    let home = Home::new();
+    let repo = Repo::new("watch");
+    let mut app = home.open(&[&repo]);
+    repo.write("surprise.txt", "x");
+    app.wait("the new file", |a| a.has(At::Middle, "// Changes"));
+}

@@ -416,6 +416,7 @@ pub fn show(ui: &mut egui::Ui, dv: &mut DiffView, actions: &mut Vec<Action>) {
         visible = range.clone();
         for i in range {
             let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
+            crate::rows::name(&resp, &if dv.split_view { split_text(&dv.split[i]) } else { inline_text(&dv.inline[i]) });
             let p = ui.painter_at(rect);
             let header = if dv.split_view {
                 paint_split(&p, rect, i, &dv.split[i], &cx);
@@ -463,6 +464,22 @@ pub fn show(ui: &mut egui::Ui, dv: &mut DiffView, actions: &mut Vec<Action>) {
     }
 }
 
+/// The text of a row, for screen readers: both sides if they differ.
+fn split_text(row: &SplitRow) -> String {
+    match row {
+        SplitRow::Header(_, h) => h.clone(),
+        SplitRow::Pair(Some(a), Some(b)) if a.kind != LineKind::Context => format!("{}\n{}", a.text, b.text),
+        SplitRow::Pair(a, b) => b.as_ref().or(a.as_ref()).map(|l| l.text.clone()).unwrap_or_default(),
+    }
+}
+
+fn inline_text(row: &InlineRow) -> String {
+    match row {
+        InlineRow::Header(_, h) => h.clone(),
+        InlineRow::Line(l) => l.text.clone(),
+    }
+}
+
 /// Hunk başlığının sağındaki düğmeler; tıklanırsa (kapsam, discard mı).
 fn hunk_buttons(ui: &egui::Ui, rect: Rect, source: DiffSource, hunk: usize) -> Option<(Scope, bool)> {
     let buttons: Vec<(&str, bool)> = match source {
@@ -480,6 +497,7 @@ fn hunk_buttons(ui: &egui::Ui, rect: Rect, source: DiffSource, hunk: usize) -> O
             (false, true) => theme::c().green.gamma_multiply(0.6),
             _ => theme::c().panel_hi,
         };
+        crate::rows::name(&resp, label);
         let p = ui.painter();
         p.rect_filled(r, 3.0, fill);
         p.text(r.center(), Align2::CENTER_CENTER, *label, FontId::proportional(11.5), theme::c().text);
@@ -504,10 +522,18 @@ fn apply_partial(dv: &DiffView, scope: Scope, discard: bool, actions: &mut Vec<A
     }
 }
 
+fn icon_button(ui: &mut egui::Ui, icon: &str, tip: &str) -> bool {
+    let r = ui.button(icon).on_hover_text(tip);
+    crate::rows::name(&r, tip);
+    r.clicked()
+}
+
 fn header(ui: &mut egui::Ui, dv: &mut DiffView, actions: &mut Vec<Action>) {
     ui.horizontal(|ui| {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui.button(theme::icons::X).on_hover_text(t("Close diff")).clicked() {
+            let x = ui.button(theme::icons::X).on_hover_text(t("Close diff"));
+            crate::rows::name(&x, t("Close diff"));
+            if x.clicked() {
                 actions.push(Action::CloseDiff);
             }
             let (icon, label) = if dv.expanded {
@@ -555,10 +581,10 @@ fn header(ui: &mut egui::Ui, dv: &mut DiffView, actions: &mut Vec<Action>) {
         }
         if dv.mode != Mode::Blame {
             ui.separator();
-            if ui.button("⬇").on_hover_text(t("Next change")).clicked() {
+            if icon_button(ui, theme::icons::ARROW_DOWN, t("Next change")) {
                 dv.step(true);
             }
-            if ui.button("⬆").on_hover_text(t("Previous change")).clicked() {
+            if icon_button(ui, theme::icons::ARROW_UP, t("Previous change")) {
                 dv.step(false);
             }
             ui.separator();
@@ -688,6 +714,7 @@ fn history_list(ui: &mut egui::Ui, dv: &mut DiffView, actions: &mut Vec<Action>)
             } else if resp.hovered() {
                 p.rect_filled(rect, 0.0, theme::c().panel_hi);
             }
+            crate::rows::name(&resp, &e.summary);
             let x = rect.left() + 10.0;
             p.text(pos2(x, rect.top() + 13.0), Align2::LEFT_CENTER, &e.summary, FontId::proportional(13.5), theme::c().text);
             let meta = format!("{} · {} · {}", e.author, theme::fmt_time(e.time), short(e.id));
@@ -730,6 +757,7 @@ fn blame_view(ui: &mut egui::Ui, dv: &mut DiffView) {
         for i in range {
             let l = &lines[i];
             let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::hover());
+            crate::rows::name(&resp, &format!("{}: {}", l.author, l.text));
             let p = ui.painter_at(rect);
             let info = rect.with_max_x(rect.left() + INFO_W);
             p.rect_filled(info, 0.0, theme::c().panel);

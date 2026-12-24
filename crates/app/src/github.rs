@@ -1,6 +1,7 @@
 //! Pull request açma ve listeleme (GitHub REST). Profilin token'ı kullanılır, böylece iş/kişisel hesap karışmaz.
 
 use crate::i18n::t;
+use crate::system::github_api;
 
 /// `owner/repo` çıkarır. https, `git@github.com:`, `ssh://` ve `github.com-is` gibi ssh host alias'larını tanır.
 pub fn parse_github(url: &str) -> Option<(String, String)> {
@@ -42,7 +43,7 @@ pub struct PrRequest {
 
 /// Başarılıysa PR'ın web adresini döndürür.
 pub fn create_pr(req: &PrRequest) -> Result<String, String> {
-    let url = format!("https://api.github.com/repos/{}/{}/pulls", req.owner, req.repo);
+    let url = format!("{}/repos/{}/{}/pulls", github_api(), req.owner, req.repo);
     let mut resp = headers(api().post(&url), Some(&req.token))
         .send_json(serde_json::json!({
             "title": req.title, "body": req.body, "head": req.head, "base": req.base,
@@ -76,14 +77,14 @@ fn get(url: &str, token: &str) -> Result<(u16, serde_json::Value), String> {
 
 /// Token'ı doğrular ve hesabı döndürür (Entegrasyonlar → GitHub'a bağlan).
 pub fn account(token: &str) -> Result<Account, String> {
-    let (status, user) = get("https://api.github.com/user", token)?;
+    let (status, user) = get(&format!("{}/user", github_api()), token)?;
     match status {
         200 => {}
         401 => return Err(t("The token is invalid or has expired").into()),
         _ => return Err(format!("GitHub {status}: {}", user["message"].as_str().unwrap_or(t("unknown error")))),
     }
     let login = user["login"].as_str().ok_or(t("login is missing from the response"))?.to_owned();
-    let mut emails = match get("https://api.github.com/user/emails", token) {
+    let mut emails = match get(&format!("{}/user/emails", github_api()), token) {
         Ok((200, list)) => parse_emails(&list),
         _ => Vec::new(),
     };
@@ -131,7 +132,7 @@ pub struct PullRequest {
 
 /// Açık PR'lar (en fazla 100). Token yoksa yalnız public repolarda çalışır.
 pub fn list_prs(token: Option<&str>, owner: &str, repo: &str) -> Result<Vec<PullRequest>, String> {
-    let url = format!("https://api.github.com/repos/{owner}/{repo}/pulls?state=open&per_page=100");
+    let url = format!("{}/repos/{owner}/{repo}/pulls?state=open&per_page=100", github_api());
     let mut resp = headers(api().get(&url), token).call().map_err(|e| e.to_string())?;
     let status = resp.status().as_u16();
     let json: serde_json::Value = resp.body_mut().read_json().map_err(|e| e.to_string())?;

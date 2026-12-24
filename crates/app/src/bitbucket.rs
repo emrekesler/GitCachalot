@@ -5,8 +5,6 @@ use serde_json::{Value, json};
 use crate::github::{PrRequest, PullRequest};
 use crate::i18n::t;
 
-const API: &str = "https://api.bitbucket.org/2.0";
-
 fn authorization(email: &str, token: &str) -> String {
     if email.is_empty() {
         format!("Bearer {token}")
@@ -16,7 +14,7 @@ fn authorization(email: &str, token: &str) -> String {
 }
 
 fn request(path: &str, auth: Option<(&str, &str)>, body: Option<Value>) -> Result<Value, String> {
-    let url = format!("{API}/{path}");
+    let url = format!("{}/{path}", crate::system::bitbucket_api());
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .max_redirects(0)
         .http_status_as_error(false)

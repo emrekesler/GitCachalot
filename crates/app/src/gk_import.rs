@@ -24,7 +24,7 @@ pub struct GkProfile {
 
 /// Windows: `%APPDATA%\.gitkraken`, macOS/Linux: `~/.gitkraken`.
 pub fn data_dir() -> Option<PathBuf> {
-    let base = if cfg!(windows) { dirs::config_dir() } else { dirs::home_dir() };
+    let base = if cfg!(windows) { crate::system::config_dir() } else { crate::system::home_dir() };
     Some(base?.join(".gitkraken")).filter(|d| d.join("profiles").is_dir())
 }
 

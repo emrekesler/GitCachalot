@@ -1,0 +1,224 @@
+//! Branches, focus, comparing, dragging, undo and worktrees.
+
+use super::support::{At, Home, Repo};
+
+/// `main` with two commits and `feature/login` with one of its own.
+fn two_branches(name: &str) -> Repo {
+    let repo = Repo::new(name);
+    repo.git(&["switch", "-qc", "feature/login"]);
+    repo.commit("login.txt", "login\n", "Add login");
+    repo.git(&["switch", "-q", "main"]);
+    repo.commit("b.txt", "b\n", "Second");
+    repo
+}
+
+#[test]
+fn create_and_check_out() {
+    let home = Home::new();
+    let repo = two_branches("create");
+    let mut app = home.open(&[&repo]);
+    app.click_at(At::Toolbar, "Branch");
+    app.type_text("fix/bug");
+    app.click("Create");
+    app.done("Create branch: fix/bug done");
+    assert_eq!(repo.head(), "fix/bug");
+
+    app.double_click(At::Sidebar, "login");
+    app.done("Checkout feature/login done");
+    assert_eq!(repo.head(), "feature/login");
+
+    app.menu(At::Sidebar, "main", &["Checkout"]);
+    assert_eq!(repo.head(), "main");
+}
+
+#[test]
+fn rename_and_undo() {
+    let home = Home::new();
+    let repo = two_branches("rename");
+    let mut app = home.open(&[&repo]);
+    app.menu(At::Sidebar, "login", &["Rename…"]);
+    app.fill(At::Middle, 0, "main");
+    app.sees("A branch with this name already exists.");
+    app.fill(At::Middle, 0, "feature/signin");
+    app.click("Rename");
+    assert_eq!(repo.branches(), ["feature/signin", "main"]);
+    app.click_at(At::Toolbar, "Undo");
+    assert_eq!(repo.branches(), ["feature/login", "main"]);
+    app.click_at(At::Toolbar, "Redo");
+    assert_eq!(repo.branches(), ["feature/signin", "main"]);
+}
+
+#[test]
+fn delete_asks_and_can_be_undone() {
+    let home = Home::new();
+    let repo = two_branches("delete");
+    let tip = repo.sha("feature/login");
+    let mut app = home.open(&[&repo]);
+    app.menu(At::Sidebar, "login", &["Delete…"]);
+    app.sees("2 commits that aren't on any remote will be lost.");
+    app.click("Cancel");
+    assert_eq!(repo.branches().len(), 2);
+    app.menu(At::Sidebar, "login", &["Delete…"]);
+    app.click("Delete");
+    assert_eq!(repo.branches(), ["main"]);
+    app.click_at(At::Toolbar, "Undo");
+    assert_eq!(repo.sha("feature/login"), tip);
+}
+
+#[test]
+fn delete_a_folder_of_branches_and_clean_up_merged_ones() {
+    let home = Home::new();
+    let repo = two_branches("cleanup").with_origin();
+    repo.git(&["branch", "merged", "main~1"]);
+    for b in ["old/a", "old/b"] {
+        repo.git(&["branch", b]);
+    }
+    let mut app = home.open(&[&repo]);
+    app.menu(At::Sidebar, "old", &["Delete the 2 branches in this folder…"]);
+    app.sees("Every commit is on a remote; nothing will be lost.");
+    app.click("Delete");
+    assert_eq!(repo.branches(), ["feature/login", "main", "merged"]);
+    app.menu(At::Sidebar, "LOCAL", &["Clean up branches…"]);
+    app.click("Delete 1 branches");
+    assert_eq!(repo.branches(), ["feature/login", "main"]);
+}
+
+#[test]
+fn merge_fast_forward_and_rebase_from_the_menu() {
+    let home = Home::new();
+    let repo = two_branches("merge");
+    let mut app = home.open(&[&repo]);
+    app.menu(At::Sidebar, "login", &["Merge 'feature/login' into 'main'"]);
+    app.done("Merge feature/login done");
+    assert_eq!(repo.log("main")[0], "Merge branch 'feature/login'");
+    app.click_at(At::Toolbar, "Undo");
+    assert_eq!(repo.log("main"), ["Second", "First"]);
+
+    app.menu(At::Sidebar, "login", &["Rebase 'main' onto 'feature/login'"]);
+    assert_eq!(repo.log("main"), ["Second", "Add login", "First"]);
+    app.double_click(At::Sidebar, "login");
+    app.menu(At::Sidebar, "main", &["Fast-forward 'feature/login' to 'main'"]);
+    assert_eq!(repo.sha("feature/login"), repo.sha("main"));
+}
+
+#[test]
+fn drop_a_branch_on_another() {
+    let home = Home::new();
+    let repo = two_branches("drag");
+    let mut app = home.open(&[&repo]);
+    let (from, to) = (app.item(At::Sidebar, "login").rect.center(), app.item(At::Sidebar, "main").rect.center());
+    app.drag(from, to);
+    app.sees("feature/login → main");
+    app.click("Merge feature/login into main");
+    assert_eq!(repo.log("main")[0], "Merge branch 'feature/login'");
+}
+
+#[test]
+fn undo_refuses_after_a_change_from_outside() {
+    let home = Home::new();
+    let repo = two_branches("undo");
+    let mut app = home.open(&[&repo]);
+    app.double_click(At::Sidebar, "login");
+    repo.git(&["branch", "outside"]);
+    app.click_at(At::Toolbar, "Undo");
+    app.failed("Can't undo: the repo changed after this operation");
+    assert_eq!(repo.head(), "feature/login");
+}
+
+#[test]
+fn checkout_carries_blocking_changes_along() {
+    let home = Home::new();
+    let repo = Repo::new("autostash");
+    let lines: String = (1..=20).map(|i| format!("line {i}\n")).collect();
+    repo.commit("long.txt", &lines, "Long file");
+    repo.git(&["switch", "-qc", "other"]);
+    repo.commit("long.txt", &lines.replace("line 1\n", "LINE 1\n"), "Change the top");
+    repo.git(&["switch", "-q", "main"]);
+    repo.write("long.txt", &lines.replace("line 20\n", "LINE 20\n"));
+    let mut app = home.open(&[&repo]);
+    app.double_click(At::Sidebar, "other");
+    app.done("Checkout other done");
+    let text = repo.read("long.txt");
+    assert!(text.contains("LINE 1\n") && text.contains("LINE 20\n"));
+    assert_eq!(repo.git(&["stash", "list"]), "");
+}
+
+#[test]
+fn focus_shows_only_the_chosen_branches() {
+    let home = Home::new();
+    let repo = two_branches("focus");
+    let mut app = home.open(&[&repo]);
+    assert!(app.has(At::Middle, "Second"));
+    app.menu(At::Sidebar, "login", &["Focus"]);
+    app.sees("In focus: 1/2");
+    assert!(app.has(At::Middle, "Add login") && !app.has(At::Middle, "Second"));
+    app.click("Show all branches");
+    assert!(app.has(At::Middle, "Second"));
+}
+
+#[test]
+fn compare_two_branches() {
+    let home = Home::new();
+    let repo = two_branches("compare");
+    let mut app = home.open(&[&repo]);
+    app.menu(At::Sidebar, "login", &["Compare with 'main'"]);
+    app.wait("the comparison", |a| a.mentions("Changes since it split from 'main'"));
+    assert!(app.has(At::Panel, "login.txt") && !app.has(At::Panel, "b.txt"));
+    app.click_at(At::Panel, "login.txt");
+    assert!(app.has(At::Middle, "login"));
+    app.click("Swap");
+    app.wait("the other side", |a| a.has(At::Panel, "b.txt"));
+    app.click_at(At::Panel, "Close");
+    app.sees_not("Changes since it split");
+}
+
+#[test]
+fn filter_the_sidebar() {
+    let home = Home::new();
+    let repo = two_branches("filter");
+    let mut app = home.open(&[&repo]);
+    app.fill(At::Sidebar, 0, "LOG");
+    app.sees("Filtering 1/2");
+    assert!(app.has(At::Sidebar, "login") && !app.has(At::Sidebar, "main"));
+    app.click("Clear filter");
+    assert!(app.has(At::Sidebar, "main"));
+}
+
+#[test]
+fn a_worktree_opens_in_its_own_tab_and_can_be_removed() {
+    let home = Home::new();
+    let repo = two_branches("trees");
+    let folder = repo.dir.with_file_name("trees-feature-login");
+    let mut app = home.open(&[&repo]);
+    app.menu(At::Sidebar, "login", &["Create worktree…"]);
+    app.click("Create");
+    assert!(folder.join("login.txt").exists());
+    assert!(app.has(At::Toolbar, "trees-feature-login"), "opened in a tab");
+    app.click_at(At::Toolbar, "trees");
+    app.menu(At::Sidebar, "trees-feature-login", &["Remove…"]);
+    app.sees("The folder is deleted. Branches and their commits are kept.");
+    app.click("Remove");
+    assert!(!folder.exists() && !app.has(At::Toolbar, "trees-feature-login"));
+    assert_eq!(repo.branches(), ["feature/login", "main"]);
+}
+
+#[test]
+fn tags() {
+    let home = Home::new();
+    let repo = two_branches("tags").with_origin();
+    let mut app = home.open(&[&repo]);
+    app.menu(At::Middle, "First", &["Create tag here…"]);
+    app.fill(At::Middle, 0, "v1");
+    app.fill(At::Middle, 1, "The first release");
+    app.click("Create");
+    assert_eq!(repo.git(&["tag", "-l", "--format=%(objecttype) %(subject)", "v1"]), "tag The first release");
+    app.wait_out_notification();
+    app.click_at(At::Sidebar, "TAGS");
+    app.menu(At::Sidebar, "v1", &["Push tag to origin"]);
+    assert!(repo.git(&["ls-remote", "--tags", "origin"]).contains("refs/tags/v1"));
+    app.menu(At::Sidebar, "v1", &["Delete…"]);
+    app.click("Also delete it from origin");
+    app.click("Delete");
+    assert_eq!(repo.git(&["tag"]), "");
+    assert_eq!(repo.git(&["ls-remote", "--tags", "origin"]), "");
+}

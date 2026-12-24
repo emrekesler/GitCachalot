@@ -22,7 +22,10 @@ mod rows;
 mod settings;
 mod sidebar;
 mod start_page;
+mod system;
 mod theme;
+#[cfg(test)]
+mod ui_tests;
 mod update;
 mod workspace;
 
@@ -50,7 +53,7 @@ fn main() {
         // dosya olarak açar; klasör verilince hiçbir şey kaydedilmiyordu.
         centered: true,
         persist_window: true,
-        persistence_path: dirs::config_dir().map(|d| d.join("GitCachalot").join("window.ron")),
+        persistence_path: system::config_dir().map(|d| d.join("GitCachalot").join("window.ron")),
         ..Default::default()
     };
     if let Err(e) = eframe::run_native("GitCachalot", options, Box::new(|cc| Ok(Box::new(app::GcApp::new(cc))))) {

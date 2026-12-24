@@ -66,6 +66,14 @@ impl SettingsPage {
     }
 }
 
+#[cfg(test)]
+impl SettingsPage {
+    /// Waiting for an online service.
+    pub fn waiting(&self) -> bool {
+        self.browser.is_some() || self.connecting || self.bb_connecting
+    }
+}
+
 pub enum SettingsAction {
     Browser { host: Host, id: String, session: Weak<()> },
     Exit,
@@ -164,6 +172,7 @@ fn nav_item(ui: &mut egui::Ui, icon: &str, label: &str, selected: bool) -> bool 
     } else if resp.hovered() {
         p.rect_filled(rect, 7.0, theme::c().panel_hi);
     }
+    crate::rows::name(&resp, label);
     let color = if selected { theme::c().selected_text } else { theme::c().text };
     p.text(rect.left_center() + vec2(22.0, 0.0), egui::Align2::CENTER_CENTER, icon, egui::FontId::proportional(19.0), color);
     p.text(rect.left_center() + vec2(48.0, 0.0), egui::Align2::LEFT_CENTER, label, if selected { theme::semibold(15.0) } else { egui::FontId::proportional(15.0) }, color);
@@ -412,7 +421,7 @@ fn profile_section(ui: &mut egui::Ui, page: &mut SettingsPage, config: &mut Conf
             ui.horizontal(|ui| {
                 changed |= ui.add(TextEdit::singleline(&mut p.ssh_key).hint_text(t("empty: system ssh settings")).margin(vec2(9.0, 7.0)).desired_width(width)).changed();
                 if ui.button(t("Choose…")).clicked()
-                    && let Some(f) = rfd::FileDialog::new().set_title(t("SSH private key")).set_directory(dirs::home_dir().unwrap_or_default().join(".ssh")).pick_file()
+                    && let Some(f) = crate::system::pick_file(t("SSH private key"), &crate::system::home_dir().unwrap_or_default().join(".ssh"))
                 {
                     p.ssh_key = f.to_string_lossy().into_owned();
                     changed = true;
@@ -473,7 +482,9 @@ fn profiles_section(ui: &mut egui::Ui, page: &mut SettingsPage, config: &mut Con
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if page.confirm_delete == Some(i) { return; }
                     if count > 1 && i != config.active {
-                        if ui.button(RichText::new(icons::TRASH).color(theme::c().red)).on_hover_text(t("Delete profile")).clicked() {
+                        let trash = ui.button(RichText::new(icons::TRASH).color(theme::c().red)).on_hover_text(t("Delete profile"));
+                        crate::rows::name(&trash, t("Delete profile"));
+                        if trash.clicked() {
                             page.confirm_delete = Some(i);
                         }
                         if ui.button(t("Make active")).clicked() {

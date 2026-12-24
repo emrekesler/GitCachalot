@@ -150,6 +150,7 @@ fn recent_row(ui: &mut egui::Ui, path: &Path, open: bool) -> Option<StartAction>
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let exists = path.exists();
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 58.0), Sense::click());
+    crate::rows::name(&resp, &name);
     let c = theme::c();
     let p = ui.painter_at(rect);
     if resp.hovered() { p.rect_filled(rect, 7.0, c.row_hover); }
@@ -251,6 +252,7 @@ fn workspaces(ui: &mut egui::Ui, cx: &StartCtx, q: &str) -> Option<StartAction> 
 fn ws_header(ui: &mut egui::Ui, w: &WsView, count: usize, expanded: bool) -> Option<StartAction> {
     let mut action = None;
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::click());
+    crate::rows::name(&resp, &w.ws.name);
     let p = ui.painter_at(rect);
     p.rect_filled(rect, 7.0, if resp.hovered() { theme::c().panel_hi } else { theme::c().panel });
     let p = p.with_clip_rect(Rect::from_min_max(rect.min,rect.max-vec2(65.0,0.0)));
@@ -276,6 +278,7 @@ fn ws_header(ui: &mut egui::Ui, w: &WsView, count: usize, expanded: bool) -> Opt
     let menu_rect = Rect::from_center_size(pos2(rect.right() - 18.0, y), vec2(26.0, 26.0));
     let refresh_rect = Rect::from_center_size(pos2(rect.right() - 46.0, y), vec2(26.0, 26.0));
     let refresh = ui.interact(refresh_rect, resp.id.with("refresh"), Sense::click()).on_hover_text(t("Rescan"));
+    crate::rows::name(&refresh, t("Rescan"));
     let menu = ui.interact(menu_rect, resp.id.with("menu"), Sense::click());
     for (r, icon) in [(&refresh, icons::ARROW_CLOCKWISE), (&menu, icons::DOTS_THREE)] {
         if r.hovered() {
@@ -307,6 +310,7 @@ fn ws_header(ui: &mut egui::Ui, w: &WsView, count: usize, expanded: bool) -> Opt
 
 fn ws_row(ui: &mut egui::Ui, r: &RepoInfo, open: bool) -> Option<StartAction> {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::click());
+    crate::rows::name(&resp, &r.name);
     let p = ui.painter_at(rect);
     if resp.hovered() {
         p.rect_filled(rect, 6.0, theme::c().row_hover);

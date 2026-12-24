@@ -189,6 +189,12 @@ fn color(key: &str, value: &toml::Value) -> Result<Color32, String> {
 // Yerleşik temalar sabit paletlerini paylaşır. Dosyadan yüklenen özel paletler süreç boyunca geçerli kalır.
 static CURRENT: RwLock<&'static Palette> = RwLock::new(&STUDIO_LIGHT);
 
+/// Back to the default, for tests.
+#[cfg(test)]
+pub fn reset() {
+    *CURRENT.write().unwrap_or_else(|e| e.into_inner()) = &STUDIO_LIGHT;
+}
+
 /// Etkin temanın renkleri.
 pub fn c() -> &'static Palette {
     *CURRENT.read().unwrap_or_else(|e| e.into_inner())
@@ -213,7 +219,7 @@ pub const BUILT_IN: [(&str, &Palette); 5] = [
 
 /// Kullanıcı temalarının klasörü: `<config>/GitCachalot/themes`, her tema bir `.toml`.
 pub fn themes_dir() -> Option<PathBuf> {
-    Some(dirs::config_dir()?.join("GitCachalot").join("themes"))
+    Some(crate::system::config_dir()?.join("GitCachalot").join("themes"))
 }
 
 /// Seçilebilecek tema adları: yerleşikler ve klasördeki dosyalar (uzantısız ad).

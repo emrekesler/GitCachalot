@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::i18n::{t, Lang};
+use crate::system;
 use crate::tf;
 
 const KEYRING_SERVICE: &str = "GitCachalot";
@@ -144,7 +145,7 @@ impl Default for Config {
 
 impl Config {
     fn path() -> Option<PathBuf> {
-        Some(dirs::config_dir()?.join("GitCachalot").join("config.toml"))
+        Some(system::config_dir()?.join("GitCachalot").join("config.toml"))
     }
 
     /// Ayarlar ve (varsa) kullanıcıya gösterilecek uyarı.
@@ -206,25 +207,26 @@ impl Config {
     }
 }
 
+#[cfg_attr(test, allow(dead_code))]
 fn entry(user: &str) -> Result<keyring::Entry, String> {
     keyring::Entry::new(KEYRING_SERVICE, user).map_err(|e| e.to_string())
 }
 
 pub fn token_get(profile_id: &str) -> Option<String> {
-    read_token(&format!("github:{profile_id}"))
+    system::read_token(&format!("github:{profile_id}"))
 }
 
 /// Boş token kaydı siler.
 pub fn token_set(profile_id: &str, token: &str) -> Result<(), String> {
-    store_token(&format!("github:{profile_id}"), token)
+    system::store_token(&format!("github:{profile_id}"), token)
 }
 
 pub fn bitbucket_token(id: &str) -> Option<String> {
-    read_token(&format!("bitbucket:{id}"))
+    system::read_token(&format!("bitbucket:{id}"))
 }
 
 pub fn save_bitbucket_token(id: &str, token: &str) -> Result<(), String> {
-    store_token(&format!("bitbucket:{id}"), token)
+    system::store_token(&format!("bitbucket:{id}"), token)
 }
 
 /// Windows caps one credential at 2560 bytes. Longer OAuth grants are split over numbered entries
@@ -277,7 +279,8 @@ mod parts {
     }
 }
 
-fn read_token(user: &str) -> Option<String> {
+#[cfg_attr(test, allow(dead_code))]
+pub fn read_token(user: &str) -> Option<String> {
     let e = entry(user).ok()?;
     // Windows passwords are UTF-16. Store the longer access + refresh pair as UTF-8.
     #[cfg(windows)]
@@ -297,6 +300,7 @@ fn read_token(user: &str) -> Option<String> {
     e.get_password().ok().filter(|t| !t.is_empty())
 }
 
+#[cfg_attr(test, allow(dead_code))]
 fn delete(user: &str) -> Result<(), String> {
     match entry(user)?.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
@@ -304,7 +308,8 @@ fn delete(user: &str) -> Result<(), String> {
     }
 }
 
-fn store_token(user: &str, token: &str) -> Result<(), String> {
+#[cfg_attr(test, allow(dead_code))]
+pub fn store_token(user: &str, token: &str) -> Result<(), String> {
     #[cfg(windows)]
     if token.starts_with(crate::oauth::PREFIX) && token.len() > parts::LIMIT {
         return parts::store(user, token);

@@ -27,6 +27,9 @@ sys-locale = "0.3.2"
 toml = "1.2.3"
 ureq = { version = "3.6.0", features = ["json"] }
 
+[dev-dependencies]
+egui_kittest = { version = "0.38.1", features = ["eframe"] }
+
 [target.'cfg(windows)'.dependencies]
 tempfile = "3.27"
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }

@@ -45,14 +45,26 @@ impl Lang {
     }
 }
 
+#[cfg(not(test))]
 static CURRENT: AtomicU8 = AtomicU8::new(0);
+// Tests run side by side; one that switches the language must not change the texts of another.
+#[cfg(test)]
+thread_local!(static CURRENT: AtomicU8 = const { AtomicU8::new(0) });
+
+/// The language chosen last.
+fn chosen<R>(f: impl FnOnce(&AtomicU8) -> R) -> R {
+    #[cfg(not(test))]
+    return f(&CURRENT);
+    #[cfg(test)]
+    CURRENT.with(f)
+}
 
 pub fn set(lang: Lang) {
-    CURRENT.store(Lang::ALL.iter().position(|l| *l == lang).unwrap_or(0) as u8, Ordering::Relaxed);
+    chosen(|c| c.store(Lang::ALL.iter().position(|l| *l == lang).unwrap_or(0) as u8, Ordering::Relaxed));
 }
 
 pub fn current() -> Lang {
-    Lang::ALL[CURRENT.load(Ordering::Relaxed) as usize]
+    Lang::ALL[chosen(|c| c.load(Ordering::Relaxed)) as usize]
 }
 
 /// İngilizce metnin etkin dildeki karşılığı; çevirisi yoksa metnin kendisi
@@ -85,7 +97,7 @@ mod tests {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut missing = Vec::new();
         // Bu dosya kendi örnek metinleri yüzünden taranmaz.
-        for entry in std::fs::read_dir(dir).unwrap().flatten().filter(|e| e.file_name() != "i18n.rs") {
+        for entry in std::fs::read_dir(dir).unwrap().flatten().filter(|e| e.path().is_file() && e.file_name() != "i18n.rs") {
             let src = std::fs::read_to_string(entry.path()).unwrap();
             for key in literals(&src) {
                 if !tr.contains_key(&key) {

@@ -29,6 +29,8 @@ Open an [issue](https://github.com/emrekesler/GitCachalot/issues). For a bug, in
 
 - Keep a pull request to one topic and as small as it can be.
 - Add a test for new logic: parsing, git operations, anything that could break silently. Tests that need a repository create a temporary one (see `crates/git/src/ops.rs`).
+- For anything the user sees or clicks, add a UI test in `crates/app/src/ui_tests`. They run the whole app without a window (`cargo test ui_tests`), find buttons by their text and check the result in a temporary repository. GitHub and Bitbucket are played by a local stand-in server, so no account or network is needed. Give whatever you draw by hand, and buttons that show only an icon, a name with `rows::name`; screen readers use it too.
+- Reach the settings folder, keychain, browser, file pickers and online services through `system.rs`, never directly: tests replace it, so that they don't touch your own settings or accounts.
 - Every text shown in the app goes through `t("…")` or `tf!("…")` in English, with its Turkish translation in `locales/tr.toml`. `cargo test` lists any missing ones. If you don't speak Turkish, leave a note in the pull request and it will be translated.
 - Colors come from the active theme (`theme::c()`), never hard-coded, so that both the dark and the light theme work.
 - Comments in the existing code are in Turkish; English comments are fine in new code.

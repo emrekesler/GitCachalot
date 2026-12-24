@@ -10,13 +10,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::{bitbucket, github, hosting::Host, i18n::t, profile};
+use crate::{bitbucket, github, hosting::Host, i18n::t, profile, system};
 
 #[cfg(test)]
 #[path = "oauth_tests.rs"]
 mod tests;
 
-const ROOT: &str = "https://gitcachalot.emrekesler.com.tr/auth";
 pub const PREFIX: &str = "gc-oauth-v1:";
 
 fn provider(host: Host) -> &'static str {
@@ -51,7 +50,7 @@ fn reconnect() -> String {
 
 fn request(host: Host, path: &str, body: Value) -> Result<Grant, String> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
-        .https_only(true)
+        .https_only(!cfg!(test))
         .max_redirects(0)
         .http_status_as_error(false)
         .timeout_global(Some(Duration::from_secs(18)))
@@ -60,7 +59,7 @@ fn request(host: Host, path: &str, body: Value) -> Result<Grant, String> {
     let failed = t("Could not reach the sign-in service. Try again.");
     let now = chrono::Utc::now().timestamp();
     let mut response = agent
-        .post(format!("{ROOT}/{}/{path}", provider(host)))
+        .post(format!("{}/{}/{path}", system::auth(), provider(host)))
         .send_json(body)
         .map_err(|_| failed)?;
     match response.status().as_u16() {
@@ -103,7 +102,7 @@ pub fn login(host: Host, session: &Weak<()>) -> Result<(Account, String), String
     let verifier = URL_SAFE_NO_PAD.encode(bytes);
     let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
     let name = provider(host);
-    crate::app::launch_browser(&format!("{ROOT}/{name}?port={port}&challenge={challenge}"))?;
+    system::open(&format!("{}/{name}?port={port}&challenge={challenge}", system::auth()))?;
     wait_for_ticket(listener, name, session, |ticket| {
         verify(host, session, ticket, verifier)
     })
@@ -264,7 +263,7 @@ fn callback(stream: &mut TcpStream, name: &str, port: u16) -> Option<Result<Stri
 
 // Git askpass is a separate process. Serialize rotating refresh tokens across processes.
 fn lock_file(host: Host, id: &str) -> Result<File, String> {
-    let dir = dirs::config_dir()
+    let dir = system::config_dir()
         .ok_or_else(reconnect)?
         .join("GitCachalot");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;

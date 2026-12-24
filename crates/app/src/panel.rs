@@ -8,7 +8,7 @@ use gc_git::{ignore_patterns, short, Change, Commit, CommitDetails, DiffSource, 
 
 use crate::app::{Action, Dialog, RepoTab, TabUi};
 use crate::avatar::{self, Avatars};
-use crate::rows::Row;
+use crate::rows::{name, Row};
 use crate::i18n::t;
 use crate::tf;
 use crate::theme::{self, icons};
@@ -67,7 +67,9 @@ fn wip(ui: &mut egui::Ui, st: &mut TabUi, snap: &RepoSnapshot, open: Open, actio
         toolbar_row(ui, st, &[&snap.unstaged, &snap.staged], |ui| {
             if crate::graph_view::can_discard_all(snap) {
                 let trash = Button::new(RichText::new(icons::TRASH).color(theme::c().red)).frame(false);
-                if ui.add(trash).on_hover_text(t("Discard all changes…")).clicked() {
+                let trash = ui.add(trash).on_hover_text(t("Discard all changes…"));
+                name(&trash, t("Discard all changes…"));
+                if trash.clicked() {
                     actions.push(Action::Dialog(Dialog::DiscardAll { backup: true }));
                 }
             }
@@ -100,6 +102,7 @@ fn wip(ui: &mut egui::Ui, st: &mut TabUi, snap: &RepoSnapshot, open: Open, actio
                 let btn_rect = Rect::from_min_size(r.rect.right_top() + vec2(-150.0, 4.0), vec2(142.0, 24.0));
                 // Yerleşime girmeyen, sabit dikdörtgene çizilen düğme: egui düğmesi hover'da boyut değiştirip zıplıyordu.
                 let btn = ui.interact(btn_rect, r.id.with("all"), egui::Sense::click());
+                name(&btn, label);
                 let (fill, border) = match key {
                     "x" => (theme::c().yellow.gamma_multiply(0.25), theme::c().yellow),
                     "u" => (theme::c().green.gamma_multiply(0.35), theme::c().green),
@@ -276,6 +279,7 @@ fn commit(ui: &mut egui::Ui, st: &mut TabUi, d: &CommitDetails, editable: bool, 
         // Mesaja tıklayınca yerinde düzenleme açılır.
         if editable {
             let r = ui.interact(message_rect, ui.scope_id().with("edit_msg"), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::Text).on_hover_text(t("Click to edit the commit message"));
+            name(&r, t("Click to edit the commit message"));
             if r.clicked() {
                 // Co-authored-by satırları dahil tam mesaj düzenlenir; hiçbiri kaybolmaz.
                 st.edit_msg = Some((d.id, summary.to_owned(), split_message(&d.message).1.to_owned()));
@@ -358,6 +362,7 @@ pub const COMMIT_CARD_H: f32 = 40.0;
 /// A commit in a list: avatar, summary, date and author. Returns whether it was clicked.
 pub fn commit_card(ui: &mut egui::Ui, c: &Commit, avatars: &mut Avatars) -> bool {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), COMMIT_CARD_H), egui::Sense::click());
+    name(&resp, &c.summary);
     let p = ui.painter_at(rect);
     p.rect_filled(rect, 4.0, if resp.hovered() { theme::c().panel_hi } else { theme::c().header });
     let url = avatars.url(ui.ctx(), &c.email, c.id);
@@ -505,6 +510,7 @@ fn file_row(
         // Yerleşime girmeyen, satırın içine çizilen düğme: üzerine gelince içerik alanı değişmez (zıplama olmaz).
         let btn_rect = Rect::from_min_size(r.rect.right_top() + vec2(-104.0, 3.0), vec2(96.0, r.rect.height() - 6.0));
         let btn = ui.interact(btn_rect, r.id.with("stage"), egui::Sense::click());
+        crate::rows::name(&btn, label);
         let p = ui.painter();
         p.rect_filled(btn_rect, 4.0, if btn.hovered() { theme::c().border } else { theme::c().panel_hi });
         p.text(btn_rect.center(), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(12.5), theme::c().text);

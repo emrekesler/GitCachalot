@@ -85,7 +85,7 @@ impl Avatars {
 
 fn cache_file() -> Option<PathBuf> {
     // v2: eski önbellek, token yokken kalıcı yazılmış Gravatar sonuçları yüzünden GitHub'ı hiç denemiyordu.
-    Some(dirs::cache_dir()?.join("GitCachalot").join("avatars-v2.json"))
+    Some(crate::system::cache_dir()?.join("GitCachalot").join("avatars-v2.json"))
 }
 
 fn start_workers(ctx: &egui::Context) -> (Sender<Request>, Receiver<Resolved>) {
@@ -145,13 +145,13 @@ fn noreply_url(email: &str) -> Option<String> {
 fn gravatar_url(email: &str) -> String {
     let hash: String = Sha256::digest(email.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
     // d=404: fotoğraf yoksa hata döner, baş harflere düşeriz.
-    format!("https://gravatar.com/avatar/{hash}?s=64&d=404")
+    format!("{}/avatar/{hash}?s=64&d=404", crate::system::gravatar())
 }
 
 /// Commit'in GitHub kullanıcısının avatarı; e-posta bir hesaba bağlı değilse `Ok(None)`.
 /// Token'sız istek yalnız herkese açık repolarda ve saatte 60 istekle çalışır.
 fn github_avatar(owner: &str, repo: &str, sha: Oid, token: Option<&str>) -> Result<Option<String>, ()> {
-    let url = format!("https://api.github.com/repos/{owner}/{repo}/commits/{sha}");
+    let url = format!("{}/repos/{owner}/{repo}/commits/{sha}", crate::system::github_api());
     let mut resp = crate::github::headers(crate::github::api().get(&url), token).call().map_err(drop)?;
     // Erişim yok/geçici hata: kalıcı sonuç sayma, sonraki açılışta yeniden dene.
     if resp.status() != 200 {
@@ -163,7 +163,7 @@ fn github_avatar(owner: &str, repo: &str, sha: Oid, token: Option<&str>) -> Resu
 
 /// Bu e-postayla yazılmış herkese açık bir GitHub commit'inin yazar avatarı; hiç yoksa `Ok(None)`.
 fn github_avatar_by_email(email: &str, token: Option<&str>) -> Result<Option<String>, ()> {
-    let url = format!("https://api.github.com/search/commits?q=author-email:{}&per_page=1", email.replace('+', "%2B"));
+    let url = format!("{}/search/commits?q=author-email:{}&per_page=1", crate::system::github_api(), email.replace('+', "%2B"));
     let mut resp = crate::github::headers(crate::github::api().get(&url), token).call().map_err(drop)?;
     if resp.status() != 200 {
         return Err(());
