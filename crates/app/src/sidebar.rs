@@ -165,7 +165,10 @@ pub fn show(ui: &mut egui::Ui, snap: &RepoSnapshot, prs: &[PullRequest], prs_err
             ui.painter().rect_filled(header.rect, 0.0, theme::c().panel.gamma_multiply(0.6));
         }
         if matches!(sec, Sec::Local) {
-            header.context_menu(|ui| cleanup_item(ui, snap, actions));
+            header.context_menu(|ui| {
+                cleanup_item(ui, snap, actions);
+                lost_commits_item(ui, actions);
+            });
         }
         if let Some(n) = open.iter().position(|&o| o == i) {
             let h = heights[n];
@@ -544,6 +547,13 @@ fn cleanup_item(ui: &mut egui::Ui, snap: &RepoSnapshot, actions: &mut Vec<Action
     }
 }
 
+fn lost_commits_item(ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+    if ui.button(t("Find lost commits…")).clicked() {
+        actions.push(Action::FindLostCommits);
+        ui.close();
+    }
+}
+
 enum Entry<'a> {
     Branch(&'a str, &'a Branch),
     Dir(&'a str, Vec<(&'a str, &'a Branch)>),
@@ -809,6 +819,7 @@ pub fn branch_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, b: &Branch, actions: 
     }
     if is_local {
         cleanup_item(ui, snap, actions);
+        lost_commits_item(ui, actions);
     }
     if let Some((remote, branch)) = remote_of(snap.remotes.iter().map(|(n, _)| n.as_str()), b)
         && ui.button(tf!("Delete from '{remote}'…", remote)).clicked()

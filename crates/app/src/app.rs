@@ -28,6 +28,7 @@ use crate::update;
 use crate::upstream::{self, UpstreamDialog};
 use crate::workspace::{self, RepoInfo};
 use crate::i18n::{self, t as tr, Lang};
+use crate::lost_commits::LostCommits;
 use crate::tf;
 use crate::theme::icons;
 use crate::system;
@@ -71,6 +72,10 @@ pub enum Action {
     /// Open the commit search bar, or focus it if it is already open.
     Search,
     StartInteractive(String),
+    /// Open the "Lost commits" dialog and start looking for them.
+    FindLostCommits,
+    /// Load what a lost line of work changes, for that dialog.
+    LoadLostChanges { base: Option<Oid>, tip: Oid },
     /// Show what `tip` adds since it split from `base`.
     Compare { base: compare::Side, tip: compare::Side },
     CloseCompare,
@@ -154,6 +159,7 @@ pub enum Dialog {
     ConfirmDeleteBranches { names: Vec<String>, unpushed: Option<usize> },
     /// Merged or orphaned local branches (or why they could not be read); the flag is whether the row is ticked.
     CleanupBranches(Result<Vec<(gc_git::StaleBranch, bool)>, String>),
+    LostCommits(LostCommits),
     InteractiveRebase { onto: String, items: Vec<TodoItem> },
     CreatePr { head: String, base: String, title: String, body: String, sending: bool },
     /// Yeni (`edit: None`) ya da var olan workspace; `all_profiles` değilse yalnız aktif profilde görünür.
@@ -321,6 +327,8 @@ enum Msg {
     Checked { tab: u64, op: Op, confirmed: Option<gc_git::Check>, check: gc_git::Check },
     RebaseAdvice { tab: u64, key: u64, result: Result<Option<gc_git::RebaseAdvice>, String> },
     RebaseList { tab: u64, onto: String, result: Result<Vec<(Oid, String, String)>, String> },
+    LostCommits { tab: u64, result: Result<Vec<gc_git::LostCommit>, String> },
+    LostChanges { tab: u64, tip: Oid, result: Result<gc_git::Changes, String> },
     Pr(Result<String, String>),
     BitbucketAccount { id: String, email: String, token: String, result: Result<String, String> },
     Prs { tab: u64, generation: u64, result: Result<Vec<github::PullRequest>, String> },
@@ -1374,6 +1382,19 @@ impl GcApp {
                         self.start_op(ctx, i, Op::FetchRemote(name.clone()));
                     }
                 }
+                // The dialog may have been closed, or opened for another tab, in the meantime.
+                Msg::LostCommits { tab, result } => {
+                    if let Some((_, Dialog::LostCommits(d))) = self.dialog.as_mut().filter(|(id, _)| *id == tab) {
+                        d.list = Some(result);
+                    }
+                }
+                Msg::LostChanges { tab, tip, result } => {
+                    if let Some((_, Dialog::LostCommits(d))) = self.dialog.as_mut().filter(|(id, _)| *id == tab)
+                        && d.selected == Some(tip)
+                    {
+                        d.changes = Some(result);
+                    }
+                }
                 Msg::RebaseList { tab, onto, result } => match result {
                     Ok(list) if list.is_empty() => self.status = Some((tr("No commits to rebase").into(), true)),
                     Ok(list) => {
@@ -1736,6 +1757,15 @@ impl GcApp {
                     result: gc_git::rebase_commits(&path, &onto).map_err(|e| e.message().to_owned()),
                     onto,
                 });
+            }
+            Action::FindLostCommits => {
+                let (tab, path) = (t.id, t.workdir());
+                self.dialog = Some((tab, Dialog::LostCommits(LostCommits::default())));
+                self.spawn(ctx, move || Msg::LostCommits { tab, result: gc_git::lost_commits(&path).map_err(|e| e.message().to_owned()) });
+            }
+            Action::LoadLostChanges { base, tip } => {
+                let (tab, path) = (t.id, t.workdir());
+                self.spawn(ctx, move || Msg::LostChanges { tab, tip, result: gc_git::range_changes(&path, base, tip).map_err(|e| e.message().to_owned()) });
             }
             Action::Compare { base, tip } => {
                 let Some(c) = t.snap.as_deref().and_then(|s| Compare::new(s, base, tip)) else { return };
@@ -2709,6 +2739,10 @@ impl GcApp {
                 Dialog::CleanupBranches(items) => {
                     let snap = self.tabs.iter().find(|t| t.id == tab_id).and_then(|t| t.snap.as_deref());
                     keep = cleanup_dialog(ui, items, snap, actions);
+                }
+                Dialog::LostCommits(state) => {
+                    let snap = self.tabs.iter().find(|t| t.id == tab_id).and_then(|t| t.snap.as_deref());
+                    keep = crate::lost_commits::show(ui, state, snap, actions);
                 }
                 Dialog::InteractiveRebase { onto, items } => {
                     keep = interactive_rebase_dialog(ui, onto, items, actions);

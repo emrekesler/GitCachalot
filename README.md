@@ -73,6 +73,7 @@ Open a file from the selected commit to compare both versions side by side. Here
 - **Diff viewer** — split and inline views, syntax highlighting, full-file view, an ignore-whitespace toggle, blame and file history.
 - **Find in a diff** — `Ctrl+F` (`⌘F` on macOS) in an open diff or blame marks every match and jumps between them.
 - **Undo / redo** for commits, checkouts, merges, rebases and branch deletions.
+- **Find lost commits** — list commits left behind by a reset, an amend or a deleted branch, see what they changed and bring them back with a new branch.
 - **Stash a single file** — move one file’s changes to a stash from the file menu and leave the rest in place.
 - **Rename a stash** — give a stash a name you’ll recognize; it keeps its place in the list.
 - **Profiles** — separate work and personal profiles, each with its own open tabs, commit identity, SSH key, GitHub account and Bitbucket Cloud account.

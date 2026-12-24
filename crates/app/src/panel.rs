@@ -414,7 +414,7 @@ pub fn changes(ui: &mut egui::Ui, st: &mut TabUi, files: &[FileChange], (additio
     });
 }
 
-fn change_icon(c: Change) -> (&'static str, Color32) {
+pub(crate) fn change_icon(c: Change) -> (&'static str, Color32) {
     match c {
         Change::Modified => (icons::PENCIL_SIMPLE, theme::c().orange),
         Change::Added => (icons::PLUS, theme::c().green),

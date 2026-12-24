@@ -372,3 +372,32 @@ fn changes_made_elsewhere_show_up_by_themselves() {
     repo.write("surprise.txt", "x");
     app.wait("the new file", |a| a.has(At::Middle, "// Changes"));
 }
+
+#[test]
+fn bring_lost_commits_back() {
+    let home = Home::new();
+    let repo = Repo::new("lost");
+    repo.git(&["switch", "-qc", "experiment"]);
+    repo.commit("e.txt", "1\n", "Try something");
+    repo.commit("e.txt", "2\n", "Try harder");
+    let tip = repo.sha("HEAD");
+    repo.git(&["switch", "-q", "main"]);
+    repo.git(&["branch", "-q", "-D", "experiment"]);
+    repo.commit("b.txt", "b\n", "Second");
+    repo.git(&["commit", "-q", "--amend", "-m", "Second, reworded"]);
+    let mut app = home.open(&[&repo]);
+    app.menu(At::Sidebar, "LOCAL", &["Find lost commits…"]);
+    app.wait("the list", |a| a.has(At::Middle, "Try harder"));
+    // An amended commit isn't lost work; it is there on request.
+    assert!(!app.has(At::Middle, "Second"));
+    app.click("Show older versions of commits that are still in the history (1)");
+    assert!(app.has(At::Middle, "Second"));
+    app.click_at(At::Middle, "Try harder");
+    app.wait("its files", |a| a.has(At::Middle, "e.txt"));
+    app.click("Create branch here…");
+    app.click("Create");
+    assert_eq!(repo.sha("experiment"), tip, "under its old name");
+    assert_eq!(repo.head(), "main");
+    app.menu(At::Sidebar, "LOCAL", &["Find lost commits…"]);
+    app.wait("the list", |a| a.mentions("No lost work found"));
+}
