@@ -313,17 +313,18 @@ fn commit(ui: &mut egui::Ui, st: &mut TabUi, d: &CommitDetails, editable: bool, 
         let (rect, _) = ui.allocate_exact_size(vec2(40.0, 40.0), egui::Sense::hover());
         let url = avatars.url(ui.ctx(), &d.email, d.id);
         avatar::paint(ui, rect, url.as_deref(), &d.author, theme::c().accent);
-        ui.vertical(|ui| {
-            ui.label(RichText::new(&d.author).size(15.0).color(theme::c().text));
-            ui.label(RichText::new(format!("{}  {}", t("authored"), theme::fmt_time(d.time))).size(13.0).color(theme::c().text_dim))
-                .on_hover_text(&d.email);
-        });
         ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
             // Stash'in diğer ebeveynleri git'in iç kayıtları (index, untracked); yalnız gerçek ebeveyn gösterilir.
             let shown = if stash.is_some() { 1 } else { d.parents.len() };
             let parents: Vec<String> = d.parents.iter().take(shown).map(|p| short(*p)).collect();
             ui.label(RichText::new(parents.join(", ")).size(13.0).color(theme::c().text));
             ui.label(RichText::new(format!("{}:", t("parent"))).size(13.0).color(theme::c().text_dim));
+            // Takes what is left, so that a long name doesn't run into the parents.
+            ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                ui.add(egui::Label::new(RichText::new(&d.author).size(15.0).color(theme::c().text)).truncate());
+                ui.label(RichText::new(format!("{}  {}", t("authored"), theme::fmt_time(d.time))).size(13.0).color(theme::c().text_dim))
+                    .on_hover_text(&d.email);
+            });
         });
     });
     if !co_authors.is_empty() {
