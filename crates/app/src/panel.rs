@@ -8,14 +8,19 @@ use gc_git::{ignore_patterns, short, Change, Commit, CommitDetails, DiffSource, 
 
 use crate::app::{Action, Dialog, RepoTab, TabUi};
 use crate::avatar::{self, Avatars};
+use crate::profile::Profile;
 use crate::rows::{name, Row};
 use crate::i18n::t;
 use crate::tf;
 use crate::theme::{self, icons};
 
+// All source files sit directly in src/; the translation test reads only that folder.
+#[path = "co_author.rs"]
+pub mod co_author;
+
 const SIZE: f32 = 14.5;
 
-pub fn show(ui: &mut egui::Ui, tab: &mut RepoTab, snap: &RepoSnapshot, avatars: &mut Avatars, actions: &mut Vec<Action>) {
+pub fn show(ui: &mut egui::Ui, tab: &mut RepoTab, snap: &RepoSnapshot, profile: &Profile, avatars: &mut Avatars, actions: &mut Vec<Action>) {
     let open = tab.diff.as_ref().map(|d| (d.source, d.path.clone()));
     if let Some(c) = &tab.compare {
         crate::compare::show(ui, &mut tab.ui, c, avatars, open, actions);
@@ -26,7 +31,7 @@ pub fn show(ui: &mut egui::Ui, tab: &mut RepoTab, snap: &RepoSnapshot, avatars: 
         return;
     }
     match tab.selected {
-        Some(id) if id.is_zero() => wip(ui, &mut tab.ui, snap, open, actions),
+        Some(id) if id.is_zero() => wip(ui, &mut tab.ui, snap, open, profile, avatars, actions),
         Some(id) => match &tab.details {
             Some(d) if d.id == id => {
                 // Geçmiş yeniden yazılabiliyorsa (HEAD ya da düz geçmişteki commit) mesaj düzenlenebilir.
@@ -44,11 +49,11 @@ pub fn show(ui: &mut egui::Ui, tab: &mut RepoTab, snap: &RepoSnapshot, avatars: 
 
 pub type Open = Option<(DiffSource, String)>;
 
-fn wip(ui: &mut egui::Ui, st: &mut TabUi, snap: &RepoSnapshot, open: Open, actions: &mut Vec<Action>) {
+fn wip(ui: &mut egui::Ui, st: &mut TabUi, snap: &RepoSnapshot, open: Open, profile: &Profile, avatars: &mut Avatars, actions: &mut Vec<Action>) {
     egui::Panel::bottom("commit_box")
         .resizable(false)
         .frame(Frame::NONE.fill(theme::c().panel).inner_margin(Margin::symmetric(10, 8)))
-        .show(ui, |ui| commit_box(ui, st, snap, actions));
+        .show(ui, |ui| commit_box(ui, st, snap, profile, avatars, actions));
 
     ui.add_space(8.0);
     ui.vertical_centered(|ui| {
@@ -167,7 +172,7 @@ fn toolbar_row(ui: &mut egui::Ui, st: &mut TabUi, lists: &[&[FileChange]], extra
     ui.add_space(4.0);
 }
 
-fn commit_box(ui: &mut egui::Ui, st: &mut TabUi, snap: &RepoSnapshot, actions: &mut Vec<Action>) {
+fn commit_box(ui: &mut egui::Ui, st: &mut TabUi, snap: &RepoSnapshot, profile: &Profile, avatars: &mut Avatars, actions: &mut Vec<Action>) {
     let was_amend = st.amend;
     ui.add_enabled_ui(snap.head_id.is_some(), |ui| ui.checkbox(&mut st.amend, RichText::new(t("Amend previous commit")).size(14.0)));
     if st.amend != was_amend {
@@ -205,6 +210,14 @@ fn commit_box(ui: &mut egui::Ui, st: &mut TabUi, snap: &RepoSnapshot, actions: &
             );
         });
     });
+    ui.add_space(4.0);
+    // An amended commit keeps its author.
+    let head = snap.head_id.filter(|_| st.amend);
+    let author = || match head {
+        Some(id) => snap.index_of.get(&id).map(|&i| snap.commits[i].email.clone()).unwrap_or_default(),
+        None => co_author::my_email(profile, snap),
+    };
+    co_author::button(ui, &mut st.co_author, &mut st.body, snap, author, avatars);
     ui.add_space(8.0);
 
     let staged = snap.staged.len();
@@ -215,7 +228,8 @@ fn commit_box(ui: &mut egui::Ui, st: &mut TabUi, snap: &RepoSnapshot, actions: &
         (false, true) => t("Stage Changes to Commit").to_owned(),
         (false, false) => tf!("Commit changes to {staged} files", staged),
     };
-    let message = join_message(&st.summary, &st.body);
+    let original = st.amend.then(|| split_message(&snap.head_message).1);
+    let message = join_message(&st.summary, &co_author::place(&st.body, original));
     let enabled = !st.summary.trim().is_empty() && !(all && snap.unstaged.is_empty()) && snap.conflicts() == 0;
     let op = Op::Commit { message, amend: st.amend, all };
     let btn = Button::new(RichText::new(format!("{}  {label}", icons::GIT_COMMIT)).size(14.5))
@@ -250,6 +264,8 @@ fn commit(ui: &mut egui::Ui, st: &mut TabUi, d: &CommitDetails, editable: bool, 
     }
     if let Some((_, new_summary, new_body)) = &mut st.edit_msg {
         let escape = edit_message(ui, new_summary, new_body);
+        co_author::button(ui, &mut st.co_author, new_body, snap, || d.email.clone(), avatars);
+        ui.add_space(4.0);
         if crate::graph_view::is_pushed(snap, d.id) {
             ui.label(RichText::new(format!("{}  {}", icons::WARNING, t("This commit is already pushed: after changing it you'll need to force push."))).size(12.5).color(theme::c().yellow));
         }
@@ -262,7 +278,7 @@ fn commit(ui: &mut egui::Ui, st: &mut TabUi, d: &CommitDetails, editable: bool, 
             cancel = ui.add(Button::new(t("Cancel")).min_size(vec2(w, 32.0))).clicked() || escape;
         });
         if save {
-            let message = join_message(new_summary, new_body);
+            let message = join_message(new_summary, &co_author::place(new_body, Some(split_message(&d.message).1)));
             if let Some(op) = crate::graph_view::reword_op(snap, d.id, message) {
                 actions.push(Action::Op(op));
             }
@@ -701,7 +717,8 @@ fn edit_message(ui: &mut egui::Ui, summary: &mut String, body: &mut String) -> b
         });
     });
     ui.add_space(6.0);
-    left && ui.input(|i| i.key_pressed(egui::Key::Escape))
+    // With the co-author list open, Escape closes only the list.
+    left && !egui::Popup::is_any_open(ui.ctx()) && ui.input(|i| i.key_pressed(egui::Key::Escape))
 }
 
 fn split_message(msg: &str) -> (&str, &str) {
@@ -748,6 +765,10 @@ mod tests {
         let settle = |focus_search| (0..4).for_each(|_| assert!(!frame(focus_search, false)));
         settle(true);
         assert!(!frame(false, true), "Escape closes the search and keeps the typed message");
+        settle(false);
+        egui::Popup::open_id(&ctx, egui::Id::unique("list"));
+        assert!(!frame(false, true), "Escape closes an open list and keeps the typed message");
+        egui::Popup::close_all(&ctx);
         settle(false);
         assert!(frame(false, true), "the message has the focus again");
     }

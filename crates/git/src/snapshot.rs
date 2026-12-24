@@ -442,6 +442,11 @@ pub fn unpushed_count(path: &Path, ids: &[Oid]) -> Result<usize, git2::Error> {
     Ok(walk.count())
 }
 
+/// `user.email` from git's settings for this repository.
+pub fn user_email(path: &Path) -> Option<String> {
+    Repository::discover(path).ok()?.config().ok()?.get_string("user.email").ok()
+}
+
 /// Is the commit one of `tips` or in the history of one?
 pub fn is_contained(path: &Path, id: Oid, tips: &[Oid]) -> Result<bool, git2::Error> {
     let repo = Repository::open(path)?;
@@ -543,6 +548,16 @@ pub fn rebase_commits(path: &Path, onto: &str) -> Result<Vec<(Oid, String, Strin
 mod tests {
     use super::*;
     use crate::{run_op, GitEnv, Op};
+
+    #[test]
+    fn user_email_comes_from_the_repository_first() {
+        let dir = std::env::temp_dir().join(format!("gc-user-email-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let repo = Repository::init(&dir).unwrap();
+        repo.config().unwrap().set_str("user.email", "here@x.com").unwrap();
+        assert_eq!(user_email(&dir).as_deref(), Some("here@x.com"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn focus_loads_only_those_branches() {

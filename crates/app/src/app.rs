@@ -192,6 +192,8 @@ pub struct TabUi {
     pub focus_filter: bool,
     pub summary: String,
     pub body: String,
+    /// The list opened from "Add co-author".
+    pub co_author: Option<panel::co_author::Picker>,
     pub amend: bool,
     /// Amend açılmadan önce yazılmış (özet, açıklama); amend kapanınca geri gelir.
     pub pre_amend: Option<(String, String)>,
@@ -3210,7 +3212,7 @@ impl eframe::App for GcApp {
                     .default_size(360.0)
                     .size_range(320.0..=(win_w * 0.5).max(340.0))
                     .frame(Frame::NONE.fill(theme::c().panel).inner_margin(Margin::symmetric(10, 0)))
-                    .show_collapsible(ui, &mut !expanded, |ui| panel::show(ui, tab, &snap, &mut self.avatars, &mut actions));
+                    .show_collapsible(ui, &mut !expanded, |ui| panel::show(ui, tab, &snap, self.config.profile(), &mut self.avatars, &mut actions));
                 egui::CentralPanel::default().frame(Frame::NONE.fill(theme::c().bg)).show(ui, |ui| {
                     if let Some(cv) = tab.conflict.as_mut() {
                         conflict_view::show(ui, cv, &mut actions);

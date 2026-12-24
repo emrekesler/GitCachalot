@@ -431,3 +431,32 @@ fn revert_a_merge() {
     app.menu(At::Middle, "Merge the feature", &["Revert merge…"]);
     app.wait("the reason", |a| a.mentions("This merge isn't in the history of the checked-out branch"));
 }
+
+#[test]
+fn add_co_authors() {
+    let home = Home::new();
+    let repo = Repo::new("co-authors");
+    repo.git(&["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "commit", "-q", "--allow-empty", "-m", "By Ada"]);
+    repo.write("a.txt", "two\n");
+    let trailers = |rev: &str| repo.git(&["log", "-1", "--format=%(trailers:key=Co-authored-by,valueonly)", rev]);
+    let mut app = home.open(&[&repo]);
+    app.click_at(At::Panel, "Add co-author");
+    assert!(!app.mentions("Tester <tester@example.com>"), "not the author of the commit");
+    app.click("Ada <ada@example.com>");
+    app.type_text("Bo <bo@example.com>");
+    app.key(Modifiers::NONE, Key::Enter);
+    app.key(Modifiers::NONE, Key::Escape);
+    app.sees("Co-authors (2)");
+    // A description typed after them still ends up above, where git expects them last.
+    app.commit("Together", "Stage Changes to Commit");
+    assert_eq!(trailers("HEAD"), "Ada <ada@example.com>\nBo <bo@example.com>");
+
+    // Take one off again, in the finished commit.
+    app.click("Click to edit the commit message");
+    app.click_at(At::Panel, "Co-authors (2)");
+    app.click("Bo <bo@example.com>");
+    app.key(Modifiers::NONE, Key::Escape);
+    app.click("Update message");
+    assert_eq!(trailers("HEAD"), "Ada <ada@example.com>");
+    assert_eq!(repo.log("main"), ["Together", "By Ada", "First"]);
+}

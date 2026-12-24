@@ -64,6 +64,7 @@ Open a file from the selected commit to compare both versions side by side. Here
 - **Rebase suggestions** — a branch that fell behind the one it came from gets a rebase offered, also when you are about to merge that branch into it; before a rebase rewrites a branch others work on, you see who they are and what they should do.
 - **Interactive rebase** — reorder, pick, reword, edit, squash, fixup and drop commits visually.
 - **Merge conflict resolution** — side-by-side ours / theirs view with line numbers, per-conflict choices and an editable result; conflicted files are grouped at the top of the changes panel.
+- **Co-authors** — credit the people you worked with: pick them from the repository's authors and they are added to the commit message.
 - **Partial staging** — stage, unstage or discard single hunks or selected lines.
 - **Fix an earlier commit** — add the staged changes to an older commit from its menu; your files stay as they are.
 - **Revert a merge** — undo a merged branch with a new commit; see what each side would lose and choose which one stays.
