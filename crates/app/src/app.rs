@@ -29,7 +29,7 @@ use crate::workspace::{self, RepoInfo};
 use crate::i18n::{self, t as tr, Lang};
 use crate::tf;
 use crate::theme::icons;
-use crate::system::{self, open_external};
+use crate::system;
 use crate::{graph_view, panel, rows, sidebar, theme};
 
 const INITIAL_COMMITS: usize = 2000;
@@ -52,6 +52,8 @@ pub enum Action {
     OpenDiff { source: DiffSource, path: String },
     OpenConflict(String),
     CloseConflict,
+    /// Close the conflict view without saving, once the user agreed to lose what was chosen or typed in it.
+    DropConflict,
     /// Çözülmüş içeriği yaz ve stage'le.
     SaveResolved { path: String, content: String },
     ReloadDiff,
@@ -74,6 +76,12 @@ pub enum Action {
     OpenFile(String),
     /// Open another worktree of this repository in its own tab.
     OpenWorktree(PathBuf),
+    /// Load the tab's repository again, after it couldn't be opened.
+    Reload,
+    /// Close the current tab.
+    CloseTab,
+    /// Something that wasn't a git operation failed; the text is shown to the user.
+    Failed(String),
 }
 
 /// Sürüklenen (veya üstüne bırakılan) branch.
@@ -108,8 +116,8 @@ pub fn branch_dnd(ui: &egui::Ui, resp: &egui::Response, me: &DragBranch, can_sta
 
 pub enum Dialog {
     CreateTag { at: Oid, at_label: String, name: String, message: String },
-    /// `orphaned`: yalnız bu tag'in tuttuğu commit sayısı; `remote`: "oradan da sil" seçeneği için.
-    ConfirmDeleteTag { name: String, orphaned: usize, remote: Option<String>, on_remote: bool },
+    /// `orphaned`: yalnız bu tag'in tuttuğu commit sayısı (hesaplanamadıysa `None`); `remote`: "oradan da sil" seçeneği için.
+    ConfirmDeleteTag { name: String, orphaned: Option<usize>, remote: Option<String>, on_remote: bool },
     /// Bir branch başka bir branch'in üstüne bırakıldı.
     DropBranch { source: DragBranch, target: DragBranch },
     CreateBranch { at: String, at_label: String, name: String, checkout: bool },
@@ -130,13 +138,17 @@ pub enum Dialog {
     StashFile { path: String, message: String },
     /// Geri alınamayan discard; `what` kullanıcıya gösterilir.
     ConfirmDiscard { what: String, op: Op },
+    /// Abort the merge, rebase… in progress, or skip the commit a rebase stopped at.
+    ConfirmStop(Op),
+    /// Leaving the conflict view would lose what was chosen or typed; `next` is what the user asked for.
+    LeaveConflict { path: String, next: Option<Box<Action>> },
     /// `backup`: move the changes to the stash list instead of deleting them.
     DiscardAll { backup: bool },
     /// `name`: `origin/x`; `only_here`: başka hiçbir branch ya da tag'de olmayan commit sayısı
     /// (hesaplanamadıysa `None`); `tracking`: bu branch'i takip eden local branch'ler.
     ConfirmDeleteRemoteBranch { name: String, remote: String, branch: String, expected: Oid, only_here: Option<usize>, tracking: Vec<String> },
-    /// `unpushed`: hiçbir remote'ta olmayan commit sayısı; silme her durumda tek adımda yapılır.
-    ConfirmDeleteBranches { names: Vec<String>, unpushed: usize },
+    /// `unpushed`: hiçbir remote'ta olmayan commit sayısı (hesaplanamadıysa `None`); silme her durumda tek adımda yapılır.
+    ConfirmDeleteBranches { names: Vec<String>, unpushed: Option<usize> },
     /// Merged or orphaned local branches (or why they could not be read); the flag is whether the row is ticked.
     CleanupBranches(Result<Vec<(gc_git::StaleBranch, bool)>, String>),
     InteractiveRebase { onto: String, items: Vec<TodoItem> },
@@ -159,6 +171,8 @@ pub enum ImportTarget {
 #[derive(Default)]
 pub struct TabUi {
     pub filter: String,
+    /// Put the cursor in the filter box on the next frame.
+    pub focus_filter: bool,
     pub summary: String,
     pub body: String,
     pub amend: bool,
@@ -668,13 +682,20 @@ impl GcApp {
                     self.scan_folder(ctx, folder);
                 }
             }
-            StartAction::RevealFolder(dir) => open_external(&dir.to_string_lossy()),
+            StartAction::RevealFolder(dir) => self.open_external(&dir.to_string_lossy()),
         }
     }
 
     fn save_config(&mut self) {
         if let Err(e) = self.config.save() {
             self.status = Some((tf!("Couldn't save the settings: {e}", e), true));
+        }
+    }
+
+    /// Opens a URL, file or folder in its default application.
+    fn open_external(&mut self, target: &str) {
+        if let Err(e) = system::open(target) {
+            self.status = Some((tf!("Couldn't open {path}: {e}", path = target, e), true));
         }
     }
 
@@ -711,7 +732,7 @@ impl GcApp {
         match action {
             SettingsAction::Exit => self.settings = None,
             SettingsAction::Changed => self.save_config(),
-            SettingsAction::OpenUrl(url) => open_external(&url),
+            SettingsAction::OpenUrl(url) => self.open_external(&url),
             SettingsAction::Browser { host, id, session } => {
                 self.spawn(ctx, move || Msg::OAuth { result: oauth::login(host, &session), id, session });
             }
@@ -789,7 +810,7 @@ impl GcApp {
             SettingsAction::OpenThemesFolder => {
                 if let Some(dir) = theme::themes_dir() {
                     match std::fs::create_dir_all(&dir) {
-                        Ok(()) => open_external(&dir.to_string_lossy()),
+                        Ok(()) => self.open_external(&dir.to_string_lossy()),
                         Err(e) => self.status = Some((tf!("Couldn't create the themes folder: {e}", e = e.to_string()), true)),
                     }
                 }
@@ -1090,10 +1111,24 @@ impl GcApp {
                                 }
                                 None => {}
                             }
+                            // Resolved or aborted elsewhere: saving would write over the finished file.
+                            if t.conflict.as_ref().is_some_and(|c| !c.unsaved() && !is_conflicted(&s, &c.path)) {
+                                t.conflict = None;
+                            }
                             t.snap = Some(s);
-                            t.error = None;
+                            // It was only a passing failure: take back the warning about it.
+                            if t.error.take().is_some_and(|e| self.status.as_ref().is_some_and(|(why, _)| *why == refresh_failed(&e))) {
+                                self.status = None;
+                            }
                         }
-                        Err(e) => t.error = Some(e),
+                        Err(e) => {
+                            // The old state stays on screen, so say that it can't be trusted; once, as every
+                            // return to the window reloads.
+                            if t.snap.is_some() && t.error.as_ref() != Some(&e) {
+                                self.status = Some((refresh_failed(&e), true));
+                            }
+                            t.error = Some(e);
+                        }
                     }
                     let working_diff = matches!(t.diff.as_ref().map(|d| d.source), Some(DiffSource::WorkTree | DiffSource::Index));
                     let pending = std::mem::take(&mut t.reload_pending);
@@ -1166,6 +1201,10 @@ impl GcApp {
                             let t = &mut self.tabs[i];
                             if matches!(op, Op::Fetch) {
                                 t.fetch_error = None;
+                            }
+                            // Their conflicts are gone; a resolution still open could only be saved over the restored file.
+                            if stops_operation(&op) {
+                                t.conflict = None;
                             }
                             if let Op::Restore { undo, .. } | Op::RestoreRename { undo, .. } = &op {
                                 let (from, to) = if *undo { (&mut t.undo, &mut t.redo) } else { (&mut t.redo, &mut t.undo) };
@@ -1264,7 +1303,10 @@ impl GcApp {
                     if let Some(dv) = self.tabs[i].diff.as_mut().filter(|d| d.origin().1 == file) {
                         match result {
                             Ok(h) => dv.history = Some(h),
-                            Err(e) => self.status = Some((format!("{}\n{e}", tr("Couldn't load the file history")), true)),
+                            Err(e) => {
+                                self.status = Some((format!("{}\n{e}", tr("Couldn't load the file history")), true));
+                                dv.set_failed(diff_view::Mode::History, e);
+                            }
                         }
                     }
                 }
@@ -1273,7 +1315,10 @@ impl GcApp {
                     if let Some(dv) = self.tabs[i].diff.as_mut().filter(|d| d.origin().1 == file) {
                         match result {
                             Ok(b) => dv.set_blame(b),
-                            Err(e) => self.status = Some((format!("{}\n{e}", tr("Couldn't load blame")), true)),
+                            Err(e) => {
+                                self.status = Some((format!("{}\n{e}", tr("Couldn't load blame")), true));
+                                dv.set_failed(diff_view::Mode::Blame, e);
+                            }
                         }
                     }
                 }
@@ -1349,9 +1394,9 @@ impl GcApp {
                 },
                 Msg::Pr(result) => match result {
                     Ok(url) => {
-                        open_external(&url);
                         self.dialog = None;
                         self.status = Some((tf!("Pull request opened: {url}", url), false));
+                        self.open_external(&url);
                         if !self.tabs.is_empty() {
                             self.load_prs(ctx, self.active);
                         }
@@ -1370,6 +1415,16 @@ impl GcApp {
     fn apply(&mut self, ctx: &egui::Context, action: Action) {
         let i = self.active;
         let Some(t) = self.tabs.get_mut(i) else { return };
+        if let Some(cv) = t.conflict.as_ref().filter(|c| c.unsaved()) {
+            // A click on the file that is already open keeps what was done in it.
+            if matches!(&action, Action::OpenConflict(path) if *path == cv.path) {
+                return;
+            }
+            if leaves_conflict(&action) {
+                self.dialog = Some((t.id, Dialog::LeaveConflict { path: cv.path.clone(), next: Some(Box::new(action)) }));
+                return;
+            }
+        }
         match action {
             Action::Select(id) | Action::Reveal(id) => {
                 if let Action::Reveal(_) = action {
@@ -1461,7 +1516,8 @@ impl GcApp {
                 if gc_git::ref_state(&t.workdir()).as_ref() != Some(expected) {
                     t.undo.clear();
                     t.redo.clear();
-                    self.status = Some((tr("Can't undo: the repo changed after this operation").into(), true));
+                    let why = if undo { tr("Can't undo: the repo changed after this operation") } else { tr("Can't redo: the repo changed after this operation") };
+                    self.status = Some((why.into(), true));
                     return;
                 }
                 let (label, to) = if undo { (tf!("Undo: {op}", op = e.label), e.before.clone()) } else { (tf!("Redo: {op}", op = e.label), e.after.clone()) };
@@ -1483,7 +1539,7 @@ impl GcApp {
                 let (full, split) = (self.config.ui.diff_full_file, self.config.ui.diff_split);
                 let mut dv = DiffView::new(source, path, full, split);
                 dv.ignore_ws = self.config.ui.diff_ignore_ws;
-                t.diff = Some(dv);
+                (t.diff, t.conflict) = (Some(dv), None);
                 self.load_diff(ctx, i);
             }
             Action::ReloadDiff => {
@@ -1529,7 +1585,10 @@ impl GcApp {
                 Ok(content) => (t.diff, t.conflict) = (None, Some(ConflictView::new(path, &content))),
                 Err(e) => self.status = Some((tf!("Couldn't read {path}: {e}", path, e), true)),
             },
-            Action::CloseConflict => t.conflict = None,
+            Action::CloseConflict | Action::DropConflict => t.conflict = None,
+            Action::Reload => self.reload(ctx, i),
+            Action::CloseTab => self.close_tab(i),
+            Action::Failed(why) => self.status = Some((why, true)),
             Action::SaveResolved { path, content } => match std::fs::write(t.workdir().join(&path), content) {
                 Ok(()) => {
                     t.conflict = None;
@@ -1571,7 +1630,10 @@ impl GcApp {
             Action::CloseCompare => t.close_compare(),
             Action::Dialog(d) => self.dialog = Some((t.id, d)),
             Action::Copy(text) => ctx.copy_text(text),
-            Action::OpenFile(rel) => open_external(&t.workdir().join(rel).to_string_lossy()),
+            Action::OpenFile(rel) => {
+                let path = t.workdir().join(rel);
+                self.open_external(&path.to_string_lossy());
+            }
         }
     }
 
@@ -1597,6 +1659,7 @@ impl GcApp {
                     for (i, t) in self.tabs.iter().enumerate() {
                         let current = i == self.active && !self.start_active && !in_settings;
                         let (r, x) = tab_widget(ui, &t.name(), icons::GIT_BRANCH, current, max_w, true);
+                        let r = r.on_hover_text(t.workdir().to_string_lossy());
                         if r.clicked() {
                             activate = Some(i);
                         }
@@ -1627,7 +1690,7 @@ impl GcApp {
                         } else {
                             (icons::MOON, tr("Studio Dark"))
                         };
-                        toggle_theme = icon_button(ui, icon, label);
+                        toggle_theme = icon_button(ui, icon, &tf!("Switch to the {theme} theme", theme = label));
                         ui.add_space(6.0);
                         let label = RichText::new(format!("{}  {}", icons::USER, self.config.profile().name)).size(14.0);
                         ui.menu_button(label, |ui| {
@@ -1711,7 +1774,8 @@ impl GcApp {
         egui::Panel::top("toolbar").frame(Frame::NONE.fill(theme::c().toolbar_hi).inner_margin(Margin::symmetric(14, 6))).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.set_height(30.0);
-                let branch = snap.and_then(|s| s.head_branch.as_deref()).unwrap_or(tr("(detached)"));
+                // Until the repo is open its branch isn't known.
+                let branch = snap.map_or("…", |s| s.head_branch.as_deref().unwrap_or(tr("(detached)")));
                 let width = (ui.available_width() - 865.0).clamp(122.0, 300.0);
                 let head = RichText::new(format!("{}  {branch}", icons::GIT_BRANCH))
                     .font(theme::semibold(14.0)).color(theme::c().text_strong);
@@ -1719,10 +1783,12 @@ impl GcApp {
                     .on_hover_text(format!("{} / {branch}", t.name()));
                 ui.separator();
                 let ok = t.busy.is_none() && snap.is_some();
-                if tool_button(ui, icons::ARROW_COUNTER_CLOCKWISE, tr("Undo"), ok && !t.undo.is_empty()) {
+                let undo = t.undo.last().map_or(tr("Undo").to_owned(), |e| tf!("Undo: {op}", op = e.label));
+                let redo = t.redo.last().map_or(tr("Redo").to_owned(), |e| tf!("Redo: {op}", op = e.label));
+                if tool_button(ui, icons::ARROW_COUNTER_CLOCKWISE, &undo, ok && !t.undo.is_empty()) {
                     actions.push(Action::Undo);
                 }
-                if tool_button(ui, icons::ARROW_CLOCKWISE, tr("Redo"), ok && !t.redo.is_empty()) {
+                if tool_button(ui, icons::ARROW_CLOCKWISE, &redo, ok && !t.redo.is_empty()) {
                     actions.push(Action::Redo);
                 }
                 if tool_button(ui, icons::ARROW_LINE_DOWN, tr("Pull"), ok) {
@@ -1746,7 +1812,7 @@ impl GcApp {
                     actions.push(Action::PushCurrent);
                 }
                 ui.separator();
-                if tool_button(ui, icons::GIT_BRANCH, tr("Branch"), ok) {
+                if tool_button(ui, icons::GIT_BRANCH, tr("Branch"), ok && snap.is_some_and(|s| s.head_id.is_some() || !s.commits.is_empty())) {
                     let s = snap.expect("ok => snap var");
                     let at = t.selected.filter(|id| !id.is_zero() && !s.stashes.iter().any(|x| x.id == *id)).or(s.head_id);
                     if let Some(at) = at {
@@ -1774,8 +1840,10 @@ impl GcApp {
                 if tool_button(ui, icons::MAGNIFYING_GLASS, &search, snap.is_some() && t.conflict.is_none()) {
                     actions.push(Action::Search);
                 }
-                if tool_button(ui, icons::TERMINAL_WINDOW, tr("Terminal"), true) {
-                    open_terminal(&t.workdir());
+                if tool_button(ui, icons::TERMINAL_WINDOW, tr("Terminal"), true)
+                    && let Err(e) = open_terminal(&t.workdir())
+                {
+                    actions.push(Action::Failed(format!("{}\n{e}", tr("Couldn't open a terminal"))));
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if let Some(b) = &t.busy {
@@ -1819,7 +1887,7 @@ impl GcApp {
                         button = button.fill(theme::c().panel.blend(theme::c().green.gamma_multiply(0.55)));
                     }
                     if ui.add_enabled(free && enabled, button).clicked() {
-                        actions.push(Action::Op(op));
+                        actions.push(if stops_operation(&op) { Action::Dialog(Dialog::ConfirmStop(op)) } else { Action::Op(op) });
                     }
                 };
                 match snap.op {
@@ -1869,7 +1937,7 @@ impl GcApp {
         });
         if update_clicked {
             match &self.update {
-                UpdateState::Available(update::Available::Download { .. }) => open_external(update::RELEASES_URL),
+                UpdateState::Available(update::Available::Download { .. }) => self.open_external(update::RELEASES_URL),
                 UpdateState::Available(a) => {
                     let (version, notes) = (a.version().to_owned(), a.notes().unwrap_or_default().to_owned());
                     self.dialog = Some((0, Dialog::Update { version, notes }));
@@ -2043,7 +2111,14 @@ impl GcApp {
                         .request_focus();
                     ui.add_space(4.0);
                     ui.checkbox(checkout, tr("Check out after creating"));
-                    let valid = !name.trim().is_empty() && !name.contains(char::is_whitespace);
+                    let new = name.trim();
+                    let taken = self.tabs.iter().find(|t| t.id == tab_id).and_then(|t| t.snap.as_ref()).is_some_and(|s| has_local_branch(s, new));
+                    if taken {
+                        dialog::warning(ui, tr("A branch with this name already exists."));
+                    } else if !new.is_empty() && !gc_git::valid_branch_name(new) {
+                        dialog::warning(ui, tr("This isn't a valid branch name."));
+                    }
+                    let valid = !taken && gc_git::valid_branch_name(new);
                     match dialog::foot(ui, &[(tr("Create"), Kind::Primary, valid)], true) {
                         Foot::Pick(_) => {
                             actions.push(Action::Op(Op::CreateBranch { name: name.trim().into(), at: at.clone(), checkout: *checkout }));
@@ -2081,8 +2156,10 @@ impl GcApp {
                 Dialog::ConfirmDeleteTag { name, orphaned, remote, on_remote } => {
                     dialog::head(ui, icons::TRASH, &tf!("Delete tag '{name}'?", name), None);
                     dialog::warning(ui, tr("A deleted tag can't be brought back with Undo."));
-                    if *orphaned > 0 {
-                        dialog::warning(ui, &tf!("{n} commits are only reachable through this tag and will disappear from the history.", n = orphaned));
+                    match orphaned {
+                        Some(0) => {}
+                        Some(n) => dialog::warning(ui, &tf!("{n} commits are only reachable through this tag and will disappear from the history.", n)),
+                        None => dialog::warning(ui, tr("Couldn't check whether its commits exist elsewhere.")),
                     }
                     if let Some(remote) = remote {
                         ui.add_space(4.0);
@@ -2382,6 +2459,9 @@ impl GcApp {
                             options.push((icons::GIT_BRANCH, tf!("Rebase {branch} onto {onto}", branch = s, onto = t), Action::Op(op)));
                         }
                     }
+                    if options.is_empty() {
+                        ui.label(tr("Both are remote branches. Check one of them out first to merge or rebase."));
+                    }
                     for (icon, label, action) in options {
                         let button = egui::Button::new(RichText::new(format!("{icon}   {label}")).size(14.0))
                             .min_size(vec2(ui.available_width(), 34.0))
@@ -2428,6 +2508,37 @@ impl GcApp {
                         Foot::None => {}
                     }
                 }
+                Dialog::ConfirmStop(op) => {
+                    let skip = matches!(op, Op::RebaseSkip);
+                    let (title, what) = if skip {
+                        (tr("Skip this commit?"), tr("The commit is left out of the branch, and conflicts resolved for it are lost."))
+                    } else {
+                        (tr("Abort the operation?"), tr("Everything goes back to how it was before it started, and conflicts resolved so far are lost."))
+                    };
+                    dialog::head(ui, icons::WARNING, title, None);
+                    dialog::warning(ui, what);
+                    match dialog::foot(ui, &[(if skip { tr("Skip") } else { tr("Abort") }, Kind::Danger, !busy)], false) {
+                        Foot::Pick(_) => {
+                            actions.push(Action::Op(op.clone()));
+                            keep = false;
+                        }
+                        Foot::Cancel => keep = false,
+                        Foot::None => {}
+                    }
+                }
+                Dialog::LeaveConflict { path, next } => {
+                    dialog::head(ui, icons::WARNING, tr("Close without saving?"), Some(path));
+                    dialog::warning(ui, tr("What you chose and typed for the conflicts in this file will be lost."));
+                    match dialog::foot(ui, &[(tr("Close without saving"), Kind::Danger, true)], false) {
+                        Foot::Pick(_) => {
+                            actions.push(Action::DropConflict);
+                            actions.extend(next.take().map(|a| *a));
+                            keep = false;
+                        }
+                        Foot::Cancel => keep = false,
+                        Foot::None => {}
+                    }
+                }
                 Dialog::DiscardAll { backup } => {
                     dialog::head(ui, icons::TRASH, tr("Discard all changes?"), Some(tr("Staged, unstaged and untracked changes are discarded. Ignored files are kept.")));
                     ui.checkbox(backup, tr("Keep a backup in the stash list"));
@@ -2462,12 +2573,14 @@ impl GcApp {
                         });
                         ui.add_space(6.0);
                     }
-                    if *unpushed > 0 {
-                        dialog::warning(ui, &tf!("{n} commits that aren't on any remote will be lost.", n = unpushed));
-                    } else {
-                        ui.label(RichText::new(tr("Every commit is on a remote; nothing will be lost.")).color(theme::c().text_dim));
+                    match unpushed {
+                        Some(0) => {
+                            ui.label(RichText::new(tr("Every commit is on a remote; nothing will be lost.")).color(theme::c().text_dim));
+                        }
+                        Some(n) => dialog::warning(ui, &tf!("{n} commits that aren't on any remote will be lost.", n)),
+                        None => dialog::warning(ui, tr("Couldn't check whether its commits exist elsewhere.")),
                     }
-                    let kind = if *unpushed > 0 { Kind::Danger } else { Kind::Primary };
+                    let kind = if *unpushed == Some(0) { Kind::Primary } else { Kind::Danger };
                     match dialog::foot(ui, &[(tr("Delete"), kind, true)], false) {
                         Foot::Pick(_) => {
                             actions.push(Action::Op(Op::DeleteBranches(names.clone())));
@@ -2505,7 +2618,10 @@ impl GcApp {
                         });
                         ui.end_row();
                         ui.label(tr("Title"));
-                        ui.add(TextEdit::singleline(title).desired_width(400.0));
+                        let field = ui.add(TextEdit::singleline(title).desired_width(400.0));
+                        if ui.memory(|m| m.focused().is_none()) && !egui::Popup::is_any_open(ui.ctx()) {
+                            field.request_focus();
+                        }
                         ui.end_row();
                         ui.label(tr("Description"));
                         ui.add(TextEdit::multiline(body).desired_rows(6).desired_width(400.0));
@@ -2532,7 +2648,10 @@ impl GcApp {
                     dialog::head(ui, icons::CLOUD_ARROW_DOWN, tr("Clone repo"), Some(tr("Private repos use the active profile's token or SSH key.")));
                     egui::Grid::new("clone_dialog").num_columns(2).spacing(vec2(10.0, 8.0)).show(ui, |ui| {
                         ui.label(tr("URL"));
-                        ui.add(TextEdit::singleline(url).hint_text("https://bitbucket.org/workspace/repo.git").desired_width(400.0));
+                        let field = ui.add(TextEdit::singleline(url).hint_text("https://bitbucket.org/workspace/repo.git").desired_width(400.0));
+                        if ui.memory(|m| m.focused().is_none()) {
+                            field.request_focus();
+                        }
                         ui.end_row();
                         ui.label(tr("Folder"));
                         ui.horizontal(|ui| {
@@ -2549,16 +2668,17 @@ impl GcApp {
                     let name = gc_git::repo_dir_name(&clone_url);
                     let dest = Path::new(parent.as_str()).join(&name);
                     let exists = !*sending && !name.is_empty() && dest.exists();
-                    let note = if exists { tf!("{path} already exists", path = dest.display()) } else { tf!("Target: {path}", path = dest.display()) };
+                    let parent_ok = Path::new(parent.as_str()).is_dir();
+                    let note = if !parent_ok { tr("Folder not found").to_owned() } else if exists { tf!("{path} already exists", path = dest.display()) } else { tf!("Target: {path}", path = dest.display()) };
                     ui.add_space(4.0);
-                    ui.label(RichText::new(note).small().color(if exists { theme::c().red } else { theme::c().text_dim }));
+                    ui.label(RichText::new(note).small().color(if exists || !parent_ok { theme::c().red } else { theme::c().text_dim }));
                     if *sending {
                         ui.horizontal(|ui| {
                             ui.spinner();
                             ui.label(tr("Cloning…"));
                         });
                     }
-                    let ok = !name.is_empty() && !exists && !*sending && Path::new(parent.as_str()).is_dir();
+                    let ok = !name.is_empty() && !exists && !*sending && parent_ok;
                     match dialog::foot(ui, &[(tr("Clone"), Kind::Primary, ok)], true) {
                         Foot::Pick(_) => {
                             *sending = true;
@@ -2845,7 +2965,8 @@ impl eframe::App for GcApp {
         }
         let i = self.active;
         // Ctrl+Z / Ctrl+Y (Ctrl+Shift+Z): metin kutusu odaktayken metnin kendi geri alması çalışsın.
-        if ctx.memory(|m| m.focused().is_none()) {
+        // An open dialog asked about the repo as it is now.
+        if self.dialog.is_none() && ctx.memory(|m| m.focused().is_none()) {
             let (z, y) = ctx.input(|i| (i.modifiers.command && i.key_pressed(egui::Key::Z), i.modifiers.command && i.key_pressed(egui::Key::Y)));
             let shift = ctx.input(|i| i.modifiers.shift);
             if z || y {
@@ -2858,6 +2979,14 @@ impl eframe::App for GcApp {
             match &mut t.diff {
                 Some(dv) if t.conflict.is_none() => dv.open_search(),
                 _ => actions.push(Action::Search),
+            }
+        }
+        // Like commit search, the branch filter closes a diff, which hides the sidebar; a conflict stays.
+        if self.dialog.is_none() && ctx.input(|i| i.modifiers.command && i.modifiers.alt && i.key_pressed(egui::Key::F)) {
+            let t = &mut self.tabs[i];
+            if t.conflict.is_none() {
+                t.diff = None;
+                t.ui.focus_filter = true;
             }
         }
         if self.tabs[i].snap.is_none() && !self.tabs[i].loading && self.tabs[i].error.is_none() {
@@ -2885,8 +3014,8 @@ impl eframe::App for GcApp {
         match tab.snap.clone() {
             None => {
                 egui::CentralPanel::default().show(ui, |ui| match &tab.error {
-                    Some(e) => ui.label(RichText::new(tf!("Couldn't open the repo: {e}", e)).color(theme::c().red)),
-                    None => ui.centered_and_justified(|ui| ui.spinner()).response,
+                    Some(e) => open_failed(ui, &tab.path, e, !tab.loading, &mut actions),
+                    None => drop(ui.centered_and_justified(|ui| ui.spinner())),
                 });
             }
             Some(snap) => {
@@ -2911,6 +3040,11 @@ impl eframe::App for GcApp {
                         diff_view::show(ui, dv, &mut actions);
                     } else {
                         commit_search::show(ui, &snap, tab, &mut actions);
+                        if snap.commits.is_empty() {
+                            let hint = tr("No commits yet. Add files to the repo folder; they will show up here for the first commit.");
+                            ui.centered_and_justified(|ui| ui.label(RichText::new(hint).color(theme::c().text_dim)));
+                            return;
+                        }
                         let before = self.config.ui.graph_columns;
                         let widths = &mut self.config.ui.graph_columns;
                         if self.config.ui.classic_graph {
@@ -2949,6 +3083,50 @@ impl eframe::App for GcApp {
     }
 }
 
+/// The page of a tab whose repository can't be opened.
+fn open_failed(ui: &mut egui::Ui, path: &Path, error: &str, can_retry: bool, actions: &mut Vec<Action>) {
+    ui.add_space(ui.available_height() * 0.25);
+    ui.vertical_centered(|ui| {
+        ui.set_max_width(620.0);
+        ui.label(RichText::new(icons::WARNING_CIRCLE).size(34.0).color(theme::c().red));
+        ui.label(RichText::new(tf!("Couldn't open the repo: {e}", e = error)).color(theme::c().text));
+        let path = path.to_string_lossy();
+        // Git's message often names the folder already.
+        if !error.contains(&*path) {
+            ui.label(RichText::new(path).color(theme::c().text_dim));
+        }
+        ui.add_space(12.0);
+        if ui.add_enabled(can_retry, egui::Button::new(tr("Try again"))).clicked() {
+            actions.push(Action::Reload);
+        }
+        if ui.button(tr("Close tab")).clicked() {
+            actions.push(Action::CloseTab);
+        }
+    });
+}
+
+fn refresh_failed(error: &str) -> String {
+    format!("{}\n{error}", tr("Couldn't refresh the repo; what you see may be out of date."))
+}
+
+/// Ends the merge, rebase… in progress, or a commit of it, without its result.
+fn stops_operation(op: &Op) -> bool {
+    matches!(op, Op::RebaseAbort | Op::RebaseSkip | Op::MergeAbort | Op::SequenceAbort { .. })
+}
+
+/// Actions that put something else in place of the conflict view.
+fn leaves_conflict(action: &Action) -> bool {
+    matches!(action, Action::CloseConflict | Action::OpenConflict(_) | Action::OpenDiff { .. } | Action::Select(_) | Action::SelectMore { .. } | Action::Reveal(_))
+}
+
+fn is_conflicted(snap: &RepoSnapshot, path: &str) -> bool {
+    snap.unstaged.iter().any(|f| f.change == gc_git::Change::Conflicted && f.path == path)
+}
+
+fn has_local_branch(snap: &RepoSnapshot, name: &str) -> bool {
+    snap.branches.iter().any(|b| b.remote.is_none() && b.name == name)
+}
+
 /// Translates the whole message, or only its first line when the rest is data (a path).
 fn tr_error(message: &str) -> String {
     let whole = tr(message);
@@ -2956,6 +3134,11 @@ fn tr_error(message: &str) -> String {
         Some((head, rest)) if whole == message => format!("{}\n{rest}", tr(head)),
         _ => whole.to_owned(),
     }
+}
+
+/// A full commit SHA cut to its short form; a branch name stays as it is.
+fn short_sha(name: &str) -> &str {
+    if name.len() == 40 && name.bytes().all(|b| b.is_ascii_hexdigit()) { &name[..7] } else { name }
 }
 
 /// İşlemin arayüzde görünen adı (durum çubuğu, bildirim, Undo listesi).
@@ -2987,10 +3170,10 @@ fn op_label(op: &Op) -> String {
         Op::SetUpstream { branch, upstream: None } => tf!("Stop tracking: {branch}", branch),
         Op::Merge(b) => tf!("Merge {branch}", branch = b),
         Op::FastForward(b) => tf!("Fast-forward to {branch}", branch = b),
-        Op::Rebase(b) => tf!("Rebase onto {branch}", branch = b),
+        Op::Rebase(b) => tf!("Rebase onto {branch}", branch = short_sha(b)),
         Op::CheckoutAndMerge { target, source } => tf!("Merge {from} into {into}", from = source, into = target),
         Op::RebaseBranch { branch, onto } => tf!("Rebase {branch} onto {onto}", branch, onto),
-        Op::InteractiveRebase { onto, .. } => tf!("Interactive rebase onto {onto}", onto),
+        Op::InteractiveRebase { onto, .. } => tf!("Interactive rebase onto {onto}", onto = short_sha(onto)),
         Op::RebaseContinue => tr("Rebase continue").into(),
         Op::RebaseSkip => tr("Rebase skip").into(),
         Op::RebaseAbort => tr("Rebase abort").into(),
@@ -3149,12 +3332,12 @@ fn cleanup_dialog(ui: &mut egui::Ui, items: &mut Result<Vec<(gc_git::StaleBranch
         Ok(items) => items,
         Err(e) => {
             dialog::warning(ui, e);
-            return !matches!(dialog::foot(ui, &[], false), Foot::Cancel);
+            return !dialog::close(ui);
         }
     };
     if items.is_empty() {
         ui.label(tr("Nothing to clean up."));
-        return !matches!(dialog::foot(ui, &[], false), Foot::Cancel);
+        return !dialog::close(ui);
     }
     egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
         for (b, ticked) in items.iter_mut() {
@@ -3203,7 +3386,7 @@ fn cleanup_dialog(ui: &mut egui::Ui, items: &mut Result<Vec<(gc_git::StaleBranch
 
 /// Sıralama, eylem seçimi ve reword mesajı. `false` dönerse diyalog kapanır.
 fn interactive_rebase_dialog(ui: &mut egui::Ui, onto: &str, items: &mut [TodoItem], actions: &mut Vec<Action>) -> bool {
-    dialog::head(ui, icons::LIST, "Interactive rebase", Some(&tf!("onto {onto} · oldest to newest", onto)));
+    dialog::head(ui, icons::LIST, "Interactive rebase", Some(&tf!("onto {onto} · oldest to newest", onto = short_sha(onto))));
     let mut swap = None;
     egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
         let n = items.len();
@@ -3227,7 +3410,9 @@ fn interactive_rebase_dialog(ui: &mut egui::Ui, onto: &str, items: &mut [TodoIte
                 });
                 ui.label(RichText::new(short(it.id)).monospace().color(theme::c().text_dim));
                 let text = RichText::new(&it.summary);
-                ui.label(if it.action == TodoAction::Drop { text.strikethrough().color(theme::c().text_dim) } else { text });
+                let text = if it.action == TodoAction::Drop { text.strikethrough().color(theme::c().text_dim) } else { text };
+                // Cut to the dialog's width; egui shows the whole text on hover.
+                ui.add(egui::Label::new(text).truncate());
             });
             if it.action == TodoAction::Reword {
                 ui.add(TextEdit::multiline(&mut it.message).desired_rows(3).desired_width(f32::INFINITY));
@@ -3265,7 +3450,8 @@ fn tool_button(ui: &mut egui::Ui, icon: &str, label: &str, enabled: bool) -> boo
     } else {
         button = button.frame_when_inactive(false);
     }
-    let r = ui.add_enabled(enabled, button).on_hover_text(label);
+    // Buttons with only an icon need their name while disabled, too.
+    let r = ui.add_enabled(enabled, button).on_hover_text(label).on_disabled_hover_text(label);
     rows::name(&r, label);
     r.clicked()
 }
@@ -3317,27 +3503,29 @@ fn tab_widget(ui: &mut egui::Ui, label: &str, icon: &str, selected: bool, max_w:
     (resp, close)
 }
 
-fn open_terminal(dir: &Path) {
+fn open_terminal(dir: &Path) -> Result<(), String> {
     #[cfg(windows)]
     {
-        if std::process::Command::new("wt").arg("-d").arg(dir).spawn().is_err() {
-            let _ = std::process::Command::new("cmd").args(["/C", "start", "cmd"]).current_dir(dir).spawn();
-        }
+        let tab = std::process::Command::new("wt").arg("-d").arg(dir).spawn();
+        tab.or_else(|_| std::process::Command::new("cmd").args(["/C", "start", "cmd"]).current_dir(dir).spawn()).map(|_| ()).map_err(|e| e.to_string())
     }
     #[cfg(target_os = "macos")]
     {
-        let _ = std::process::Command::new("open").args(["-a", "Terminal"]).arg(dir).spawn();
+        std::process::Command::new("open").args(["-a", "Terminal"]).arg(dir).spawn().map(|_| ()).map_err(|e| e.to_string())
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         // $TERMINAL önce; yoksa yaygın terminallerden ilk bulunan.
         let preferred = std::env::var("TERMINAL").ok();
         let candidates = preferred.iter().map(String::as_str).chain(["x-terminal-emulator", "gnome-terminal", "konsole", "xfce4-terminal", "kitty", "alacritty", "xterm"]);
+        let mut result = Err(String::new());
         for t in candidates {
-            if std::process::Command::new(t).current_dir(dir).spawn().is_ok() {
+            result = std::process::Command::new(t).current_dir(dir).spawn().map(|_| ()).map_err(|e| e.to_string());
+            if result.is_ok() {
                 break;
             }
         }
+        result
     }
 }
 
@@ -3362,6 +3550,130 @@ mod tests {
         ui.after_commit();
         assert!(ui.summary.is_empty() && !ui.amend && !ui.is_open("sec:pr"));
         assert_eq!((ui.section_order, ui.section_user_h[1]), (order, Some(200.0)));
+    }
+
+    /// A tab on a repository stopped at a merge conflict in `f.txt`; the other branch's `g.txt` came along.
+    fn conflicted_app(name: &str) -> (GcApp, egui::Context, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("gc-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let env = GitEnv { identity: Some(("t".into(), "t@example.com".into())), ..GitEnv::default() };
+        gc_git::init_repo(&dir, &env).unwrap();
+        let run = |op: Op| gc_git::run_op(&dir, &env, &op);
+        let commit = |text: &str| {
+            std::fs::write(dir.join("f.txt"), text).unwrap();
+            run(Op::Commit { message: text.into(), amend: false, all: true }).unwrap();
+        };
+        commit("base\n");
+        let main = gc_git::load(&dir, 10).unwrap().head_branch.unwrap();
+        run(Op::CreateBranch { name: "other".into(), at: "HEAD".into(), checkout: true }).unwrap();
+        std::fs::write(dir.join("g.txt"), "g").unwrap();
+        commit("theirs\n");
+        run(Op::Checkout(main)).unwrap();
+        commit("ours\n");
+        run(Op::Merge("other".into())).unwrap_err();
+
+        let ctx = egui::Context::default();
+        let (tx, rx) = channel();
+        let mut app = GcApp {
+            config: Config::default(),
+            tabs: Vec::new(),
+            active: 0,
+            next_id: 0,
+            tx,
+            rx,
+            dialog: None,
+            status: None,
+            status_seen: None,
+            // Known, so that the tests don't ask the credential store.
+            tokens: HashMap::from([("work".to_owned(), false)]),
+            exe: PathBuf::new(),
+            was_focused: true,
+            start_open: false,
+            start_active: false,
+            start_search: String::new(),
+            start_focus: false,
+            avatars: Avatars::new(),
+            settings: None,
+            ws_repos: HashMap::new(),
+            ws_scanning: HashSet::new(),
+            update: UpdateState::None,
+            ui_unsaved: false,
+        };
+        app.add_tab(dir.clone());
+        loaded(&mut app, &ctx, gc_git::load(&dir, 10).map_err(|e| e.message().to_owned()));
+        assert_eq!(app.tabs[0].snap.as_ref().unwrap().conflicts(), 1);
+        app.apply(&ctx, Action::OpenConflict("f.txt".into()));
+        assert!(app.tabs[0].conflict.is_some());
+        (app, ctx, dir)
+    }
+
+    fn loaded(app: &mut GcApp, ctx: &egui::Context, result: Result<RepoSnapshot, String>) {
+        app.tx.send(Msg::Loaded { tab: app.tabs[0].id, result: result.map(Arc::new) }).unwrap();
+        app.handle_messages(ctx);
+    }
+
+    #[test]
+    fn leaving_a_conflict_asks_only_when_something_would_be_lost() {
+        let (mut app, ctx, dir) = conflicted_app("leave-conflict");
+        let other = || Action::OpenDiff { source: DiffSource::Index, path: "g.txt".into() };
+        app.apply(&ctx, other());
+        assert!(app.dialog.is_none() && app.tabs[0].conflict.is_none() && app.tabs[0].diff.is_some(), "the diff takes its place");
+
+        app.apply(&ctx, Action::OpenConflict("f.txt".into()));
+        app.tabs[0].conflict.as_mut().unwrap().choose_all_ours();
+        app.apply(&ctx, Action::OpenConflict("f.txt".into()));
+        assert!(app.tabs[0].conflict.as_ref().unwrap().unsaved(), "clicking the open file keeps the choices");
+        app.apply(&ctx, other());
+        assert!(app.tabs[0].conflict.is_some() && app.tabs[0].diff.is_none());
+        let Some((_, Dialog::LeaveConflict { next: Some(next), .. })) = app.dialog.take() else { panic!("no question") };
+        app.apply(&ctx, Action::DropConflict);
+        app.apply(&ctx, *next);
+        assert!(app.dialog.is_none() && app.tabs[0].conflict.is_none() && app.tabs[0].diff.is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_conflict_that_is_over_closes_its_view() {
+        let (mut app, ctx, dir) = conflicted_app("stale-conflict");
+        let env = GitEnv::default();
+        app.tabs[0].conflict.as_mut().unwrap().choose_all_ours();
+        gc_git::run_op(&dir, &env, &Op::MergeAbort).unwrap();
+        let load = || gc_git::load(&dir, 10).map_err(|e| e.message().to_owned());
+        loaded(&mut app, &ctx, load());
+        assert!(app.tabs[0].conflict.is_some(), "aborted elsewhere: the choices aren't thrown away silently");
+        app.tx.send(Msg::OpDone { tab: app.tabs[0].id, op: Op::MergeAbort, result: Ok(String::new()) }).unwrap();
+        app.handle_messages(&ctx);
+        assert!(app.tabs[0].conflict.is_none(), "aborted here, after the question");
+
+        app.tabs[0].conflict = Some(ConflictView::new("f.txt".into(), "ours\n"));
+        loaded(&mut app, &ctx, load());
+        assert!(app.tabs[0].conflict.is_none(), "nothing chosen yet");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_a_full_sha_is_shortened() {
+        assert_eq!(super::short_sha("3970e5e5004811d3f94c042e42e266a40f942f4b"), "3970e5e");
+        assert_eq!(super::short_sha("feature/an-öncelik-name-that-is-long-40"), "feature/an-öncelik-name-that-is-long-40");
+    }
+
+    #[test]
+    fn a_failed_refresh_is_reported_once() {
+        let (mut app, ctx, dir) = conflicted_app("failed-refresh");
+        loaded(&mut app, &ctx, Err("gone".into()));
+        assert!(matches!(&app.status, Some((why, true)) if why.contains("gone")));
+        app.status = None;
+        loaded(&mut app, &ctx, Err("gone".into()));
+        assert!(app.status.is_none());
+        // Once it works again, a warning that is still open goes away; other messages stay.
+        for (shown, stays) in [(super::refresh_failed("gone"), false), ("Pull failed".to_owned(), true)] {
+            loaded(&mut app, &ctx, Err("gone".into()));
+            app.status = Some((shown, true));
+            loaded(&mut app, &ctx, gc_git::load(&dir, 10).map_err(|e| e.message().to_owned()));
+            assert_eq!(app.status.is_some(), stays);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

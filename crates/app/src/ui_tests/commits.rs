@@ -31,7 +31,7 @@ fn stage_commit_and_amend() {
     assert_eq!(repo.status(), "");
 
     // The commit's changes come back staged.
-    app.click_at(At::Toolbar, "Undo");
+    app.undo();
     assert_eq!(repo.log("main"), ["Change a", "First"]);
     assert_eq!(repo.status(), "A  new.txt");
 }
@@ -191,7 +191,7 @@ fn interactive_rebase() {
     app.click("drop");
     app.click("Start rebase");
     assert_eq!(repo.log("main"), ["Two", "Three", "First"]);
-    app.click_at(At::Toolbar, "Undo");
+    app.undo();
     assert_eq!(repo.log("main"), ["Four", "Three", "Two", "First"]);
 }
 
@@ -261,6 +261,8 @@ fn abort_or_take_one_side() {
     let mut app = home.open(&[&repo]);
     app.menu(At::Sidebar, "other", &["Merge 'other' into 'main'"]);
     app.click("Abort");
+    app.sees("conflicts resolved so far are lost");
+    app.click_nth(At::Any, "Abort", 1);
     assert_eq!((repo.read("a.txt").as_str(), repo.status().as_str()), ("ours\n", ""));
 
     app.menu(At::Sidebar, "other", &["Rebase 'main' onto 'other'"]);
@@ -269,6 +271,30 @@ fn abort_or_take_one_side() {
     app.click("Continue");
     assert_eq!(repo.log("main"), ["Our change", "Their change", "First"]);
     assert_eq!(repo.read("a.txt"), "ours\n");
+}
+
+#[test]
+fn an_unsaved_resolution_is_not_lost_without_asking() {
+    let home = Home::new();
+    let repo = conflicting("unsaved");
+    repo.git(&["switch", "-q", "other"]);
+    repo.commit("extra.txt", "x\n", "Extra");
+    repo.git(&["switch", "-q", "main"]);
+    let mut app = home.open(&[&repo]);
+    app.menu(At::Sidebar, "other", &["Merge 'other' into 'main'"]);
+    app.click_at(At::Panel, "a.txt");
+    app.click("All theirs");
+    app.click_at(At::Panel, "extra.txt");
+    app.sees("Close without saving?");
+    app.click("Cancel");
+    app.sees("1/1 conflicts chosen");
+    // Undo must not run behind an open question.
+    app.click_nth(At::Middle, "Close", 0);
+    app.key(Modifiers::COMMAND, Key::Z);
+    app.sees("Close without saving?");
+    app.click("Close without saving");
+    app.sees_not("conflicts chosen");
+    assert!(repo.read("a.txt").contains("<<<<<<<"), "the file is as git left it");
 }
 
 #[test]

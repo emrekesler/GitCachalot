@@ -728,7 +728,8 @@ fn commit_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, c: &Commit, actions: &mut
     // Merge commit'lerde hangi ebeveyne göre alınacağı belirsiz; o yüzden yalnız tek ebeveynliler.
     let single = c.parents.len() == 1;
     let enabled_item = |ui: &mut egui::Ui, text: String, enabled: bool, a: Action, actions: &mut Vec<Action>| {
-        if ui.add_enabled(enabled, egui::Button::new(text)).clicked() {
+        let r = ui.add_enabled(enabled, egui::Button::new(text)).on_disabled_hover_text(t("Not available for merge commits and the first commit."));
+        if r.clicked() {
             actions.push(a);
             ui.close();
         }
@@ -810,7 +811,8 @@ fn multi_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, multi: &[Oid], actions: &m
     let no_merges = commits.iter().all(|c| c.parents.len() == 1);
     // Eskiden yeniye: git sırayla uygular.
     let oldest_first: Vec<Oid> = multi.iter().rev().copied().collect();
-    if ui.add_enabled(no_merges, egui::Button::new(tf!("Cherry-pick {n} commits", n))).clicked() {
+    let pick = ui.add_enabled(no_merges, egui::Button::new(tf!("Cherry-pick {n} commits", n)));
+    if pick.on_disabled_hover_text(t("Not available for merge commits and the first commit.")).clicked() {
         actions.push(Action::Op(Op::CherryPick(oldest_first)));
         ui.close();
     }

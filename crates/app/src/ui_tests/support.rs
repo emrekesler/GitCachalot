@@ -364,6 +364,24 @@ impl App {
         self.click_at(At::Any, text);
     }
 
+    /// The buttons also say what they undo.
+    #[track_caller]
+    fn click_starting(&mut self, start: &str) {
+        let found = self.items().into_iter().find(|i| At::Toolbar.contains(i.rect.center()) && i.text.starts_with(start)).unwrap();
+        assert!(found.enabled, "{start:?} is disabled");
+        self.click_pos(found.rect.center());
+    }
+
+    #[track_caller]
+    pub fn undo(&mut self) {
+        self.click_starting("Undo");
+    }
+
+    #[track_caller]
+    pub fn redo(&mut self) {
+        self.click_starting("Redo");
+    }
+
     /// The first of several, from the top.
     #[track_caller]
     pub fn click_nth(&mut self, at: At, text: &str, n: usize) {

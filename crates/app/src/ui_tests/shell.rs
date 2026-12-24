@@ -186,3 +186,37 @@ fn reorder_the_sidebar_sections() {
     app.click_at(At::Sidebar, "LOCAL");
     assert!(!app.has(At::Sidebar, "main"));
 }
+
+#[test]
+fn a_repository_that_cannot_be_opened() {
+    let home = Home::new();
+    let repo = Repo::new("gone");
+    let away = repo.dir.with_extension("away");
+    std::fs::rename(&repo.dir, &away).unwrap();
+    let mut app = home.open(&[&repo]);
+    app.sees("Couldn't open the repo");
+    std::fs::rename(&away, &repo.dir).unwrap();
+    app.click("Try again");
+    assert!(app.has(At::Middle, "First"));
+
+    // It disappears while it is open: the old state stays, with a warning. Windows doesn't let go of an open folder.
+    if cfg!(windows) {
+        return;
+    }
+    std::fs::rename(&repo.dir, &away).unwrap();
+    app.refresh();
+    app.failed("Couldn't refresh the repo; what you see may be out of date.");
+    std::fs::rename(&away, &repo.dir).unwrap();
+}
+
+#[test]
+fn the_filter_shortcut() {
+    let home = Home::new();
+    let repo = Repo::new("shortcut");
+    repo.git(&["branch", "topic"]);
+    let mut app = home.open(&[&repo]);
+    app.key(Modifiers::COMMAND | Modifiers::ALT, Key::F);
+    app.type_text("top");
+    app.sees("Filtering 1/2");
+    assert!(app.has(At::Sidebar, "topic") && !app.has(At::Sidebar, "main"));
+}

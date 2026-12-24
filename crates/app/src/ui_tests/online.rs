@@ -111,7 +111,7 @@ fn choose_and_remove_an_upstream() {
     app.type_text("dev");
     app.steps(2);
     app.click_nth(At::Middle, "Set upstream", 1);
-    app.click_at(At::Toolbar, "Undo");
+    app.undo();
     assert_eq!(upstream("topic"), "origin/dev");
 }
 

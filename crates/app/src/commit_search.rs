@@ -123,7 +123,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Arc<RepoSnapshot>, tab: &mut RepoTab, acti
                 go = Some(ui.input(|i| !i.modifiers.shift));
                 field.request_focus();
             }
-            close = (field.lost_focus() || ui.memory(|m| m.focused().is_none()))
+            close = (field.lost_focus() || ui.memory(|m| m.focused().is_none() && m.top_modal_layer().is_none()))
                 && !egui::Popup::is_any_open(ui.ctx())
                 && ui.input(|i| i.key_pressed(egui::Key::Escape));
 

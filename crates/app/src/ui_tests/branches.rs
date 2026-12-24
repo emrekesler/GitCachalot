@@ -18,7 +18,11 @@ fn create_and_check_out() {
     let repo = two_branches("create");
     let mut app = home.open(&[&repo]);
     app.click_at(At::Toolbar, "Branch");
-    app.type_text("fix/bug");
+    app.type_text("main");
+    app.sees("A branch with this name already exists.");
+    app.fill(At::Middle, 0, "fix bug");
+    app.sees("This isn't a valid branch name.");
+    app.fill(At::Middle, 0, "fix/bug");
     app.click("Create");
     app.done("Create branch: fix/bug done");
     assert_eq!(repo.head(), "fix/bug");
@@ -42,9 +46,9 @@ fn rename_and_undo() {
     app.fill(At::Middle, 0, "feature/signin");
     app.click("Rename");
     assert_eq!(repo.branches(), ["feature/signin", "main"]);
-    app.click_at(At::Toolbar, "Undo");
+    app.undo();
     assert_eq!(repo.branches(), ["feature/login", "main"]);
-    app.click_at(At::Toolbar, "Redo");
+    app.redo();
     assert_eq!(repo.branches(), ["feature/signin", "main"]);
 }
 
@@ -61,7 +65,7 @@ fn delete_asks_and_can_be_undone() {
     app.menu(At::Sidebar, "login", &["Delete…"]);
     app.click("Delete");
     assert_eq!(repo.branches(), ["main"]);
-    app.click_at(At::Toolbar, "Undo");
+    app.undo();
     assert_eq!(repo.sha("feature/login"), tip);
 }
 
@@ -91,7 +95,7 @@ fn merge_fast_forward_and_rebase_from_the_menu() {
     app.menu(At::Sidebar, "login", &["Merge 'feature/login' into 'main'"]);
     app.done("Merge feature/login done");
     assert_eq!(repo.log("main")[0], "Merge branch 'feature/login'");
-    app.click_at(At::Toolbar, "Undo");
+    app.undo();
     assert_eq!(repo.log("main"), ["Second", "First"]);
 
     app.menu(At::Sidebar, "login", &["Rebase 'main' onto 'feature/login'"]);
@@ -120,7 +124,7 @@ fn undo_refuses_after_a_change_from_outside() {
     let mut app = home.open(&[&repo]);
     app.double_click(At::Sidebar, "login");
     repo.git(&["branch", "outside"]);
-    app.click_at(At::Toolbar, "Undo");
+    app.undo();
     app.failed("Can't undo: the repo changed after this operation");
     assert_eq!(repo.head(), "feature/login");
 }

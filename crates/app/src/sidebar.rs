@@ -80,6 +80,9 @@ pub fn show(ui: &mut egui::Ui, snap: &RepoSnapshot, prs: &[PullRequest], prs_err
             let hint = format!("{}  {}", icons::MAGNIFYING_GLASS, tf!("Filter ({shortcut})", shortcut = theme::FIND_SHORTCUT));
             let w = ui.available_width();
             let edit = ui.add(TextEdit::singleline(&mut st.filter).hint_text(hint).desired_width(w));
+            if std::mem::take(&mut st.focus_filter) {
+                edit.request_focus();
+            }
             // Kutunun içinde sağda × (yalnızca yazı varken).
             if !st.filter.is_empty() {
                 let x_rect = egui::Rect::from_center_size(edit.rect.right_center() - vec2(12.0, 0.0), vec2(18.0, 18.0));
@@ -164,7 +167,17 @@ pub fn show(ui: &mut egui::Ui, snap: &RepoSnapshot, prs: &[PullRequest], prs_err
         if let Some(n) = open.iter().position(|&o| o == i) {
             let h = heights[n];
             let area = ScrollArea::vertical().id_salt(key).min_scrolled_height(h).max_height(h).auto_shrink([false, false]);
+            let nothing = match sec {
+                Sec::Local | Sec::Remote if filtering => t("No matches"),
+                Sec::Local => t("No branches yet"),
+                Sec::Stash => t("No stashes"),
+                Sec::Tag if filtering => t("No matches"),
+                Sec::Tag => t("No tags"),
+                // The others say it themselves or always have a row.
+                _ => "",
+            };
             let out = area.show(ui, |ui| match sec {
+                _ if count == 0 && !nothing.is_empty() => note(ui, nothing),
                 Sec::Local => branch_tree(ui, st, "local", locals.iter().map(|b| (b.name.as_str(), *b)), 0, filtering, &cx, actions),
                 Sec::Remote => remote_tree(ui, st, &remotes, filtering, &cx, actions),
                 Sec::Worktree => worktree_list(ui, snap, actions),
@@ -243,6 +256,13 @@ fn moved_section(order: &[&str], key: &str, before: Option<&str>) -> Vec<String>
     out
 }
 
+/// A dim line in a section, in place of its rows; long text wraps.
+fn note(ui: &mut egui::Ui, text: &str) {
+    egui::Frame::NONE.inner_margin(egui::Margin { left: 8, right: 8, top: 4, bottom: 4 }).show(ui, |ui| {
+        ui.add(egui::Label::new(RichText::new(text).size(12.0).color(theme::c().text_dim)).wrap());
+    });
+}
+
 #[derive(Clone, Copy)]
 enum Sec {
     Local,
@@ -285,6 +305,7 @@ fn remote_tree(
         let is_github = snap.remotes.iter().any(|(n, u)| n == remote && github::parse_github(u).is_some());
         let mut row = Row::new(remote, SIZE);
         row.caret = Some(open);
+        row.tip = false;
         row.icon = if is_github { icons::GITHUB_LOGO } else { icons::CLOUD };
         let r = row.show(ui);
         if r.clicked() && !filtering {
@@ -326,9 +347,10 @@ fn remote_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, name: &str, url: &str, ac
     }
     if ui.button(t("Remove…")).clicked() {
         // If this fails the dialog would claim nothing is affected, so it isn't opened.
-        if let Ok(usage) = gc_git::remote_usage(&snap.workdir, name) {
-            actions.push(Action::Dialog(Dialog::ConfirmRemoveRemote { name: name.to_owned(), url: url.to_owned(), usage }));
-        }
+        actions.push(match gc_git::remote_usage(&snap.workdir, name) {
+            Ok(usage) => Action::Dialog(Dialog::ConfirmRemoveRemote { name: name.to_owned(), url: url.to_owned(), usage }),
+            Err(e) => Action::Failed(format!("{}\n{}", tf!("{op} failed", op = tf!("Remove remote: {name}", name)), e.message())),
+        });
         ui.close();
     }
 }
@@ -338,6 +360,7 @@ fn worktree_list(ui: &mut egui::Ui, snap: &RepoSnapshot, actions: &mut Vec<Actio
     for w in &snap.worktrees {
         let name = w.folder_name();
         let mut row = Row::new(&name, SIZE);
+        row.tip = false;
         row.icon = if w.locked { icons::LOCK } else { icons::FOLDER };
         if w.current {
             row.bg = Some(theme::c().checked_out);
@@ -467,7 +490,7 @@ pub fn tag_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, name: &str, target: Oid,
     }
     ui.separator();
     if ui.button(t("Delete…")).clicked() {
-        let orphaned = gc_git::tag_only_count(&snap.workdir, name).unwrap_or(0);
+        let orphaned = gc_git::tag_only_count(&snap.workdir, name).ok();
         let dialog = Dialog::ConfirmDeleteTag { name: name.to_owned(), orphaned, remote, on_remote: false };
         actions.push(Action::Dialog(dialog));
         ui.close();
@@ -631,13 +654,11 @@ fn branch_row(ui: &mut egui::Ui, name: &str, b: &Branch, depth: usize, cx: &Cx, 
 /// Açık PR'lar: tıklayınca branch'i graph'ta gösterir, çift tıklayınca tarayıcıda açar.
 fn pr_list(ui: &mut egui::Ui, cx: &Cx, error: Option<&str>, actions: &mut Vec<Action>) {
     if let Some(e) = error {
-        ui.add_space(4.0);
-        ui.add(egui::Label::new(RichText::new(tf!("Couldn't load pull requests: {e}", e = t(e))).size(12.0).color(theme::c().text_dim)).wrap());
+        note(ui, &tf!("Couldn't load pull requests: {e}", e = t(e)));
         return;
     }
     if cx.prs.is_empty() {
-        ui.add_space(4.0);
-        ui.label(RichText::new(format!("  {}", t("No open pull requests"))).size(12.0).color(theme::c().text_dim));
+        note(ui, t("No open pull requests"));
         return;
     }
     for pr in cx.prs {
@@ -650,6 +671,7 @@ fn pr_list(ui: &mut egui::Ui, cx: &Cx, error: Option<&str>, actions: &mut Vec<Ac
             .min_by_key(|b| b.remote.is_some());
         let text = format!("#{} {}", pr.number, pr.title);
         let mut row = Row::new(&text, SIZE);
+        row.tip = false;
         row.icon = icons::GIT_PULL_REQUEST;
         row.icon_color = if pr.draft { theme::c().text_dim } else { theme::c().green };
         let r = row.show(ui);
@@ -819,7 +841,7 @@ pub(crate) fn remote_of<'a>(remotes: impl Iterator<Item = &'a str>, b: &'a Branc
 /// Silme onayı; kaybolacak (hiçbir remote'ta olmayan) commit sayısı tıklanınca bir kez hesaplanır.
 fn delete_dialog(snap: &RepoSnapshot, branches: &[&Branch]) -> Action {
     let ids: Vec<_> = branches.iter().map(|b| b.target).collect();
-    let unpushed = gc_git::unpushed_count(&snap.workdir, &ids).unwrap_or(0);
+    let unpushed = gc_git::unpushed_count(&snap.workdir, &ids).ok();
     Action::Dialog(Dialog::ConfirmDeleteBranches { names: branches.iter().map(|b| b.name.clone()).collect(), unpushed })
 }
 
@@ -1035,5 +1057,13 @@ mod tests {
             }
         }
         assert!(st.section_h[4].is_some_and(|h| h > 0.0), "açık bölüm çizildi");
+
+        // The filter shortcut puts the cursor in the box, so typing filters.
+        st.focus_filter = true;
+        for events in [vec![], vec![egui::Event::Text("v1".into())]] {
+            ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| super::show(ui, &snap, &[], None, None, None, &mut st, &mut Vec::new()))
+                .drop_without_applying_deltas();
+        }
+        assert_eq!((st.filter.as_str(), st.focus_filter), ("v1", false));
     }
 }

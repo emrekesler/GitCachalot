@@ -7,11 +7,6 @@ pub use fake::*;
 #[cfg(not(test))]
 pub use real::*;
 
-/// Opens an address, file or folder; for callers that have no place to show a failure.
-pub fn open_external(target: &str) {
-    let _ = open(target);
-}
-
 #[cfg(not(test))]
 mod real {
     use std::path::{Path, PathBuf};

@@ -39,6 +39,13 @@ pub fn warning(ui: &mut egui::Ui, text: &str) {
     ui.label(RichText::new(format!("{}  {text}", theme::icons::WARNING)).color(theme::c().yellow));
 }
 
+/// The bottom of a dialog that only informs: one button to close it. Returns whether it was clicked.
+pub fn close(ui: &mut egui::Ui) -> bool {
+    ui.add_space(14.0);
+    let row = |ui: &mut egui::Ui| ui.add(egui::Button::new(t("Close")).min_size(vec2(88.0, 30.0)).corner_radius(4)).clicked();
+    ui.allocate_ui_with_layout(vec2(ui.available_width(), 30.0), Layout::right_to_left(Align::Center), row).inner
+}
+
 /// `buttons` soldan sağa (ana eylem sonda). `enter`: tek satırlık formlarda Enter ilk etkin ana eylemi seçer.
 pub fn foot(ui: &mut egui::Ui, buttons: &[(&str, Kind, bool)], enter: bool) -> Foot {
     ui.add_space(14.0);

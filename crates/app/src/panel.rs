@@ -56,7 +56,10 @@ fn wip(ui: &mut egui::Ui, st: &mut TabUi, snap: &RepoSnapshot, open: Open, actio
             let n = snap.unstaged.len() + snap.staged.len();
             ui.label(RichText::new(tf!("{n} file changes on", n)).size(14.0));
             if let Some(b) = &snap.head_branch {
-                ui.label(RichText::new(format!(" {b} ")).size(13.0).color(theme::c().text_strong).background_color(theme::c().accent.gamma_multiply(0.5)));
+                let name = RichText::new(format!(" {b} ")).size(13.0).color(theme::c().text_strong).background_color(theme::c().accent.gamma_multiply(0.5));
+                ui.add(egui::Label::new(name).truncate());
+            } else {
+                ui.label(RichText::new(t("(detached)")).size(13.0).color(theme::c().text_dim));
             }
         });
     });
@@ -72,6 +75,8 @@ fn wip(ui: &mut egui::Ui, st: &mut TabUi, snap: &RepoSnapshot, open: Open, actio
                 if trash.clicked() {
                     actions.push(Action::Dialog(Dialog::DiscardAll { backup: true }));
                 }
+                // Without it the bin looks like the icon of the button next to it.
+                ui.separator();
             }
         });
         let (conflicted, rest) = snap.unstaged.split_at(snap.conflicts());
@@ -164,7 +169,7 @@ fn toolbar_row(ui: &mut egui::Ui, st: &mut TabUi, lists: &[&[FileChange]], extra
 
 fn commit_box(ui: &mut egui::Ui, st: &mut TabUi, snap: &RepoSnapshot, actions: &mut Vec<Action>) {
     let was_amend = st.amend;
-    ui.checkbox(&mut st.amend, RichText::new(t("Amend previous commit")).size(14.0));
+    ui.add_enabled_ui(snap.head_id.is_some(), |ui| ui.checkbox(&mut st.amend, RichText::new(t("Amend previous commit")).size(14.0)));
     if st.amend != was_amend {
         if st.amend {
             // Son commit'in mesajı gelir; yazılmış taslak saklanır.
@@ -434,6 +439,7 @@ fn file_row(
     let (icon, color) = change_icon(f.change);
     let mut row = Row::new(name, SIZE);
     row.depth = depth;
+    row.tip = false;
     row.icon = icon;
     row.icon_color = color;
     if selected {
@@ -462,7 +468,7 @@ fn file_row(
             item(ui, t("Take theirs"), Action::Op(Op::TakeSide { path: f.path.clone(), ours: false }));
             item(ui, t("Mark as resolved (stage)"), Action::Op(Op::Stage(path.clone())));
         }
-        if stage.is_some() {
+        if stage.is_some() && f.change != Change::Deleted {
             item(ui, t("Open file"), Action::OpenFile(f.path.clone()));
         }
         if stage.is_some() && f.change != Change::Conflicted {
@@ -514,6 +520,8 @@ fn file_row(
         let p = ui.painter();
         p.rect_filled(btn_rect, 4.0, if btn.hovered() { theme::c().border } else { theme::c().panel_hi });
         p.text(btn_rect.center(), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(12.5), theme::c().text);
+        // Staging is how git records that a conflict is resolved, whatever the file still holds.
+        let btn = if f.change == Change::Conflicted { btn.on_hover_text(t("Mark as resolved (stage)")) } else { btn };
         if btn.clicked() {
             actions.push(Action::Op(op));
         }

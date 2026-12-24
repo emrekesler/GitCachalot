@@ -364,6 +364,8 @@ fn style(ctx: &egui::Context) {
         v.override_text_color = Some(p.text);
         v.widgets.noninteractive.bg_stroke.color = p.border;
         v.widgets.inactive.weak_bg_fill = p.panel_hi;
+        // The box of an empty checkbox or radio button; egui's gray hardly shows on the light panels.
+        v.widgets.inactive.bg_fill = p.border.blend(p.text_disabled.gamma_multiply(0.35));
         v.widgets.hovered.weak_bg_fill = p.toolbar_hover;
         // egui hover/basılıyken düğmeyi 1 px büyütür; sabit yerleştirilen düğmeler zıplıyordu.
         v.widgets.hovered.expansion = 0.0;

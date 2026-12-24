@@ -38,6 +38,8 @@ pub struct DiffView {
     /// History/Blame'e geçmeden önceki (kaynak, yol); Diff'e dönünce geri yüklenir.
     origin: Option<(DiffSource, String)>,
     pub history: Option<Vec<HistoryEntry>>,
+    /// Why the history or blame couldn't be loaded, shown in place of it; choosing the view again retries.
+    failed: Option<(Mode, String)>,
     hist_sel: Option<usize>,
     blame: Option<(Vec<BlameLine>, Vec<Spans>)>,
     pub source: DiffSource,
@@ -109,6 +111,7 @@ impl DiffView {
             mode: Mode::Diff,
             origin: None,
             history: None,
+            failed: None,
             hist_sel: None,
             blame: None,
             source,
@@ -186,6 +189,17 @@ impl DiffView {
         self.content_changed();
     }
 
+    pub fn set_failed(&mut self, mode: Mode, error: String) {
+        self.failed = Some((mode, error));
+    }
+
+    /// Draws the error of this view if it couldn't be loaded.
+    fn show_failed(&self, ui: &mut egui::Ui) -> bool {
+        let Some((_, e)) = self.failed.as_ref().filter(|(mode, _)| *mode == self.mode) else { return false };
+        egui::Frame::NONE.inner_margin(10).show(ui, |ui| ui.label(RichText::new(e).color(theme::c().red)));
+        true
+    }
+
     fn content_changed(&mut self) {
         self.version += 1;
         self.visible = 0..0;
@@ -250,6 +264,7 @@ impl DiffView {
         if self.mode == Mode::Diff && mode != Mode::Diff {
             self.origin = Some((self.source, self.path.clone()));
         }
+        self.failed = None;
         match mode {
             Mode::Diff => {
                 if let Some((s, p)) = self.origin.take() {
@@ -375,7 +390,12 @@ pub fn show(ui: &mut egui::Ui, dv: &mut DiffView, actions: &mut Vec<Action>) {
                 .frame(Frame::NONE.fill(theme::c().panel))
                 .show(ui, |ui| history_list(ui, dv, actions));
             if dv.hist_sel.is_none() {
-                let msg = if dv.history.is_none() { t("Loading…") } else { t("Pick a commit on the left") };
+                let msg = match &dv.history {
+                    None if matches!(dv.failed, Some((Mode::History, _))) => t("Couldn't load the file history"),
+                    None => t("Loading…"),
+                    Some(h) if h.is_empty() => t("This file isn't in any commit yet"),
+                    Some(_) => t("Pick a commit on the left"),
+                };
                 ui.centered_and_justified(|ui| ui.label(RichText::new(msg).color(theme::c().text_dim)));
                 return;
             }
@@ -522,8 +542,8 @@ fn apply_partial(dv: &DiffView, scope: Scope, discard: bool, actions: &mut Vec<A
     }
 }
 
-fn icon_button(ui: &mut egui::Ui, icon: &str, tip: &str) -> bool {
-    let r = ui.button(icon).on_hover_text(tip);
+fn icon_button(ui: &mut egui::Ui, icon: &str, tip: &str, enabled: bool) -> bool {
+    let r = ui.add_enabled(enabled, egui::Button::new(icon)).on_hover_text(tip);
     crate::rows::name(&r, tip);
     r.clicked()
 }
@@ -581,10 +601,11 @@ fn header(ui: &mut egui::Ui, dv: &mut DiffView, actions: &mut Vec<Action>) {
         }
         if dv.mode != Mode::Blame {
             ui.separator();
-            if icon_button(ui, theme::icons::ARROW_DOWN, t("Next change")) {
+            let any = !dv.blocks.is_empty() && !dv.loading;
+            if icon_button(ui, theme::icons::ARROW_DOWN, t("Next change"), any) {
                 dv.step(true);
             }
-            if icon_button(ui, theme::icons::ARROW_UP, t("Previous change")) {
+            if icon_button(ui, theme::icons::ARROW_UP, t("Previous change"), any) {
                 dv.step(false);
             }
             ui.separator();
@@ -693,13 +714,16 @@ fn horizontal_scroll(ui: &egui::Ui, dv: &mut DiffView, view: Rect, code_left: f3
         dv.hscroll = (dv.hscroll + resp.drag_delta().x * max / (track.width() - thumb_w)).clamp(0.0, max);
     }
     let x = track.left() + (track.width() - thumb_w) * dv.hscroll / max;
-    let color = if resp.hovered() || resp.dragged() { theme::c().text_dim } else { Color32::from_white_alpha(50) };
+    let color = if resp.hovered() || resp.dragged() { theme::c().text_dim } else { theme::c().text_dim.gamma_multiply(0.45) };
     ui.painter().rect_filled(Rect::from_min_size(pos2(x, track.top()), vec2(thumb_w, track.height())), 3.0, color);
 }
 
 /// Dosyanın commit geçmişi; tıklanan commit'teki değişiklik sağda gösterilir.
 fn history_list(ui: &mut egui::Ui, dv: &mut DiffView, actions: &mut Vec<Action>) {
     let Some(history) = &dv.history else {
+        if dv.show_failed(ui) {
+            return;
+        }
         ui.centered_and_justified(|ui| ui.spinner());
         return;
     };
@@ -718,8 +742,8 @@ fn history_list(ui: &mut egui::Ui, dv: &mut DiffView, actions: &mut Vec<Action>)
             let x = rect.left() + 10.0;
             p.text(pos2(x, rect.top() + 13.0), Align2::LEFT_CENTER, &e.summary, FontId::proportional(13.5), theme::c().text);
             let meta = format!("{} · {} · {}", e.author, theme::fmt_time(e.time), short(e.id));
-            p.text(pos2(x, rect.top() + 31.0), Align2::LEFT_CENTER, meta, FontId::proportional(11.5), theme::c().text_dim);
-            if resp.clicked() {
+            p.text(pos2(x, rect.top() + 31.0), Align2::LEFT_CENTER, &meta, FontId::proportional(11.5), theme::c().text_dim);
+            if resp.on_hover_text(format!("{}\n{meta}", e.summary)).clicked() {
                 pick = Some(k);
             }
         }
@@ -741,6 +765,9 @@ fn blame_view(ui: &mut egui::Ui, dv: &mut DiffView) {
     const INFO_W: f32 = 300.0;
     let jump = dv.reveal_match(ui);
     let Some((lines, spans)) = &dv.blame else {
+        if dv.show_failed(ui) {
+            return;
+        }
         ui.centered_and_justified(|ui| ui.spinner());
         return;
     };
@@ -770,7 +797,7 @@ fn blame_view(ui: &mut egui::Ui, dv: &mut DiffView) {
                 p.text(pos2(info.right() - 10.0, rect.center().y), Align2::RIGHT_CENTER, short(l.id), FontId::monospace(11.0), theme::c().text_dim);
             }
             if resp.hovered() {
-                p.rect_filled(rect.with_min_x(info.right()), 0.0, Color32::from_white_alpha(6));
+                p.rect_filled(rect.with_min_x(info.right()), 0.0, theme::c().text.gamma_multiply(0.05));
             }
             let font = FontId::monospace(11.5);
             p.text(pos2(info.right() + 44.0, rect.center().y), Align2::RIGHT_CENTER, (i + 1).to_string(), font, theme::c().text_dim);
@@ -906,7 +933,7 @@ fn hatch(p: &Painter, r: Rect) {
     let h = r.height();
     let mut x = r.left() - h;
     while x < r.right() {
-        p.line_segment([pos2(x, r.bottom()), pos2(x + h, r.top())], Stroke::new(1.0, Color32::from_white_alpha(14)));
+        p.line_segment([pos2(x, r.bottom()), pos2(x + h, r.top())], Stroke::new(1.0, theme::c().text_dim.gamma_multiply(0.15)));
         x += 7.0;
     }
 }

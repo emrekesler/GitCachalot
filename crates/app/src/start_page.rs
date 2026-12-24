@@ -172,7 +172,7 @@ fn recent_row(ui: &mut egui::Ui, path: &Path, open: bool) -> Option<StartAction>
     let path_text = clip.layout_job(job);
     if !exists { clip.hline(x..=x+path_text.size().x, y+10.0, egui::Stroke::new(1.0,c.text_dim)); }
     clip.galley(pos2(x, y + 10.0 - path_text.size().y * 0.5), path_text, c.text_dim);
-    let resp = resp.on_hover_text(path.to_string_lossy());
+    let resp = resp.on_hover_text(if exists { path.to_string_lossy().into_owned() } else { format!("{}\n{}", path.display(), t("Folder not found")) });
     let resp = if exists { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp };
     let mut action = (exists && resp.clicked()).then(|| StartAction::Open(path.to_owned()));
     resp.context_menu(|ui| {

@@ -98,7 +98,7 @@ pub enum SettingsAction {
 pub fn show(ui: &mut egui::Ui, page: &mut SettingsPage, config: &mut Config, has_token: bool) -> Vec<SettingsAction> {
     let mut out = Vec::new();
     page.profile = page.profile.min(config.profiles.len() - 1);
-    if !egui::Popup::is_any_open(ui.ctx()) && ui.memory(|m| m.focused().is_none()) && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+    if !egui::Popup::is_any_open(ui.ctx()) && ui.memory(|m| m.focused().is_none() && m.top_modal_layer().is_none()) && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
         out.push(SettingsAction::Exit);
     }
     let rail = (ui.available_width() * 0.23).clamp(198.0, 246.0);

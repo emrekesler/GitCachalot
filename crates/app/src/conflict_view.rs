@@ -29,6 +29,21 @@ impl ConflictView {
         Self { path, segments, choices, output, edited: false, scroll_to: Some(0) }
     }
 
+    /// Whether closing it would lose a choice or an edit.
+    pub fn unsaved(&self) -> bool {
+        self.edited || self.choices.iter().any(|c| c.ours || c.theirs)
+    }
+
+    fn choose_all(&mut self, choice: Choice) {
+        self.choices.fill(choice);
+        self.regenerate();
+    }
+
+    #[cfg(test)]
+    pub fn choose_all_ours(&mut self) {
+        self.choose_all(Choice { ours: true, theirs: false });
+    }
+
     fn regenerate(&mut self) {
         self.output = resolve(&self.segments, &self.choices);
         self.edited = false;
@@ -44,9 +59,6 @@ pub fn show(ui: &mut egui::Ui, cv: &mut ConflictView, actions: &mut Vec<Action>)
         .frame(Frame::NONE.fill(theme::c().panel).inner_margin(Margin::symmetric(10, 6)))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new(icons::WARNING).color(theme::c().yellow));
-                ui.label(RichText::new(&cv.path).strong());
-                ui.label(RichText::new(format!("  {}", tf!("{done}/{total} conflicts chosen", done, total))).color(theme::c().text_dim));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let x = ui.button(icons::X).on_hover_text(t("Close"));
                     crate::rows::name(&x, t("Close"));
@@ -61,10 +73,16 @@ pub fn show(ui: &mut egui::Ui, cv: &mut ConflictView, actions: &mut Vec<Action>)
                     ui.separator();
                     for (label, ours, theirs) in [(t("All theirs"), false, true), (t("All ours"), true, false)] {
                         if ui.button(label).clicked() {
-                            cv.choices.iter_mut().for_each(|c| *c = Choice { ours, theirs });
-                            cv.regenerate();
+                            cv.choose_all(Choice { ours, theirs });
                         }
                     }
+                    // Last, so that a long path is cut instead of running under the buttons.
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.label(RichText::new(icons::WARNING).color(theme::c().yellow));
+                        let count = RichText::new(tf!("{done}/{total} conflicts chosen", done, total)).color(theme::c().text_dim);
+                        ui.label(count);
+                        ui.add(egui::Label::new(RichText::new(&cv.path).strong()).truncate());
+                    });
                 });
             });
         });

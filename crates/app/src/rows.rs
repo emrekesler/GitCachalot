@@ -1,5 +1,6 @@
 //! Sol panel ve dosya ağacında ortak kullanılan, GitKraken tarzı tam genişlik satır.
 
+use eframe::egui::text::{LayoutJob, TextWrapping};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Rect, Response, Sense};
 
 use crate::theme::{self, icons};
@@ -23,6 +24,15 @@ pub struct Row<'a> {
     pub size: f32,
     /// Sürüklenebilir satırlar (branch) için `click_and_drag`.
     pub sense: Sense,
+    /// Show the whole text on hover when it doesn't fit; off for rows that have a tooltip of their own.
+    pub tip: bool,
+}
+
+/// Lays out a single line, cut with "…" at `width`.
+fn one_line(p: &egui::Painter, text: &str, font: FontId, color: Color32, width: f32) -> std::sync::Arc<egui::Galley> {
+    let mut job = LayoutJob::simple_singleline(text.to_owned(), font, color);
+    job.wrap = TextWrapping { max_width: width.max(0.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+    p.layout_job(job)
 }
 
 /// Names something drawn by hand, or a button that shows only an icon, for screen readers and UI tests.
@@ -46,6 +56,7 @@ impl<'a> Row<'a> {
             height: size + 10.0,
             size,
             sense: Sense::click(),
+            tip: true,
         }
     }
 
@@ -76,15 +87,54 @@ impl<'a> Row<'a> {
         }
         let mut right_x = rect.right() - 8.0;
         for (text, color) in self.right.iter().rev() {
-            let r = p.text(pos2(right_x, y), Align2::RIGHT_CENTER, text, FontId::proportional(self.size - 1.0), *color);
-            right_x = r.left() - 6.0;
+            // A label can be a branch name; it leaves at least half of the row to the text.
+            let label = one_line(&p, text, FontId::proportional(self.size - 1.0), *color, rect.width() * 0.5);
+            right_x -= label.size().x;
+            p.galley(pos2(right_x, y - label.size().y / 2.0), label, *color);
+            right_x -= 6.0;
         }
         let clip = p.with_clip_rect(Rect::from_x_y_ranges(x..=right_x, rect.y_range()));
-        let mut after_x = clip.text(pos2(x, y), Align2::LEFT_CENTER, self.text, font, self.text_color).right() + 10.0;
+        let galley = one_line(&clip, self.text, font, self.text_color, right_x - x);
+        let cut = galley.elided;
+        let mut after_x = x + galley.size().x + 10.0;
+        clip.galley(pos2(x, y - galley.size().y / 2.0), galley, self.text_color);
         for (text, color) in &self.after {
             after_x = clip.text(pos2(after_x, y), Align2::LEFT_CENTER, text, FontId::proportional(self.size - 1.0), *color).right() + 8.0;
         }
         name(&resp, self.text);
-        resp
+        if cut && self.tip { resp.on_hover_text(self.text) } else { resp }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_that_does_not_fit_is_shown_whole_on_hover() {
+        let long = "feature/a-branch-name-that-is-far-too-long-for-the-panel";
+        let shown = |text: &str, tip: bool| {
+            let ctx = egui::Context::default();
+            ctx.global_style_mut(|s| s.interaction.tooltip_delay = 0.0);
+            let mut open = false;
+            for _ in 0..6 {
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(180.0, 400.0))),
+                    events: vec![egui::Event::PointerMoved(pos2(60.0, 12.0))],
+                    ..Default::default()
+                };
+                ctx.run_ui(input, |ui| {
+                    let mut row = Row::new(text, 13.0);
+                    row.tip = tip;
+                    let r = row.show(ui);
+                    open = r.is_tooltip_open();
+                })
+                .drop_without_applying_deltas();
+            }
+            open
+        };
+        assert!(shown(long, true));
+        assert!(!shown("main", true));
+        assert!(!shown(long, false), "the row has its own tooltip");
     }
 }
