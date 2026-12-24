@@ -7,6 +7,7 @@ use gc_git::{Branch, Oid, Op, RefKind, RepoSnapshot};
 
 use crate::app::{branch_dnd, Action, Dialog, DragBranch, DragSection, TabUi, TAGS_SECTION};
 use crate::compare;
+use crate::remote_status::Failing;
 use crate::rows::Row;
 use crate::theme::{self, icons};
 use crate::github::{self, PullRequest};
@@ -18,6 +19,8 @@ use crate::upstream::UpstreamDialog;
 struct Cx<'a> {
     snap: &'a RepoSnapshot,
     prs: &'a [PullRequest],
+    /// Set while the last fetch of a remote failed.
+    fetch_error: Option<Failing<'a>>,
 }
 
 impl Cx<'_> {
@@ -35,8 +38,8 @@ impl Cx<'_> {
 const SIZE: f32 = 13.0;
 
 #[allow(clippy::too_many_arguments)]
-pub fn show(ui: &mut egui::Ui, snap: &RepoSnapshot, prs: &[PullRequest], prs_error: Option<&str>, fetch_error: Option<&str>, selected: Option<Oid>, st: &mut TabUi, actions: &mut Vec<Action>) {
-    let cx = Cx { snap, prs };
+pub fn show(ui: &mut egui::Ui, snap: &RepoSnapshot, prs: &[PullRequest], prs_error: Option<&str>, fetch_error: Option<Failing>, selected: Option<Oid>, st: &mut TabUi, actions: &mut Vec<Action>) {
+    let cx = Cx { snap, prs, fetch_error };
     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
     let f = st.filter.to_lowercase();
     let filtering = !f.is_empty();
@@ -307,6 +310,10 @@ fn remote_tree(
         row.caret = Some(open);
         row.tip = false;
         row.icon = if is_github { icons::GITHUB_LOGO } else { icons::CLOUD };
+        // With the note below folded away, the row itself says it.
+        if !open && cx.fetch_error.is_some_and(|f| f.has(remote)) {
+            row.right.push((t("not updating").into(), theme::c().orange));
+        }
         let r = row.show(ui);
         if r.clicked() && !filtering {
             st.toggle(&key);
@@ -315,6 +322,9 @@ fn remote_tree(
             r.on_hover_text(url).context_menu(|ui| remote_menu(ui, snap, remote, url, actions));
         }
         if open {
+            if let Some(f) = cx.fetch_error.filter(|_| !filtering) {
+                f.note(ui, remote, actions);
+            }
             let children = list.iter().map(|b| (remote_leaf(&b.name, remote), *b));
             branch_tree(ui, st, &key, children, 1, filtering, cx, actions);
         }
@@ -498,7 +508,7 @@ pub fn tag_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, name: &str, target: Oid,
 }
 
 #[allow(clippy::too_many_arguments)]
-fn section_header(ui: &mut egui::Ui, st: &mut TabUi, key: &str, icon: &str, title: &str, count: usize, filtering: bool, warning: Option<&str>) -> egui::Response {
+fn section_header(ui: &mut egui::Ui, st: &mut TabUi, key: &str, icon: &str, title: &str, count: usize, filtering: bool, warning: Option<Failing>) -> egui::Response {
     let top = ui.cursor().top();
     // Full-width band: top-level folders share the header's indent and would look like sections.
     let band = egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=top + HEADER_H);
@@ -513,11 +523,11 @@ fn section_header(ui: &mut egui::Ui, st: &mut TabUi, key: &str, icon: &str, titl
     row.sense = egui::Sense::click_and_drag();
     row.right.push((count, theme::c().text_dim));
     if warning.is_some() {
-        row.after.push((icons::WARNING.into(), theme::c().red));
+        row.after.push((t("not updating").into(), theme::c().orange));
     }
     let mut r = row.show(ui);
-    if let Some(error) = warning {
-        r = r.on_hover_text(format!("{}\n\n{error}", t("Auto fetch failed, so remote branches may be out of date.")));
+    if let Some(failing) = warning {
+        r = r.on_hover_text(failing.summary());
     }
     if r.clicked() && !filtering {
         st.toggle(key);
@@ -1043,6 +1053,9 @@ mod tests {
         let names: Vec<_> = super::sorted_tags(&snap).into_iter().map(|(name, _)| name).collect();
         assert_eq!(names, ["v2", "v1"]);
 
+        let mut status = crate::remote_status::RemoteStatus::default();
+        status.record(&["origin".into()], Some("offline"), 0);
+        let remotes = [("origin".to_owned(), String::new())];
         let ctx = egui::Context::default();
         let mut st = super::TabUi::default();
         assert!(!st.is_open(super::TAGS_SECTION), "varsayılan kapalı");
@@ -1052,7 +1065,7 @@ mod tests {
             }
             assert_eq!(st.is_open(super::TAGS_SECTION), open);
             for _ in 0..2 {
-                ctx.run_ui(egui::RawInput::default(), |ui| super::show(ui, &snap, &[], None, Some("offline"), None, &mut st, &mut Vec::new()))
+                ctx.run_ui(egui::RawInput::default(), |ui| super::show(ui, &snap, &[], None, status.failing(&remotes), None, &mut st, &mut Vec::new()))
                     .drop_without_applying_deltas();
             }
         }

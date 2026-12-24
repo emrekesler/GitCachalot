@@ -77,7 +77,7 @@ Open a file from the selected commit to compare both versions side by side. Here
 - **Profiles** — separate work and personal profiles, each with its own open tabs, commit identity, SSH key, GitHub account and Bitbucket Cloud account.
 - **GitHub and Bitbucket Cloud** — list open pull requests, see badges on branches, create pull requests, and open a commit’s page or copy its link. Tokens live in the OS keychain.
 - **Workspaces** — point at a folder and every repository inside it is listed on the start page.
-- **Auto fetch** — the open repository is fetched in the background; choose how often, or turn it off, in Settings.
+- **Auto fetch** — the open repository is fetched in the background; choose how often, or turn it off, in Settings. If a remote can't be fetched, the sidebar says why and how old its branches are.
 - **Live updates** — the working tree is watched; changes show up without refreshing.
 - **Import from GitKraken** — bring over open tabs, recent repositories and git identity.
 - **Automatic updates** — new versions are downloaded, signature-checked and installed from inside the app.

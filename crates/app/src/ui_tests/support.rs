@@ -191,8 +191,10 @@ impl Home {
         let dir = system::config_dir().unwrap().join("GitCachalot");
         std::fs::create_dir_all(&dir).unwrap();
         let paths: Vec<_> = repos.iter().map(|r| format!("{:?}", r.dir.to_str().unwrap())).collect();
+        // Nothing happens in the background unless a test asks for it.
+        let fetch = if settings.contains("auto_fetch_minutes") { "" } else { "auto_fetch_minutes = 0\n" };
         let text = format!(
-            "active = 0\nlanguage = \"en\"\nauto_fetch_minutes = 0\n{settings}\n\
+            "active = 0\nlanguage = \"en\"\n{fetch}{settings}\n\
              [[profiles]]\nid = \"work\"\nname = \"Work\"\ngit_name = \"Tester\"\ngit_email = \"tester@example.com\"\nopen_repos = [{}]\n\
              [[profiles]]\nid = \"personal\"\nname = \"Personal\"\n",
             paths.join(", ")

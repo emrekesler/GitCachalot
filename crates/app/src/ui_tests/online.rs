@@ -138,6 +138,31 @@ fn manage_remotes() {
 }
 
 #[test]
+fn a_remote_that_cannot_be_fetched_says_why() {
+    let home = Home::new();
+    let repo = Repo::new("unreachable").with_origin();
+    let bare = repo.bare();
+    let away = bare.with_extension("away");
+    std::fs::rename(&bare, &away).unwrap();
+    // The background fetch fails: no error window, only a note at the remote.
+    let mut app = home.open_with(&[&repo], "auto_fetch_minutes = 60");
+    app.wait("the note", |a| a.mentions("There is no repository at this address, or your account has no access to it."));
+    app.sees("Its branches may be out of date.");
+    assert!(app.state().status().is_none());
+    app.click_at(At::Sidebar, "Copy error");
+    assert!(app.copied().contains("does not appear to be a git repository"));
+
+    // Closed, the remote still shows it; a fetch that works takes it away.
+    app.click_at(At::Sidebar, "origin");
+    app.sees_not("Its branches may be out of date.");
+    app.click_at(At::Sidebar, "origin");
+    std::fs::rename(&away, &bare).unwrap();
+    app.click_at(At::Sidebar, "Fetch again");
+    app.done("Fetch origin done");
+    app.sees_not("Its branches may be out of date.");
+}
+
+#[test]
 fn check_out_and_delete_a_remote_branch() {
     let home = Home::new();
     let repo = Repo::new("remote-branch").with_origin();

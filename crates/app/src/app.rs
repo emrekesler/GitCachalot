@@ -20,6 +20,7 @@ use crate::github::{self, PrRequest};
 use crate::{oauth, bitbucket, hosting::{self, Host}};
 use crate::gk_import::{self, GkProfile};
 use crate::profile::{self, Config, Profile, UiState, Workspace};
+use crate::remote_status::RemoteStatus;
 use crate::avatar::Avatars;
 use crate::settings::{self, Section, SettingsAction, SettingsPage};
 use crate::start_page::{self, StartAction, StartCtx, WsView};
@@ -252,8 +253,8 @@ pub struct RepoTab {
     pub redo: Vec<UndoEntry>,
     pr_generation: u64,
     last_fetch: Option<std::time::Instant>,
-    /// Why the last background fetch failed; shown on the REMOTE header until a fetch succeeds.
-    fetch_error: Option<String>,
+    /// Which remotes the last fetch couldn't update; shown in the REMOTE section until a fetch succeeds.
+    remote_status: RemoteStatus,
     /// Held by network operations, so a fetch in the background and the user's pull or push don't collide.
     network: Arc<std::sync::Mutex<()>>,
     /// Desteklenen remote için açık PR'lar; alınamadıysa sebebi.
@@ -284,6 +285,10 @@ impl RepoTab {
         }
     }
 
+    fn remote_names(&self) -> Vec<String> {
+        self.snap.iter().flat_map(|s| s.remotes.iter().map(|(name, _)| name.clone())).collect()
+    }
+
     fn name(&self) -> String {
         match &self.snap {
             Some(s) => s.name.clone(),
@@ -308,7 +313,7 @@ enum Msg {
     Blame { tab: u64, file: String, result: Result<(Vec<gc_git::BlameLine>, Vec<crate::highlight::Spans>), String> },
     /// Clone veya init bitti; başarılıysa repo sekmede açılır.
     RepoReady { path: PathBuf, result: Result<(), String> },
-    AutoFetched { tab: u64, error: Option<String> },
+    AutoFetched { tab: u64, remotes: Vec<String>, error: Option<String> },
     /// Dosya izleyicisi: repoda değişiklik oldu.
     Changed { tab: u64 },
     /// Workspace klasörü tarandı.
@@ -478,7 +483,7 @@ impl GcApp {
             prs_error: None,
             pr_generation: 0,
             last_fetch: None,
-            fetch_error: None,
+            remote_status: RemoteStatus::default(),
             network: Arc::default(),
             ui: TabUi::default(),
         });
@@ -1001,13 +1006,13 @@ impl GcApp {
         });
     }
 
-    /// Fetches the open tab's repo when its interval has passed. A failure (offline, not signed in) only marks the
-    /// REMOTE header. The file watcher refreshes the view.
+    /// Fetches the open tab's repo when its interval has passed. A failure (offline, not signed in) is only
+    /// noted in the REMOTE section. The file watcher refreshes the view.
     fn auto_fetch(&mut self, ctx: &egui::Context) {
         let every = std::time::Duration::from_secs(60 * u64::from(self.config.auto_fetch_minutes));
         let Some(t) = self.tabs.get_mut(self.active) else { return };
         if every.is_zero() {
-            t.fetch_error = None;
+            t.remote_status.clear();
         }
         if every.is_zero() || self.start_active || t.busy.is_some() || t.snap.as_deref().is_none_or(|s| s.remotes.is_empty()) {
             return;
@@ -1022,12 +1027,13 @@ impl GcApp {
         t.last_fetch = Some(std::time::Instant::now());
         ctx.request_repaint_after(every);
         let (tab, path, network) = (t.id, t.workdir(), t.network.clone());
+        let remotes = t.remote_names();
         let (tx, ctx) = (self.tx.clone(), ctx.clone());
         std::thread::spawn(move || {
             // Already talking to the remote: the next round will do.
             if let Ok(_lock) = network.try_lock() {
                 let error = gc_git::run_op(&path, &env, &Op::Fetch).err().map(|e| e.message);
-                let _ = tx.send(Msg::AutoFetched { tab, error });
+                let _ = tx.send(Msg::AutoFetched { tab, remotes, error });
                 ctx.request_repaint();
             }
         });
@@ -1196,11 +1202,19 @@ impl GcApp {
                     self.tabs[i].busy = None;
                     self.tabs[i].overlay = None;
                     let before = self.tabs[i].before.take();
+                    let fetched = match &op {
+                        Op::Fetch => self.tabs[i].remote_names(),
+                        Op::FetchRemote(name) => vec![name.clone()],
+                        _ => Vec::new(),
+                    };
+                    let error = result.as_ref().err().map(|e| e.message.as_str());
+                    self.tabs[i].remote_status.record(&fetched, error, chrono::Utc::now().timestamp());
                     match result {
                         Ok(_) => {
                             let t = &mut self.tabs[i];
-                            if matches!(op, Op::Fetch) {
-                                t.fetch_error = None;
+                            // The connection works again, or the address was corrected: check the failed remotes now.
+                            if t.snap.as_deref().is_some_and(|s| t.remote_status.failing(&s.remotes).is_some()) && (op.network() || matches!(op, Op::EditRemote { .. })) {
+                                t.last_fetch = None;
                             }
                             // Their conflicts are gone; a resolution still open could only be saved over the restored file.
                             if stops_operation(&op) {
@@ -1271,9 +1285,9 @@ impl GcApp {
                     }
                     Err(e) => self.status = Some((e, true)),
                 },
-                Msg::AutoFetched { tab, error } => {
+                Msg::AutoFetched { tab, remotes, error } => {
                     if let Some(i) = self.tab_index(tab) {
-                        self.tabs[i].fetch_error = error;
+                        self.tabs[i].remote_status.record(&remotes, error.as_deref(), chrono::Utc::now().timestamp());
                     }
                 }
                 Msg::Changed { tab } => {
@@ -3026,7 +3040,7 @@ impl eframe::App for GcApp {
                     .default_size(242.0)
                     .size_range(180.0..=(win_w * 0.3).max(200.0))
                     .frame(Frame::NONE.fill(theme::c().panel))
-                    .show_collapsible(ui, &mut !hide_tree, |ui| sidebar::show(ui, &snap, &tab.prs, tab.prs_error.as_deref(), tab.fetch_error.as_deref(), tab.selected, &mut tab.ui, &mut actions));
+                    .show_collapsible(ui, &mut !hide_tree, |ui| sidebar::show(ui, &snap, &tab.prs, tab.prs_error.as_deref(), tab.remote_status.failing(&snap.remotes), tab.selected, &mut tab.ui, &mut actions));
                 egui::Panel::right("details")
                     .resizable(true)
                     .default_size(360.0)

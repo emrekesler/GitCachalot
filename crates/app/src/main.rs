@@ -18,6 +18,7 @@ mod graph_view;
 mod oauth;
 mod panel;
 mod profile;
+mod remote_status;
 mod rows;
 mod settings;
 mod sidebar;
