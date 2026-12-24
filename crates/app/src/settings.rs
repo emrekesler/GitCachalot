@@ -1,5 +1,5 @@
-//! Uygulama ve profil ayarları.
-//! Alanlar doğrudan `Config`'e yazılır, her değişiklikte kaydedilir.
+//! Application and profile settings.
+//! The fields are written directly to `Config` and saved on every change.
 
 use eframe::egui::{self, pos2, vec2, Align2, Rect, Stroke, Frame, Margin, RichText, Sense, TextEdit};
 
@@ -34,9 +34,9 @@ impl Section {
 
 pub struct SettingsPage {
     pub section: Section,
-    /// Düzenlenen profilin indeksi (aktif profil olmak zorunda değil).
+    /// Index of the profile being edited (not necessarily the active one).
     pub profile: usize,
-    /// GitHub'a bağlanırken girilen token.
+    /// The token entered when connecting to GitHub.
     pub token: String,
     pub connecting: bool,
     browser: Option<(Host, Arc<()>)>,
@@ -45,7 +45,7 @@ pub struct SettingsPage {
     bb_token: String,
     pub bb_connecting: bool,
     pub bb_error: Option<String>,
-    /// Silme onayı bekleyen profil.
+    /// The profile waiting for its deletion to be confirmed.
     pub confirm_delete: Option<usize>,
 }
 
@@ -77,9 +77,9 @@ impl SettingsPage {
 pub enum SettingsAction {
     Browser { host: Host, id: String, session: Weak<()> },
     Exit,
-    /// Config değişti, kaydedilmeli.
+    /// The config changed and must be saved.
     Changed,
-    /// Token'ı doğrula; geçerliyse profile bağla. `None`: anahtar deposundaki token'ı doğrula.
+    /// Verify the token and link it to the profile if it is valid. `None`: verify the one in the credential store.
     Connect { profile_id: String, token: Option<String> },
     Disconnect(String),
     ConnectBitbucket { id: String, email: String, token: String },
@@ -90,11 +90,11 @@ pub enum SettingsAction {
     OpenUrl(String),
     CheckUpdates,
     OpenThemesFolder,
-    /// Kullanıcıya hata olarak gösterilecek mesaj.
+    /// A message to show the user as an error.
     Failed(String),
 }
 
-/// `has_token`: düzenlenen profilin anahtar deposunda token'ı var mı.
+/// `has_token`: whether the profile being edited has a token in the credential store.
 pub fn show(ui: &mut egui::Ui, page: &mut SettingsPage, config: &mut Config, has_token: bool) -> Vec<SettingsAction> {
     let mut out = Vec::new();
     page.profile = page.profile.min(config.profiles.len() - 1);
@@ -285,7 +285,7 @@ fn general_section(ui: &mut egui::Ui, config: &mut Config, out: &mut Vec<Setting
     ui.add_space(14.0);
     heading(ui, t("Theme"));
     let current = config.theme.clone().unwrap_or_else(|| theme::BUILT_IN[0].0.to_owned());
-    // Beş tema: genişse tek sıra, değilse 3 + 2.
+    // Five themes: a single row if there is room, otherwise 3 + 2.
     let n = if ui.available_width() < 700.0 { 3 } else { theme::BUILT_IN.len() };
     for row in theme::BUILT_IN.chunks(n) {
         ui.horizontal(|ui| {
@@ -437,7 +437,7 @@ fn profile_section(ui: &mut egui::Ui, page: &mut SettingsPage, config: &mut Conf
     }
 }
 
-/// Commit'lerin hangi kimlikle atılacağı ve GitHub hesabıyla eşleşip eşleşmediği.
+/// Which identity commits are made with, and whether it matches the GitHub account.
 fn identity_note(ui: &mut egui::Ui, p: &crate::profile::Profile) {
     let (name, email) = (p.git_name.trim(), p.git_email.trim());
     if name.is_empty() || email.is_empty() {

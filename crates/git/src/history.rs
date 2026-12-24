@@ -1,4 +1,4 @@
-//! Dosya geçmişi (rename'leri takip ederek) ve blame.
+//! File history (following renames) and blame.
 
 use std::path::Path;
 
@@ -12,11 +12,11 @@ pub struct HistoryEntry {
     pub author: String,
     pub time: i64,
     pub summary: String,
-    /// Dosyanın o commit'teki yolu (rename öncesi farklı olabilir).
+    /// Path of the file in that commit (may differ before a rename).
     pub path: String,
 }
 
-/// `git log --follow`: libgit2'de rename takibi yok, bu yüzden CLI.
+/// `git log --follow`: libgit2 has no rename tracking, hence the CLI.
 /// `from`: the commit to start at (`None`: HEAD).
 pub fn file_history(repo: &Path, from: Option<Oid>, file: &str, limit: usize) -> Result<Vec<HistoryEntry>, String> {
     let from = from.map_or_else(|| "HEAD".to_owned(), |id| id.to_string());
@@ -53,11 +53,11 @@ pub struct BlameLine {
     pub author: String,
     pub time: i64,
     pub text: String,
-    /// Aynı commit'ten gelen satır grubunun ilk satırı (bilgi yalnız burada yazılır).
+    /// First line of a group of lines from the same commit (the details are written only here).
     pub first: bool,
 }
 
-/// `at` commit'indeki (yoksa HEAD) dosya içeriği ve her satırın son değiştiği commit.
+/// Content of the file in commit `at` (otherwise HEAD) and the commit that last changed each line.
 pub fn blame(repo_path: &Path, file: &str, at: Option<Oid>) -> Result<Vec<BlameLine>, git2::Error> {
     let repo = Repository::open(repo_path)?;
     let commit = match at {

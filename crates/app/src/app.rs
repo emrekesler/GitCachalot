@@ -1,7 +1,7 @@
-//! Uygulama durumu: profiller, repo sekmeleri, arka plan işleri ve diyaloglar.
+//! Application state: profiles, repository tabs, background jobs and dialogs.
 //!
-//! Git işleri UI thread'ini bloklamaz: her iş bir thread'de çalışır, sonucu kanal ile
-//! döner ve her karede işlenir. Sekme başına aynı anda tek yazma işi.
+//! Git operations don't block the UI thread: each job runs on its own thread, returns its result over a channel, and
+//! the results are handled every frame. Only one write job at a time per tab.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -39,15 +39,15 @@ use crate::{graph_view, panel, rebase_guard, rows, sidebar, theme};
 const INITIAL_COMMITS: usize = 2000;
 const PAGE_COMMITS: usize = 200;
 
-/// UI'dan gelen istekler; kare sonunda uygulanır.
+/// Requests from the UI; applied at the end of the frame.
 pub enum Action {
     Select(Oid),
-    /// Ctrl ile tıklama (`range: false`) seçime ekler/çıkarır; Shift ile (`range: true`) son seçilenden
-    /// bu commit'e kadar hepsini seçer.
+    /// A click with Ctrl (`range: false`) adds to or removes from the selection; with Shift (`range: true`) it
+    /// selects everything from the last selected commit up to this one.
     SelectMore { id: Oid, range: bool },
     /// Add this ref (`refs/heads/x`) to the ones in focus or take it out; `None` shows everything again.
     FocusBranch(Option<String>),
-    /// Seç ve graph'ı o satıra kaydır (sol panelden).
+    /// Select it and scroll the graph to its row (from the left panel).
     Reveal(Oid),
     Op(Op),
     /// Run an operation although the check raised this question about it.
@@ -60,11 +60,11 @@ pub enum Action {
     CloseConflict,
     /// Close the conflict view without saving, once the user agreed to lose what was chosen or typed in it.
     DropConflict,
-    /// Çözülmüş içeriği yaz ve stage'le.
+    /// Write the resolved content and stage it.
     SaveResolved { path: String, content: String },
     ReloadDiff,
     CloseDiff,
-    /// Açık diff'in dosyası için geçmiş / blame yükle.
+    /// Load the history / blame of the open diff's file.
     LoadHistory,
     OpenUrl(String),
     LoadBlame,
@@ -98,7 +98,7 @@ pub enum Action {
     Failed(String),
 }
 
-/// Sürüklenen (veya üstüne bırakılan) branch.
+/// The branch being dragged (or dropped onto).
 #[derive(Debug, Clone)]
 pub struct DragBranch {
     pub name: String,
@@ -112,7 +112,8 @@ pub struct DragSection {
     pub title: &'static str,
 }
 
-/// Branch sürükle-bırak: `can_start` ise sürükleme başlatır; başka branch bırakılınca seçenek penceresi.
+/// Branch drag and drop: `can_start` lets a drag begin here; dropping another branch opens the window with the
+/// choices.
 pub fn branch_dnd(ui: &egui::Ui, resp: &egui::Response, me: &DragBranch, can_start: bool, actions: &mut Vec<Action>) {
     if can_start && resp.drag_started() {
         resp.dnd_set_drag_payload(me.clone());
@@ -130,12 +131,12 @@ pub fn branch_dnd(ui: &egui::Ui, resp: &egui::Response, me: &DragBranch, can_sta
 
 pub enum Dialog {
     CreateTag { at: Oid, at_label: String, name: String, message: String },
-    /// `orphaned`: yalnız bu tag'in tuttuğu commit sayısı (hesaplanamadıysa `None`); `remote`: "oradan da sil" seçeneği için.
+    /// `orphaned`: number of commits only this tag holds (`None` if it couldn't be counted); `remote`: for the "also delete it there" option.
     ConfirmDeleteTag { name: String, orphaned: Option<usize>, remote: Option<String>, on_remote: bool },
-    /// Bir branch başka bir branch'in üstüne bırakıldı.
+    /// A branch was dropped onto another branch.
     DropBranch { source: DragBranch, target: DragBranch },
     CreateBranch { at: String, at_label: String, name: String, checkout: bool },
-    /// `upstream`: aynı adlı remote branch takip ediliyorsa adı; `untrack` yalnız o zaman sorulur.
+    /// `upstream`: its name if a remote branch of the same name is tracked; `untrack` is asked only then.
     RenameBranch { from: String, name: String, upstream: Option<String>, untrack: bool },
     Upstream(UpstreamDialog),
     ForcePush { set_upstream: Option<(String, String)> },
@@ -150,7 +151,7 @@ pub enum Dialog {
     AddWorktree { from: String, branch: String, must_create: bool, create: bool, name: String, folder: Option<String> },
     ConfirmRemoveWorktree { worktree: gc_git::Worktree, removal: gc_git::WorktreeRemoval },
     StashFile { path: String, message: String },
-    /// Geri alınamayan discard; `what` kullanıcıya gösterilir.
+    /// A discard that can't be undone; `what` is shown to the user.
     ConfirmDiscard { what: String, op: Op },
     /// Abort the merge, rebase… in progress, or skip the commit a rebase stopped at.
     ConfirmStop(Op),
@@ -158,10 +159,10 @@ pub enum Dialog {
     LeaveConflict { path: String, next: Option<Box<Action>> },
     /// `backup`: move the changes to the stash list instead of deleting them.
     DiscardAll { backup: bool },
-    /// `name`: `origin/x`; `only_here`: başka hiçbir branch ya da tag'de olmayan commit sayısı
-    /// (hesaplanamadıysa `None`); `tracking`: bu branch'i takip eden local branch'ler.
+    /// `name`: `origin/x`; `only_here`: number of commits that are on no other branch or tag (`None` if it couldn't
+    /// be computed); `tracking`: local branches that track this one.
     ConfirmDeleteRemoteBranch { name: String, remote: String, branch: String, expected: Oid, only_here: Option<usize>, tracking: Vec<String> },
-    /// `unpushed`: hiçbir remote'ta olmayan commit sayısı (hesaplanamadıysa `None`); silme her durumda tek adımda yapılır.
+    /// `unpushed`: number of commits that are on no remote (`None` if it couldn't be counted); deleting is a single step either way.
     ConfirmDeleteBranches { names: Vec<String>, unpushed: Option<usize> },
     /// Merged or orphaned local branches (or why they could not be read); the flag is whether the row is ticked.
     CleanupBranches(Result<Vec<(gc_git::StaleBranch, bool)>, String>),
@@ -170,9 +171,10 @@ pub enum Dialog {
     RevertMerge(RevertMerge),
     ChangeAuthor(ChangeAuthor),
     CreatePr { head: String, base: String, title: String, body: String, sending: bool },
-    /// Yeni (`edit: None`) ya da var olan workspace; `all_profiles` değilse yalnız aktif profilde görünür.
+    /// A new (`edit: None`) or an existing workspace; unless `all_profiles`, it is visible only in the active
+    /// profile.
     Workspace { edit: Option<usize>, name: String, folder: String, all_profiles: bool },
-    /// Yeni sürümü kurma onayı; güncellemenin kendisi `GcApp::update`'te durur.
+    /// Confirmation for installing a new version; the update itself is kept in `GcApp::update`.
     Update { version: String, notes: String },
     Clone { url: String, parent: String, sending: bool },
     /// The checked-out branch fell behind the one it came from.
@@ -199,17 +201,17 @@ pub struct TabUi {
     /// The list opened from "Add co-author".
     pub co_author: Option<panel::co_author::Picker>,
     pub amend: bool,
-    /// Amend açılmadan önce yazılmış (özet, açıklama); amend kapanınca geri gelir.
+    /// The (summary, description) written before amend was turned on; comes back when it is turned off.
     pub pre_amend: Option<(String, String)>,
-    /// Sağ panelde mesajı düzenlenen commit: (commit, özet, açıklama).
+    /// The commit whose message is being edited in the right panel: (commit, summary, description).
     pub edit_msg: Option<(Oid, String, String)>,
-    /// Dosya listesi düz yol görünümünde mi (varsayılan GitKraken gibi ağaç).
+    /// Whether the file list is shown as flat paths (the default is a tree, like GitKraken).
     pub path_view: bool,
-    /// Kapalı bölüm ve klasörlerin anahtarları; varsayılan her şey açık (TAGS hariç, bkz. `is_open`).
+    /// Keys of the closed sections and folders; everything is open by default (except TAGS, see `is_open`).
     pub collapsed: HashSet<String>,
-    /// Sol paneldeki bölümlerin bir önceki karedeki içerik yüksekliği (alan paylaştırma için).
+    /// Content height of the left panel's sections in the previous frame (for sharing out the space).
     pub section_h: [Option<f32>; 6],
-    /// Ayraç sürüklenerek kullanıcının verdiği bölüm yükseklikleri.
+    /// Section heights the user set by dragging the separators.
     pub section_user_h: [Option<f32>; 6],
     /// Keys of the sidebar sections in the order the user dragged them into; empty is the default order.
     pub section_order: Vec<String>,
@@ -217,7 +219,7 @@ pub struct TabUi {
 
 impl TabUi {
     pub fn is_open(&self, key: &str) -> bool {
-        // TAGS bölümü varsayılan olarak kapalı: kümede olması açık demek.
+        // The TAGS section is closed by default: being in the set means it is open.
         self.collapsed.contains(key) == (key == TAGS_SECTION)
     }
 
@@ -234,7 +236,7 @@ impl TabUi {
     }
 }
 
-/// Sol panelde varsayılan olarak kapalı gelen bölüm.
+/// The left panel section that starts out closed.
 pub const TAGS_SECTION: &str = "sec:tag";
 
 pub struct RepoTab {
@@ -248,13 +250,14 @@ pub struct RepoTab {
     /// Refs to show alone in the graph; the snapshot tells which ones it was loaded with.
     focused_refs: Vec<String>,
     pub busy: Option<String>,
-    /// Çalışma dizinini değiştiren iş sürerken repo görünümünü kapatan yükleniyor ekranının metni.
+    /// Text of the loading screen that covers the repository view while a job that changes the working directory
+    /// runs.
     pub overlay: Option<(&'static str, std::time::Instant)>,
     pub selected: Option<Oid>,
     pub details: Option<Arc<CommitDetails>>,
-    /// Birden çok commit seçiliyse hepsi (graph sırasıyla, yeniden eskiye); tek seçimde boş.
+    /// All selected commits when there is more than one (in graph order, newest first); empty for a single selection.
     pub multi: Vec<Oid>,
-    /// `multi`'nin birleşik değişikliği (en eskinin ebeveyninden en yeniye).
+    /// The combined change of `multi` (from the oldest one's parent to the newest one).
     pub multi_changes: Option<(Vec<Oid>, Arc<gc_git::Changes>)>,
     /// Two branches being compared; shown in the right panel instead of the selection.
     pub compare: Option<Compare>,
@@ -264,12 +267,12 @@ pub struct RepoTab {
     pub merge_parent: Option<(Oid, usize)>,
     /// The commit search bar, while it is open.
     pub search: Option<CommitSearch>,
-    /// Repo değişince yenileme bildirir; sekme kapanınca düşer ve izleme durur.
+    /// Asks for a refresh when the repository changes; dropped when the tab closes, which stops the watching.
     watcher: Option<gc_git::RepoWatcher>,
-    /// Arka plandayken repo değişti; sekme açılınca yenilenir.
+    /// The repository changed while in the background; it is refreshed when the tab is opened.
     stale: bool,
     pub ui: TabUi,
-    /// Ref değiştiren işlemin başlamadan önceki durumu; başarılı bitince undo'ya girer.
+    /// The state before an operation that changes refs started; goes into the undo list if it succeeds.
     before: Option<gc_git::RefState>,
     pub undo: Vec<UndoEntry>,
     pub redo: Vec<UndoEntry>,
@@ -285,18 +288,18 @@ pub struct RepoTab {
     rebase_key: Option<u64>,
     /// Waits for a moment when a popup doesn't get in the way.
     rebase_advice: Option<gc_git::RebaseAdvice>,
-    /// Desteklenen remote için açık PR'lar; alınamadıysa sebebi.
+    /// Open PRs of a supported remote, or the reason they couldn't be fetched.
     pub prs: Arc<Vec<github::PullRequest>>,
     pub prs_error: Option<String>,
 }
 
-/// Geri alınabilir bir işlem: öncesi/sonrası ref durumu.
+/// An operation that can be undone: the ref state before and after it.
 pub struct UndoEntry {
     label: String,
     before: gc_git::RefState,
     after: gc_git::RefState,
     soft: bool,
-    /// Rename ise Undo/Redo ref durumunu geri yazmak yerine yeniden adlandırır.
+    /// For a rename, Undo/Redo renames the branch again instead of writing the ref state back.
     rename: Option<gc_git::Rename>,
 }
 
@@ -346,18 +349,18 @@ enum Msg {
     Prs { tab: u64, generation: u64, result: Result<Vec<github::PullRequest>, String> },
     History { tab: u64, file: String, result: Result<Vec<gc_git::HistoryEntry>, String> },
     Blame { tab: u64, file: String, result: Result<(Vec<gc_git::BlameLine>, Vec<crate::highlight::Spans>), String> },
-    /// Clone veya init bitti; başarılıysa repo sekmede açılır.
+    /// A clone or init finished; if it succeeded, the repository opens in a tab.
     RepoReady { path: PathBuf, result: Result<(), String> },
     AutoFetched { tab: u64, remotes: Vec<String>, error: Option<String> },
-    /// Dosya izleyicisi: repoda değişiklik oldu.
+    /// File watcher: something changed in the repository.
     Changed { tab: u64 },
-    /// Workspace klasörü tarandı.
+    /// A workspace folder was scanned.
     Scanned { folder: PathBuf, repos: Vec<RepoInfo> },
-    /// GitHub token'ı doğrulandı (ya da reddedildi).
+    /// The GitHub token was verified (or rejected).
     GithubAccount { profile_id: String, token: Option<String>, result: Result<github::Account, String> },
-    /// Güncelleme kontrolü bitti; `manual`: kullanıcı istedi (sonuç her durumda bildirilir).
+    /// The update check finished; `manual`: the user asked for it (the result is always reported).
     UpdateChecked { manual: bool, result: Result<Option<update::Available>, String> },
-    /// macOS'ta kurulum bitti (Windows'ta kurulum başlayınca süreç zaten kapanır).
+    /// The installation finished on macOS (on Windows the process has already exited once the installer starts).
     UpdateProgress(update::Progress),
     UpdateInstalled(Result<(), String>),
 }
@@ -371,34 +374,34 @@ pub struct GcApp {
     rx: Receiver<Msg>,
     dialog: Option<(u64, Dialog)>,
     status: Option<(String, bool)>,
-    /// Gösterilen bildirimin metni ve ilk görüldüğü an (başarı bildirimleri kendiliğinden kapanır).
+    /// Text of the notification on screen and when it was first seen (success notifications close by themselves).
     status_seen: Option<(String, f64)>,
     tokens: HashMap<String, bool>,
     exe: PathBuf,
     was_focused: bool,
-    /// "New Tab" (giriş sayfası) sekmesi açık mı / önde mi.
+    /// Whether the "New Tab" (start page) tab is open / in front.
     start_open: bool,
     start_active: bool,
     start_search: String,
     start_focus: bool,
     avatars: Avatars,
-    /// Açıksa sekme içeriğinin yerine ayarlar ekranı çizilir.
+    /// When open, the settings screen is drawn in place of the tab's content.
     settings: Option<SettingsPage>,
-    /// Workspace klasörlerinin son tarama sonucu ve taranmakta olanlar.
+    /// The latest scan results of the workspace folders, and the ones being scanned.
     ws_repos: HashMap<PathBuf, Vec<RepoInfo>>,
     ws_scanning: HashSet<PathBuf>,
     update: UpdateState,
-    /// Sürükleme sırasında değişen, henüz diske yazılmamış arayüz tercihleri.
+    /// UI preferences changed during a drag and not written to disk yet.
     ui_unsaved: bool,
 }
 
-/// Otomatik güncellemenin durumu (sağ altta gösterilir).
+/// State of the automatic update (shown at the bottom right).
 enum UpdateState {
     None,
     Checking,
     Available(update::Available),
     Installing(update::Progress),
-    /// macOS: yeni paket yerinde, yeniden başlatılmayı bekliyor.
+    /// macOS: the new bundle is in place, waiting for a restart.
     Restart,
 }
 
@@ -407,8 +410,8 @@ impl GcApp {
         theme::apply(&cc.egui_ctx);
         egui_extras::install_image_loaders(&cc.egui_ctx);
         let (tx, rx) = channel();
-        // Ayar dosyası okunurken çıkan uyarılar ve ilk kurulumdaki profil adları sistem dilinde olsun;
-        // sonra kullanıcının seçtiği dile geçilir.
+        // Warnings that come up while reading the settings file and the profile names of a first run should be in the
+        // system language; after that, switch to the language the user chose.
         i18n::set(Lang::system());
         let (config, warning) = Config::load();
         i18n::set(config.language.unwrap_or_else(Lang::system));
@@ -475,7 +478,7 @@ impl GcApp {
         &self.config
     }
 
-    // ---- sekmeler ve profiller -------------------------------------------------
+    // ---- tabs and profiles ------------------------------------------------------
 
     fn open_profile_tabs(&mut self) {
         self.tabs.clear();
@@ -530,7 +533,7 @@ impl GcApp {
         i
     }
 
-    /// Kayıtlı bölüm/klasör durumunu ve Tree/Path seçimini sekmeye uygular.
+    /// Applies the saved section/folder state and the Tree/Path choice to the tab.
     fn restore_tab_ui(&mut self, i: usize) {
         let ui = &self.config.ui;
         let key = self.tabs[i].path.to_string_lossy().into_owned();
@@ -542,9 +545,11 @@ impl GcApp {
         t.section_order = ui.section_order.clone();
     }
 
-    /// Aktif sekmedeki açma/kapama ve görünüm seçimlerini kalıcı tercihlere yazar; bölümler ve
-    /// Tree/Path tüm repolarda ortak olduğundan diğer sekmelere de uygulanır. Değişiklik varsa kaydeder.
-    /// `dragging`: fare basılıyken (ayraç sürükleme) değişiklik bellekte tutulur, bırakınca bir kez kaydedilir.
+    /// Writes the active tab's open/closed state and view choices to the persistent preferences; sections and
+    /// Tree/Path are shared by all repositories, so they are applied to the other tabs too. Saves if anything
+    /// changed.
+    /// `dragging`: while the mouse button is down (dragging a separator) the change stays in memory and is saved once
+    /// on release.
     fn sync_ui_state(&mut self, dragging: bool) {
         if !dragging && std::mem::take(&mut self.ui_unsaved) {
             self.save_config();
@@ -566,7 +571,7 @@ impl GcApp {
             next.section_heights = std::array::from_fn(|i| t.ui.section_user_h[i].unwrap_or(0.0));
             next.more_section_heights = std::array::from_fn(|i| t.ui.section_user_h[i + 4].unwrap_or(0.0));
             next.section_order = t.ui.section_order.clone();
-            // Yalnız kullanıcı seçince: başka sekmede açık kalmış eski bir diff tercihi ezmesin.
+            // Only when the user chooses: an old diff left open in another tab must not overwrite the preference.
             if let Some(dv) = &mut t.diff
                 && std::mem::take(&mut dv.view_changed)
             {
@@ -612,7 +617,7 @@ impl GcApp {
         }
     }
 
-    /// Repo zaten açıksa sekmesine geçer, değilse yeni sekme açar; "Recent"e ekler.
+    /// Switches to the repository's tab if it is already open, otherwise opens a new one; adds it to "Recent".
     fn open_repo(&mut self, ctx: &egui::Context, dir: PathBuf) {
         match self.tabs.iter().position(|t| t.workdir() == dir) {
             Some(i) => self.active = i,
@@ -677,7 +682,7 @@ impl GcApp {
             StartAction::Open(dir) => self.open_repo(ctx, dir),
             StartAction::Browse => self.open_repo_dialog(ctx),
             StartAction::Clone => {
-                // Varsayılan hedef: en son açılan reponun bulunduğu klasör.
+                // Default destination: the folder that holds the most recently opened repository.
                 let parent = self.config.profile().recent_repos.first().and_then(|p| p.parent().map(Path::to_path_buf));
                 let parent = parent.or_else(system::home_dir).unwrap_or_default();
                 let parent = parent.to_string_lossy().into_owned();
@@ -753,7 +758,8 @@ impl GcApp {
         }
     }
 
-    /// Görünen workspace'leri tarar: `all` ise hepsini (branch'ler güncellensin), değilse yalnız hiç taranmamışları.
+    /// Scans the visible workspaces: all of them if `all` (to update their branches), otherwise only those never
+    /// scanned.
     fn scan_workspaces(&mut self, ctx: &egui::Context, all: bool) {
         let folders: Vec<PathBuf> = self
             .visible_workspaces()
@@ -765,7 +771,7 @@ impl GcApp {
         }
     }
 
-    // ---- ayarlar ---------------------------------------------------------------------
+    // ---- settings --------------------------------------------------------------------
 
     fn open_settings(&mut self, section: Section) {
         self.settings = Some(SettingsPage::new(self.config.active, section));
@@ -899,7 +905,8 @@ impl GcApp {
         self.tokens.insert(profile_id.clone(), true);
         let Some(p) = self.config.profiles.iter_mut().find(|p| p.id == profile_id) else { return };
         if let Some(value) = token { p.github_oauth = value.starts_with(oauth::PREFIX); }
-        // Kimlik boşsa hesaptan doldur; dolu kimliğe dokunma (kullanıcı bilerek farklı e-posta seçmiş olabilir).
+        // If the identity is empty, fill it from the account; leave a filled one alone (the user may have chosen a
+        // different email on purpose).
         if p.git_name.trim().is_empty() {
             p.git_name = acc.name.clone();
         }
@@ -915,7 +922,7 @@ impl GcApp {
         }
         self.status = Some((tf!("GitHub connected: @{login} → {profile}", login = acc.login, profile = profile_name), false));
         self.save_config();
-        // Aktif profilse PR listeleri yeni token'la yenilensin.
+        // For the active profile, reload the PR lists with the new token.
         if self.config.profile().id == profile_id {
             for i in 0..self.tabs.len() {
                 self.load_prs(ctx, i);
@@ -966,7 +973,7 @@ impl GcApp {
         }
     }
 
-    // ---- arka plan işleri ---------------------------------------------------------
+    // ---- background jobs ------------------------------------------------------------
 
     fn spawn(&self, ctx: &egui::Context, job: impl FnOnce() -> Msg + Send + 'static) {
         let (tx, ctx) = (self.tx.clone(), ctx.clone());
@@ -1150,7 +1157,7 @@ impl GcApp {
                     let mut compare_moved = false;
                     match result {
                         Ok(s) => {
-                            // Stash commit'leri graph'ta yoktur, ama seçilebilir.
+                            // Stash commits aren't in the graph but can be selected.
                             if t.selected.is_some_and(|id| !s.index_of.contains_key(&id) && !s.stashes.iter().any(|x| x.id == id)) {
                                 (t.selected, t.details) = (None, None);
                             }
@@ -1158,13 +1165,15 @@ impl GcApp {
                                 (t.multi, t.multi_changes) = (Vec::new(), None);
                             }
                             if t.selected.is_none() {
-                                // GitKraken gibi: WIP varsa o, yoksa HEAD seçili gelir; sağ panel boş kalmaz.
+                                // Like GitKraken: WIP is selected first if there is one, otherwise HEAD; the right
+                                // panel is never empty.
                                 t.selected = if s.has_wip() { Some(Oid::ZERO_SHA1) } else { s.head_id };
                                 details_for = t.selected.filter(|id| !id.is_zero());
                             }
                             if let Some((row, head)) = t.snap.as_deref().and_then(|old| moved_head(old, &s)) {
                                 t.scroll_to = Some(row);
-                                // Yazılmakta olan commit (WIP) ve açık diff bozulmaz; onlarda yalnızca kaydırılır.
+                                // The commit being written (WIP) and an open diff are left alone; those only get
+                                // scrolled.
                                 let on_wip = t.selected == Some(Oid::ZERO_SHA1) && s.has_wip();
                                 if !on_wip && t.compare.is_none() && t.diff.is_none() && t.conflict.is_none() {
                                     (t.multi, t.multi_changes) = (Vec::new(), None);
@@ -1196,7 +1205,8 @@ impl GcApp {
                                     let _ = tx.send(Msg::Changed { tab });
                                     ctx.request_repaint();
                                 };
-                                // shortcut: izlenemeyen dosya sistemlerinde (bazı ağ sürücüleri) yalnızca odak/F5 ile yenilenir.
+                                // shortcut: file systems that can't be watched (some network drives) are refreshed
+                                // only on focus/F5.
                                 t.watcher = gc_git::watch(&s.workdir, &s.git_dir, notify).ok();
                             }
                             refresh_prs = t.snap.as_deref().and_then(hosting::primary) != hosting::primary(&s);
@@ -1368,14 +1378,14 @@ impl GcApp {
                             }
                             self.status = Some((tf!("{op} done", op = op_label(&op)), false));
                             match &op {
-                                // Sol panel yenilensin, sonra yeni worktree kendi sekmesinde açılsın.
+                                // Refresh the left panel, then open the new worktree in its own tab.
                                 Op::AddWorktree { path, .. } => {
                                     self.reload(ctx, i);
                                     self.open_repo(ctx, path.clone());
                                     continue;
                                 }
                                 Op::RemoveWorktree { path, .. } => {
-                                    // Sekme kapanınca sıralar kayar.
+                                    // Closing a tab shifts the indexes.
                                     self.forget_folder(path);
                                     if let Some(i) = self.tab_index(tab) {
                                         self.reload(ctx, i);
@@ -1606,7 +1616,7 @@ impl GcApp {
             Action::SelectMore { id, range } => {
                 let Some(snap) = t.snap.clone() else { return };
                 let row = |id: &Oid| snap.index_of.get(id).copied();
-                // WIP satırı ve stash seçime girmez.
+                // The WIP row and stashes don't join the selection.
                 let mut set: Vec<Oid> = if t.multi.is_empty() { t.selected.filter(|s| !s.is_zero() && row(s).is_some()).into_iter().collect() } else { t.multi.clone() };
                 match (range, t.selected.and_then(|s| row(&s)), row(&id)) {
                     (true, Some(a), Some(b)) => {
@@ -1624,13 +1634,13 @@ impl GcApp {
                         self.apply(ctx, Action::Select(one));
                     }
                     _ => {
-                        // Shift'in sonraki aralığı son tıklanandan başlar.
+                        // The next Shift range starts from the last clicked one.
                         let anchor = if range { t.selected } else { Some(id).filter(|id| set.contains(id)).or(t.selected) };
                         (t.selected, t.details, t.diff, t.conflict) = (anchor, None, None, None);
                         t.multi = set.clone();
                         t.multi_changes = None;
                         t.compare = None;
-                        // Birleşik değişiklik: en eski seçilenin ebeveyninden en yeni seçilene.
+                        // Combined change: from the parent of the oldest selected commit to the newest selected one.
                         let (newest, oldest) = (set[0], set[set.len() - 1]);
                         let from = snap.index_of.get(&oldest).and_then(|&r| snap.commits[r].parents.first().copied());
                         let (tab, path) = (t.id, t.workdir());
@@ -1671,7 +1681,8 @@ impl GcApp {
                 let undo = matches!(action, Action::Undo);
                 let entry = if undo { t.undo.last() } else { t.redo.last() };
                 let Some(e) = entry else { return };
-                // Repo dışarıdan (terminal vb.) değiştiyse eski duruma zorla dönmek iş kaybettirebilir.
+                // If the repository was changed from outside (a terminal etc.), forcing it back to the old state
+                // could lose work.
                 let expected = if undo { &e.after } else { &e.before };
                 if gc_git::ref_state(&t.workdir()).as_ref() != Some(expected) {
                     t.undo.clear();
@@ -1816,7 +1827,7 @@ impl GcApp {
         }
     }
 
-    // ---- çizim ---------------------------------------------------------------------
+    // ---- drawing --------------------------------------------------------------------
 
     fn tab_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let (mut open, mut close, mut activate, mut switch, mut settings) = (false, None, None, None, false);
@@ -1832,7 +1843,7 @@ impl GcApp {
                         open = true;
                     }
                     ui.add_space(6.0);
-                    // Sekmeler sığmazsa GitKraken gibi eşit daralır.
+                    // Tabs that don't fit shrink equally, like in GitKraken.
                     let count = self.tabs.len() + usize::from(self.start_open || self.tabs.is_empty());
                     let max_w = ((ui.available_width() - 274.0) / count.max(1) as f32).clamp(70.0, 280.0);
                     for (i, t) in self.tabs.iter().enumerate() {
@@ -2036,7 +2047,7 @@ impl GcApp {
         });
     }
 
-    /// Devam eden merge/rebase için uyarı şeridi.
+    /// Warning banner for a merge/rebase in progress.
     fn banner(&self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         let t = &self.tabs[self.active];
         let Some(snap) = t.snap.as_deref() else { return };
@@ -2079,7 +2090,7 @@ impl GcApp {
                         btn(ui, tr("Commit merge"), conflicts == 0, Op::MergeContinue);
                         btn(ui, tr("Abort"), true, Op::MergeAbort);
                     }
-                    // Tek commit'lik cherry-pick/revert, çakışmalar çözülünce commit'lenerek biter.
+                    // A single-commit cherry-pick/revert finishes with a commit once the conflicts are resolved.
                     RepoOp::CherryPick | RepoOp::Revert => {
                         btn(ui, tr("Continue"), conflicts == 0, Op::MergeContinue);
                         btn(ui, tr("Abort"), true, Op::SequenceAbort { revert: snap.op == RepoOp::Revert });
@@ -2128,7 +2139,7 @@ impl GcApp {
         self.toast(ui.ctx());
     }
 
-    /// Arka planda yeni sürüme bakar; `manual` ise sonuç (güncelse de) bildirilir.
+    /// Looks for a new version in the background; with `manual` the result is reported even when up to date.
     fn check_updates(&mut self, ctx: &egui::Context, manual: bool) {
         if matches!(self.update, UpdateState::Checking | UpdateState::Installing(_)) {
             return;
@@ -2137,7 +2148,7 @@ impl GcApp {
         self.spawn(ctx, move || Msg::UpdateChecked { manual, result: update::check() });
     }
 
-    /// Onaylanan güncellemeyi indirip kurar.
+    /// Downloads and installs the confirmed update.
     fn install_update(&mut self, ctx: &egui::Context) {
         if !matches!(self.update, UpdateState::Available(update::Available::Install(_))) {
             return;
@@ -2153,8 +2164,8 @@ impl GcApp {
         })));
     }
 
-    /// GitKraken gibi sol altta bildirim: başarı yeşil ve 4 sn sonra kapanır; hata kırmızı,
-    /// tam metniyle kapatılana kadar kalır.
+    /// Notification at the bottom left, like GitKraken: success is green and closes after 4 s; an error is red and
+    /// stays with its full text until it is closed.
     fn toast(&mut self, ctx: &egui::Context) {
         const SUCCESS_SECS: f64 = 4.0;
         let Some((msg, err)) = self.status.clone() else {
@@ -2176,7 +2187,7 @@ impl GcApp {
         let (accent, icon) = if err { (theme::c().red, icons::WARNING_CIRCLE) } else { (theme::c().green, icons::CHECK_CIRCLE) };
         let mut lines = msg.lines().filter(|l| !l.trim().is_empty());
         let title = lines.next().unwrap_or_default().to_owned();
-        // Ayrıntı kesilmez: uzun git çıktısı kaydırılır, seçilip kopyalanabilir.
+        // Details aren't cut off: long git output scrolls and can be selected and copied.
         let detail = lines.collect::<Vec<_>>().join("\n");
         let mut close = false;
         egui::Area::new(egui::Id::unique("toast"))
@@ -2197,7 +2208,7 @@ impl GcApp {
                         } else {
                             ui.painter().layout(detail.clone(), egui::FontId::proportional(13.0), accent, 480.0).size().x
                         };
-                        let header_width = title_width + 38.0; // Kapatma düğmesi ve aralık
+                        let header_width = title_width + 38.0; // Close button and spacing
                         let with_copy = header_width + theme::COPY_WIDTH + ui.spacing().item_spacing.x;
                         let inline = err && detail.is_empty() && with_copy <= 480.0;
                         let width = if inline { with_copy } else if err { header_width.max(theme::COPY_WIDTH) } else { header_width };
@@ -2231,7 +2242,7 @@ impl GcApp {
                     })
                     .response
                     .rect;
-                // Solda renkli şerit ve ikon, içeriğin gerçek yüksekliğinde.
+                // Colored stripe and icon on the left, as tall as the content really is.
                 let bar = egui::Rect::from_min_max(rect.min, egui::pos2(rect.min.x + 44.0, rect.max.y));
                 ui.painter().rect_filled(bar, egui::CornerRadius { nw: 6, sw: 6, ne: 0, se: 0 }, accent);
                 ui.painter().text(bar.center(), egui::Align2::CENTER_CENTER, icon, egui::FontId::proportional(22.0), Color32::WHITE);
@@ -2311,7 +2322,7 @@ impl GcApp {
                 Dialog::CreateTag { at, at_label, name, message } => {
                     dialog::head(ui, icons::TAG, tr("New tag"), Some(&tf!("Starting at: {at}", at = at_label)));
                     let name_edit = ui.add(TextEdit::singleline(name).hint_text(tr("tag name, e.g. v1.2.0")).desired_width(f32::INFINITY));
-                    // Her karede odak istemek mesaj kutusuna geçişi engellerdi.
+                    // Requesting focus every frame would make it impossible to move on to the message box.
                     if ui.memory(|m| m.focused().is_none()) {
                         name_edit.request_focus();
                     }
@@ -2344,7 +2355,7 @@ impl GcApp {
                     if let Some(remote) = remote {
                         ui.add_space(4.0);
                         ui.checkbox(on_remote, tf!("Also delete it from {remote}", remote));
-                        // Git fetch, remote'ta duran tag'leri kendiliğinden geri indirir.
+                        // Git fetch brings back tags that are still on the remote by itself.
                         if !*on_remote {
                             ui.label(RichText::new(tf!("If the tag is also on {remote}, the next fetch brings it back.", remote)).small().color(theme::c().text_dim));
                         }
@@ -2739,7 +2750,8 @@ impl GcApp {
                     }
                 }
                 Dialog::ConfirmDeleteBranches { names, unpushed } => {
-                    // Program karar verir: commit'ler bir remote'ta varsa kayıp yok; yoksa uyarıp yine siler (Undo ile geri gelir).
+                    // The app decides: if the commits are on a remote nothing is lost; otherwise it warns and still
+                    // deletes (Undo brings them back).
                     let title = match names.as_slice() {
                         [one] => tf!("Delete '{name}'?", name = one),
                         _ => tf!("Delete {n} branches?", n = names.len()),
@@ -3090,11 +3102,11 @@ impl eframe::App for GcApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
 
-        // Asıl yenileme dosya izleyicisinden gelir; pencereye dönünce ve F5 yedek olarak kalır.
+        // The actual refresh comes from the file watcher; returning to the window and F5 remain as a fallback.
         let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
         let refresh = (focused && !self.was_focused) || ctx.input(|i| i.key_pressed(egui::Key::F5));
         self.was_focused = focused;
-        // Yükleme sürerken atlanır: açılışta pencere odak kazanınca repo ikinci kez yükleniyordu.
+        // Skipped while loading: at startup the window gaining focus made the repository load twice.
         if refresh && !self.tabs.is_empty() && !self.start_active && !self.tabs[self.active].loading {
             self.reload(&ctx, self.active);
         }
@@ -3108,7 +3120,7 @@ impl eframe::App for GcApp {
             let classic = self.config.ui.classic_graph;
             let out = settings::show(ui, &mut page, &mut self.config, has_token);
             if self.config.ui.classic_graph != classic {
-                // Satır yükseklikleri farklı. Seçili commit'i yeniden görünür yap.
+                // Row heights differ. Bring the selected commit back into view.
                 for tab in &mut self.tabs {
                     tab.scroll_to = tab.selected.and_then(|id| tab.snap.as_ref()?.index_of.get(&id).copied());
                 }
@@ -3162,7 +3174,7 @@ impl eframe::App for GcApp {
             return;
         }
         let i = self.active;
-        // Ctrl+Z / Ctrl+Y (Ctrl+Shift+Z): metin kutusu odaktayken metnin kendi geri alması çalışsın.
+        // Ctrl+Z / Ctrl+Y (Ctrl+Shift+Z): while a text box has focus, let the text's own undo work.
         // An open dialog asked about the repo as it is now.
         if self.dialog.is_none() && ctx.memory(|m| m.focused().is_none()) {
             let (z, y) = ctx.input(|i| (i.modifiers.command && i.key_pressed(egui::Key::Z), i.modifiers.command && i.key_pressed(egui::Key::Y)));
@@ -3250,7 +3262,7 @@ impl eframe::App for GcApp {
                         } else {
                             graph_view::modern::show(ui, &snap, tab, widths, &mut self.avatars, &mut actions);
                         }
-                        // Sürükleme bitince kaydedilir (sync_ui_state).
+                        // Saved when the drag ends (sync_ui_state).
                         if self.config.ui.graph_columns != before {
                             self.ui_unsaved = true;
                         }
@@ -3259,7 +3271,7 @@ impl eframe::App for GcApp {
             }
         }
 
-        // Sürüklenen branch ya da bölüm imlecin yanında etiket olarak görünür.
+        // The dragged branch or section is shown as a label next to the pointer.
         let dragged = egui::DragAndDrop::payload::<DragBranch>(&ctx)
             .map(|b| format!("{}  {}", icons::GIT_BRANCH, b.name))
             .or_else(|| egui::DragAndDrop::payload::<DragSection>(&ctx).map(|s| format!("{}  {}", s.icon, s.title)));
@@ -3340,7 +3352,7 @@ fn short_sha(name: &str) -> &str {
     if name.len() == 40 && name.bytes().all(|b| b.is_ascii_hexdigit()) { &name[..7] } else { name }
 }
 
-/// İşlemin arayüzde görünen adı (durum çubuğu, bildirim, Undo listesi).
+/// Name of the operation as shown in the interface (status bar, notification, Undo list).
 fn op_label(op: &Op) -> String {
     match op {
         Op::Fetch => tr("Fetch").into(),
@@ -3439,15 +3451,15 @@ fn is_free_folder(path: &Path) -> bool {
     !path.exists() || std::fs::read_dir(path).is_ok_and(|mut entries| entries.next().is_none())
 }
 
-/// Merge, rebase, commit, pull, checkout… sonrası HEAD yer değiştirdiyse yeni satırı ve commit'i.
-/// Yarım kalan (conflict'li) işlemde beklenir; işlem bitince odaklanılır.
+/// The new row and commit if HEAD moved after a merge, rebase, commit, pull, checkout…
+/// An operation left halfway (with conflicts) is waited for; the focus moves when it finishes.
 fn moved_head(old: &RepoSnapshot, new: &RepoSnapshot) -> Option<(usize, Oid)> {
     let moved = old.head_id != new.head_id || old.op != RepoOp::None;
     let head = new.head_id.filter(|_| moved && new.op == RepoOp::None)?;
     Some((*new.index_of.get(&head)?, head))
 }
 
-/// Çalışma dizinini değiştiren işlemler için yükleniyor ekranı metni (GitKraken'deki "Checking out branch").
+/// Loading screen text for operations that change the working directory ("Checking out branch" in GitKraken).
 fn overlay_text(op: &Op) -> Option<&'static str> {
     Some(match op {
         Op::Checkout(_) | Op::CheckoutRemote(_) | Op::CheckoutDetached(_) | Op::CreateBranch { checkout: true, .. } => tr("Checking out branch"),
@@ -3472,8 +3484,8 @@ fn overlay_text(op: &Op) -> Option<&'static str> {
     })
 }
 
-/// Repo görünümünü kapatan yarı saydam katman: nabız gibi atan logo ve işin adı; altındaki tıklamaları yutar.
-/// Hızlı biten işlerde yanıp sönmesin diye kısa bir gecikmeyle görünür.
+/// Translucent layer over the repository view: a pulsing logo and the name of the job; swallows the clicks meant for
+/// what is below. Appears after a short delay so that quick jobs don't make it flash.
 fn loading_overlay(ctx: &egui::Context, rect: egui::Rect, text: &str, since: std::time::Instant) {
     const DELAY: f32 = 0.15;
     let age = since.elapsed().as_secs_f32();
@@ -3588,7 +3600,7 @@ fn cleanup_dialog(ui: &mut egui::Ui, items: &mut Result<Vec<(gc_git::StaleBranch
     }
 }
 
-/// Sıralama, eylem seçimi ve reword mesajı. `false` dönerse diyalog kapanır.
+/// Ordering, choice of action and reword message. The dialog closes when it returns `false`.
 fn interactive_rebase_dialog(ui: &mut egui::Ui, onto: &str, items: &mut [TodoItem], actions: &mut Vec<Action>) -> bool {
     dialog::head(ui, icons::LIST, "Interactive rebase", Some(&tf!("onto {onto} · oldest to newest", onto = short_sha(onto))));
     let mut swap = None;
@@ -3626,7 +3638,7 @@ fn interactive_rebase_dialog(ui: &mut egui::Ui, onto: &str, items: &mut [TodoIte
     if let Some((a, b)) = swap {
         items.swap(a, b);
     }
-    // İlk kalan commit squash/fixup olamaz: birleşeceği önceki commit yok.
+    // The first remaining commit can't be squash/fixup: there is no earlier commit to combine it with.
     let first = items.iter().find(|it| it.action != TodoAction::Drop);
     let valid = first.is_some_and(|it| !matches!(it.action, TodoAction::Squash | TodoAction::Fixup));
     if !valid {
@@ -3661,7 +3673,7 @@ fn tool_button(ui: &mut egui::Ui, icon: &str, label: &str, enabled: bool) -> boo
 }
 
 fn icon_button(ui: &mut egui::Ui, icon: &str, tip: &str) -> bool {
-    // Çerçeve yalnızca üzerine gelince görünür.
+    // The frame is visible only on hover.
     let btn = egui::Button::new(RichText::new(icon).size(17.0)).frame_when_inactive(false).min_size(vec2(30.0, 30.0));
     let r = ui.add(btn).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip);
     rows::name(&r, tip);
@@ -3719,7 +3731,7 @@ fn open_terminal(dir: &Path) -> Result<(), String> {
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        // $TERMINAL önce; yoksa yaygın terminallerden ilk bulunan.
+        // $TERMINAL first; otherwise the first one found of the common terminals.
         let preferred = std::env::var("TERMINAL").ok();
         let candidates = preferred.iter().map(String::as_str).chain(["x-terminal-emulator", "gnome-terminal", "konsole", "xfce4-terminal", "kitty", "alacritty", "xterm"]);
         let mut result = Err(String::new());
@@ -3901,7 +3913,8 @@ mod tests {
         }
     }
 
-    /// Gerçek repoda: merge sonrası odak en üstteki merge commit'ine gider; HEAD değişmediyse yerinde kalır.
+    /// In a real repository: after a merge the focus goes to the merge commit at the top; if HEAD didn't move, it
+    /// stays.
     #[test]
     fn merge_moves_focus_to_new_commit() {
         let dir = std::env::temp_dir().join(format!("gc-moved-head-{}", std::process::id()));

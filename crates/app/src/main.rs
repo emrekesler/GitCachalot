@@ -38,7 +38,7 @@ mod workspace;
 use eframe::egui;
 
 fn main() {
-    // Aynı exe git'in yardımcısı olarak da çağrılır (askpass, rebase todo editörü).
+    // The same exe is also called as git's helper (askpass, rebase todo editor).
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some(gc_git::SEQ_EDITOR_ARG) {
         std::process::exit(gc_git::sequence_editor_main(&args));
@@ -52,11 +52,12 @@ fn main() {
             .with_title("GitCachalot")
             .with_inner_size([1600.0, 950.0])
             .with_min_inner_size([1000.0, 600.0])
-            // İlk açılışta ekranı kaplar (1600×950 ölçekli ekranlarda taşıyordu); sonra kayıtlı durum geçerli.
+            // Fills the screen on the first start (1600×950 overflowed on scaled screens); after that the saved state
+            // applies.
             .with_maximized(true)
             .with_icon(app_icon().unwrap_or_default()),
-        // Son konum, boyut ve maksimize durumu hatırlanır. Belgesi "klasör" dese de eframe bu yolu
-        // dosya olarak açar; klasör verilince hiçbir şey kaydedilmiyordu.
+        // The last position, size and maximized state are remembered. Although its documentation says "folder",
+        // eframe opens this path as a file; when given a folder nothing was saved.
         centered: true,
         persist_window: true,
         persistence_path: system::config_dir().map(|d| d.join("GitCachalot").join("window.ron")),
@@ -67,7 +68,7 @@ fn main() {
     }
 }
 
-/// Pencere ve görev çubuğu ikonu: `logo/Logo.svg`, 256 px kareye ortalanarak çizilir.
+/// Window and taskbar icon: `logo/Logo.svg`, drawn centered in a 256 px square.
 fn app_icon() -> Option<egui::IconData> {
     const S: usize = 256;
     let hint = egui::load::SizeHint::Size { width: S as u32, height: S as u32, maintain_aspect_ratio: true };

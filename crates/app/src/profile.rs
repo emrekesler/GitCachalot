@@ -1,6 +1,6 @@
-//! Profiller: her profilin kendi git kimliği, GitHub hesabı ve açık repo sekmeleri var.
-//! Ayarlar `<config_dir>/GitCachalot/config.toml`, token'lar işletim sisteminin anahtar deposunda
-//! (Windows Credential Manager, macOS Keychain, Linux Secret Service).
+//! Profiles: each one has its own git identity, GitHub account and open repository tabs.
+//! Settings are in `<config_dir>/GitCachalot/config.toml`, tokens in the operating system's credential store (Windows
+//! Credential Manager, macOS Keychain, Linux Secret Service).
 
 use std::path::{Path, PathBuf};
 
@@ -15,7 +15,7 @@ const KEYRING_SERVICE: &str = "GitCachalot";
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Profile {
-    /// Değişmez anahtar (token bu id ile saklanır).
+    /// Key that never changes (the token is stored under this id).
     pub id: String,
     pub name: String,
     pub git_name: String,
@@ -24,16 +24,17 @@ pub struct Profile {
     pub github_oauth: bool,
     pub bitbucket_email: String,
     pub bitbucket_name: String,
-    /// Bağlı GitHub hesabının görünen adı ve avatarı (Entegrasyonlar'da token doğrulanınca dolar).
+    /// Display name and avatar of the connected GitHub account (filled in when the token is verified in
+    /// Integrations).
     pub github_name: String,
     pub github_avatar: String,
-    /// Hesabın doğrulanmış e-postaları; commit kimliği bunlardan seçilir.
+    /// The account's verified emails; the commit identity is chosen from these.
     pub github_emails: Vec<String>,
-    /// Boşsa sistem ssh ayarı kullanılır.
+    /// If empty, the system's ssh configuration is used.
     pub ssh_key: String,
     pub open_repos: Vec<PathBuf>,
     pub active_tab: usize,
-    /// Giriş sayfasındaki "Recent" listesi, en yenisi başta.
+    /// The "Recent" list on the start page, newest first.
     pub recent_repos: Vec<PathBuf>,
 }
 
@@ -53,13 +54,13 @@ impl Profile {
     }
 }
 
-/// Bir klasör ve altındaki repolar; giriş sayfasında açılır-kapanır grup olarak listelenir.
+/// A folder and the repositories below it; listed on the start page as a group that opens and closes.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Workspace {
     pub name: String,
     pub folder: PathBuf,
-    /// Yalnız bu profilde görünür; `None` ise tüm profillerde.
+    /// Visible only in this profile; in all profiles if `None`.
     pub profile: Option<String>,
     pub collapsed: bool,
 }
@@ -70,45 +71,45 @@ impl Workspace {
     }
 }
 
-/// Uygulama yeniden açılınca korunan arayüz tercihleri (tüm profillerde ortak).
+/// UI preferences kept when the app is reopened (shared by all profiles).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiState {
-    /// Kapalı panel bölümleri (`sec:pr`, `sec:stash`, `sec:u` …); tüm repolarda aynı.
+    /// Closed panel sections (`sec:pr`, `sec:stash`, `sec:u` …); the same in every repository.
     pub collapsed_sections: Vec<String>,
-    /// Repo başına kapalı branch klasörleri (`local/feature`, `rem:origin/…`); anahtar repo yolu.
+    /// Closed branch folders per repository (`local/feature`, `rem:origin/…`); the key is the repository path.
     pub collapsed_folders: std::collections::BTreeMap<String, Vec<String>>,
-    /// Commit dosya listesi düz yol görünümünde mi (varsayılan ağaç).
+    /// Whether the commit's file list is shown as flat paths (the default is a tree).
     pub path_view: bool,
-    /// Son seçilen diff görünümü: File View mi, yan yana mı.
+    /// The diff view chosen last: whether it is File View, and whether it is side by side.
     pub diff_full_file: bool,
     pub diff_split: bool,
-    /// Diff'te boşluk farkları gizlensin mi.
+    /// Whether to hide whitespace differences in the diff.
     pub diff_ignore_ws: bool,
-    /// Klasik avatar grafiği ile yeni dal grafiği arasındaki seçim.
+    /// The choice between the classic avatar graph and the new branch graph.
     pub classic_graph: bool,
-    /// Sol paneldeki bölümlerin ayraç sürüklenerek verilen yükseklikleri (LOCAL, REMOTE, STASHES,
-    /// PULL REQUESTS); 0 = ayarlanmadı (TOML dizide boş değer tutamıyor).
+    /// Heights of the left panel's sections set by dragging the separators (LOCAL, REMOTE, STASHES, PULL REQUESTS); 0
+    /// = not set (a TOML array can't hold an empty value).
     pub section_heights: [f32; 4],
     /// The same for TAGS and WORKTREES. A separate field: a longer `section_heights` could not be read
     /// by older versions, nor the saved four by this one.
     pub more_section_heights: [f32; 2],
     /// Sidebar sections in the order the user dragged them into (`sec:local`, `sec:tag` …); empty is the default.
     pub section_order: Vec<String>,
-    /// Commit listesinde elle ayarlanan kolon genişlikleri (refs, graph, author, date, sha); 0 = otomatik.
+    /// Manually set column widths in the commit list (refs, graph, author, date, sha); 0 = automatic.
     #[serde(default)]
     pub graph_columns: [f32; 5],
 }
 
 impl Default for UiState {
     fn default() -> Self {
-        // STASHES varsayılan kapalı; GitKraken gibi alttaki yığında durur.
+        // STASHES is closed by default; it sits in the stack at the bottom, like in GitKraken.
         Self { collapsed_sections: vec!["sec:stash".into()], collapsed_folders: Default::default(), path_view: false, diff_full_file: false, diff_split: true, diff_ignore_ws: false, classic_graph: false, section_heights: [0.0; 4], more_section_heights: [0.0; 2], section_order: Vec::new(), graph_columns: [0.0; 5] }
     }
 }
 
 impl UiState {
-    /// Kalıcı tutulan anahtar mı: bölümler ve branch klasörleri (commit'e özgü dosya ağacı klasörleri değil).
+    /// Is this a key to keep: sections and branch folders (not the file tree folders, which belong to one commit)?
     pub fn is_section(key: &str) -> bool {
         key.starts_with("sec:")
     }
@@ -126,10 +127,10 @@ pub struct Config {
     pub workspaces: Vec<Workspace>,
     #[serde(default)]
     pub ui: UiState,
-    /// Arayüz dili; `None` ise işletim sisteminin dili.
+    /// Interface language; the operating system's language if `None`.
     #[serde(default)]
     pub language: Option<Lang>,
-    /// Tema adı (yerleşik ya da themes klasöründeki dosya); `None` ise Studio Light.
+    /// Theme name (built in, or a file in the themes folder); Studio Light if `None`.
     #[serde(default)]
     pub theme: Option<String>,
     /// Minutes between background fetches of the open repo; 0 turns them off.
@@ -156,7 +157,7 @@ impl Config {
         Some(system::config_dir()?.join("GitCachalot").join("config.toml"))
     }
 
-    /// Ayarlar ve (varsa) kullanıcıya gösterilecek uyarı.
+    /// The settings and a warning to show the user (if any).
     pub fn load() -> (Self, Option<String>) {
         match Self::path() {
             Some(p) => Self::load_from(&p),
@@ -164,7 +165,7 @@ impl Config {
         }
     }
 
-    /// Okunamayan dosya sessizce varsayılanla ezilmesin: önce `.bak` olarak saklanır.
+    /// An unreadable file must not be silently overwritten with the defaults: it is first kept as `.bak`.
     fn load_from(path: &Path) -> (Self, Option<String>) {
         let text = match std::fs::read_to_string(path) {
             Ok(t) => t,
@@ -189,7 +190,8 @@ impl Config {
         self.save_to(&Self::path().ok_or(t("config folder not found"))?)
     }
 
-    /// Önce geçici dosyaya yazıp yerine taşır: yazma yarıda kalırsa eski dosya bozulmaz.
+    /// Writes to a temporary file first and then moves it into place: if writing is interrupted, the old file stays
+    /// intact.
     fn save_to(&self, path: &Path) -> Result<(), String> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -209,7 +211,7 @@ impl Config {
         &mut self.profiles[i]
     }
 
-    /// Kullanılmayan bir profil id'si.
+    /// A profile id that isn't in use.
     pub fn new_profile_id(&self) -> String {
         (1..).map(|n| format!("profile-{n}")).find(|id| self.profiles.iter().all(|p| p.id != *id)).expect("sonsuz aralık")
     }
@@ -224,7 +226,7 @@ pub fn token_get(profile_id: &str) -> Option<String> {
     system::read_token(&format!("github:{profile_id}"))
 }
 
-/// Boş token kaydı siler.
+/// An empty token deletes the entry.
 pub fn token_set(profile_id: &str, token: &str) -> Result<(), String> {
     system::store_token(&format!("github:{profile_id}"), token)
 }
@@ -337,7 +339,7 @@ pub fn store_token(user: &str, token: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Token'ların saklandığı yerin kullanıcıya gösterilen adı.
+/// Name, as shown to the user, of the place where the tokens are stored.
 pub const KEYSTORE: &str = if cfg!(windows) {
     "Windows Credential Manager"
 } else if cfg!(target_os = "macos") {

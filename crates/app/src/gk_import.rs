@@ -1,7 +1,7 @@
-//! GitKraken'den içe aktarma: profil başına açık sekmeler, son açılan repolar ve git kimliği.
-//! Token'lar GitKraken'de şifreli tutulduğu için alınmaz; profil ayarlarından girilir.
+//! Import from GitKraken: open tabs, recent repositories and git identity of each profile.
+//! Tokens are not imported, because GitKraken stores them encrypted; they are entered in the profile settings.
 //!
-//! Veri: `<veri dizini>/profiles/<guid>/profile` (JSON) ve `.../localRepoCache` (JSON).
+//! Data: `<data directory>/profiles/<guid>/profile` (JSON) and `.../localRepoCache` (JSON).
 
 use std::path::{Path, PathBuf};
 
@@ -79,7 +79,7 @@ fn parse(profile_json: &str, cache_json: Option<&str>) -> Result<GkProfile, Stri
     let active_tab = repo_tabs.iter().position(|t| t.id == raw.tab_info.selected_tab_id).unwrap_or(0);
     let cache: RawCache = cache_json.and_then(|c| serde_json::from_str(c).ok()).unwrap_or_default();
 
-    // Önce açık sekmeler, sonra GitKraken'in son açılanlar listesi; tekrarsız.
+    // Open tabs first, then GitKraken's list of recent repositories; no duplicates.
     let mut recent: Vec<PathBuf> = Vec::new();
     for p in tabs.iter().cloned().chain(cache.local_repo_cache.iter().map(|s| normalize(s))) {
         if !recent.contains(&p) {
@@ -98,7 +98,7 @@ fn parse(profile_json: &str, cache_json: Option<&str>) -> Result<GkProfile, Stri
     })
 }
 
-/// `C:/x/repo/.git` veya `C:/x/repo/` → platformun ayıracıyla `C:\x\repo`.
+/// `C:/x/repo/.git` or `C:/x/repo/` → `C:\x\repo`, with the platform's separator.
 fn normalize(path: &str) -> PathBuf {
     let p = path.trim();
     let p = p.strip_suffix("/.git").or_else(|| p.strip_suffix("\\.git")).unwrap_or(p);
@@ -106,10 +106,11 @@ fn normalize(path: &str) -> PathBuf {
     PathBuf::from(if cfg!(windows) { p.replace('/', "\\") } else { p.to_owned() })
 }
 
-/// "Work"/"İş" ve "Personal"/"Kişisel" adlarını eşleştirir; bulamazsa `None` (atla).
+/// Matches the names "Work"/"İş" and "Personal"/"Kişisel"; `None` (skip) if there is no match.
 pub fn guess_target(gk_name: &str, profiles: &[Profile]) -> Option<usize> {
     const GROUPS: [&[&str]; 2] = [&["work", "iş", "is"], &["personal", "kişisel", "kisisel"]];
-    // 'İ'.to_lowercase() "i̇" (noktalı) verir; Türkçe adları eşleyebilmek için önce düz 'i'.
+    // 'İ'.to_lowercase() gives "i̇" (with a combining dot); replace it with a plain 'i' first so that Turkish names
+    // match.
     let words = |s: &str| -> Vec<String> {
         s.replace('İ', "i").to_lowercase().split(|c: char| !c.is_alphanumeric()).map(str::to_owned).collect()
     };
@@ -118,7 +119,7 @@ pub fn guess_target(gk_name: &str, profiles: &[Profile]) -> Option<usize> {
     profiles.iter().position(|p| in_group(&p.name, group))
 }
 
-/// Sekmeleri ve listeyi GitKraken'den alır; dolu olan git kimliğinin üstüne yazmaz.
+/// Takes the tabs and the list from GitKraken; doesn't overwrite a git identity that is already filled in.
 pub fn apply(gk: &GkProfile, p: &mut Profile) {
     p.open_repos = gk.tabs.clone();
     p.active_tab = gk.active_tab;

@@ -1,5 +1,5 @@
-//! Sağ panel: WIP seçiliyse stage/commit, commit seçiliyse detay ve dosya ağacı.
-//! GitKraken ölçüleri: mesaj 16 px çerçeveli kutu, dosya satırları 14.5 px, klasörler açılıp kapanır.
+//! Right panel: stage/commit when WIP is selected, details and the file tree when a commit is selected.
+//! GitKraken's measurements: message in a 16 px framed box, file rows 14.5 px, folders that open and close.
 
 use std::collections::BTreeMap;
 
@@ -34,7 +34,7 @@ pub fn show(ui: &mut egui::Ui, tab: &mut RepoTab, snap: &RepoSnapshot, profile: 
         Some(id) if id.is_zero() => wip(ui, &mut tab.ui, snap, open, profile, avatars, actions),
         Some(id) => match &tab.details {
             Some(d) if d.id == id => {
-                // Geçmiş yeniden yazılabiliyorsa (HEAD ya da düz geçmişteki commit) mesaj düzenlenebilir.
+                // The message can be edited if the history can be rewritten (HEAD or a commit in the linear history).
                 let editable = crate::graph_view::reword_op(snap, id, String::new()).is_some();
                 commit(ui, &mut tab.ui, d, editable, snap, avatars, open, actions)
             }
@@ -110,7 +110,8 @@ fn wip(ui: &mut egui::Ui, st: &mut TabUi, snap: &RepoSnapshot, open: Open, profi
             };
             if !files.is_empty() {
                 let btn_rect = Rect::from_min_size(r.rect.right_top() + vec2(-150.0, 4.0), vec2(142.0, 24.0));
-                // Yerleşime girmeyen, sabit dikdörtgene çizilen düğme: egui düğmesi hover'da boyut değiştirip zıplıyordu.
+                // A button drawn in a fixed rectangle, outside the layout: an egui button changed size on hover and
+                // jumped.
                 let btn = ui.interact(btn_rect, r.id.with("all"), egui::Sense::click());
                 name(&btn, label);
                 let (fill, border) = match key {
@@ -139,7 +140,7 @@ fn wip(ui: &mut egui::Ui, st: &mut TabUi, snap: &RepoSnapshot, open: Open, profi
     });
 }
 
-/// Path/Tree seçimi ve Expand/Collapse All.
+/// Path/Tree choice and Expand/Collapse All.
 fn toolbar_row(ui: &mut egui::Ui, st: &mut TabUi, lists: &[&[FileChange]], extra: impl FnOnce(&mut egui::Ui)) {
     ui.horizontal(|ui| {
         ui.add_space(8.0);
@@ -177,7 +178,7 @@ fn commit_box(ui: &mut egui::Ui, st: &mut TabUi, snap: &RepoSnapshot, profile: &
     ui.add_enabled_ui(snap.head_id.is_some(), |ui| ui.checkbox(&mut st.amend, RichText::new(t("Amend previous commit")).size(14.0)));
     if st.amend != was_amend {
         if st.amend {
-            // Son commit'in mesajı gelir; yazılmış taslak saklanır.
+            // The last commit's message comes in; the draft written so far is kept.
             let (s, b) = split_message(&snap.head_message);
             let draft = (std::mem::replace(&mut st.summary, s.to_owned()), std::mem::replace(&mut st.body, b.to_owned()));
             st.pre_amend = Some(draft);
@@ -198,7 +199,7 @@ fn commit_box(ui: &mut egui::Ui, st: &mut TabUi, snap: &RepoSnapshot, profile: &
             );
             ui.label(RichText::new(left.to_string()).size(15.0).color(if left < 0 { theme::c().red } else { theme::c().text_disabled }));
         });
-        // GitKraken gibi: açıklama birkaç satır yer kaplar, fazlası kutunun içinde kayar.
+        // Like GitKraken: the description takes a few lines, anything more scrolls inside the box.
         egui::ScrollArea::vertical().id_salt("commit_body").max_height(76.0).show(ui, |ui| {
             ui.add(
                 TextEdit::multiline(&mut st.body)
@@ -221,7 +222,7 @@ fn commit_box(ui: &mut egui::Ui, st: &mut TabUi, snap: &RepoSnapshot, profile: &
     ui.add_space(8.0);
 
     let staged = snap.staged.len();
-    // GitKraken gibi: hiçbir şey stage'lenmemişse düğme hepsini stage'leyip commit'ler; her durumda özet gerekir.
+    // Like GitKraken: if nothing is staged, the button stages everything and commits; a summary is always required.
     let all = staged == 0 && !st.amend;
     let label = match (st.amend, all) {
         (true, _) => t("Amend previous commit").to_owned(),
@@ -297,12 +298,12 @@ fn commit(ui: &mut egui::Ui, st: &mut TabUi, d: &CommitDetails, editable: bool, 
                 ui.label(RichText::new(&body).size(13.0).color(theme::c().text_dim));
             }
         }).inner_rect;
-        // Mesaja tıklayınca yerinde düzenleme açılır.
+        // Clicking the message opens it for editing in place.
         if editable {
             let r = ui.interact(message_rect, ui.scope_id().with("edit_msg"), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::Text).on_hover_text(t("Click to edit the commit message"));
             name(&r, t("Click to edit the commit message"));
             if r.clicked() {
-                // Co-authored-by satırları dahil tam mesaj düzenlenir; hiçbiri kaybolmaz.
+                // The full message is edited, including Co-authored-by lines; none of them gets lost.
                 st.edit_msg = Some((d.id, summary.to_owned(), split_message(&d.message).1.to_owned()));
             }
         }
@@ -314,7 +315,8 @@ fn commit(ui: &mut egui::Ui, st: &mut TabUi, d: &CommitDetails, editable: bool, 
         let url = avatars.url(ui.ctx(), &d.email, d.id);
         avatar::paint(ui, rect, url.as_deref(), &d.author, theme::c().accent);
         ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-            // Stash'in diğer ebeveynleri git'in iç kayıtları (index, untracked); yalnız gerçek ebeveyn gösterilir.
+            // The other parents of a stash are git's internal records (index, untracked); only the real parent is
+            // shown.
             let shown = if stash.is_some() { 1 } else { d.parents.len() };
             let parents: Vec<String> = d.parents.iter().take(shown).map(|p| short(*p)).collect();
             ui.label(RichText::new(parents.join(", ")).size(13.0).color(theme::c().text));
@@ -333,7 +335,7 @@ fn commit(ui: &mut egui::Ui, st: &mut TabUi, d: &CommitDetails, editable: bool, 
             ui.label(RichText::new(format!("{}:", t("Co-authors"))).size(13.0).color(theme::c().text_dim));
             for (name, email) in &co_authors {
                 let (rect, resp) = ui.allocate_exact_size(vec2(22.0, 22.0), egui::Sense::hover());
-                // Sıfır SHA: commit üzerinden değil, e-postayla aranır (commit yalnız ana yazarı bilir).
+                // Zero SHA: looked up by email, not through the commit (the commit only knows the main author).
                 let url = avatars.url(ui.ctx(), email, gc_git::Oid::ZERO_SHA1);
                 avatar::paint(ui, rect, url.as_deref(), name, theme::c().accent);
                 resp.on_hover_text(format!("{name} <{email}>"));
@@ -345,7 +347,7 @@ fn commit(ui: &mut egui::Ui, st: &mut TabUi, d: &CommitDetails, editable: bool, 
     changes(ui, st, &d.files, (d.additions, d.deletions), DiffSource::Commit(d.id), open, actions);
 }
 
-/// Birden çok commit seçiliyken: seçilenlerin listesi ve hepsinin birleşik değişikliği.
+/// With several commits selected: the list of them and their combined change.
 #[allow(clippy::too_many_arguments)]
 fn multi(
     ui: &mut egui::Ui,
@@ -398,7 +400,7 @@ pub fn commit_card(ui: &mut egui::Ui, c: &Commit, avatars: &mut Avatars) -> bool
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
-/// Değişiklik sayıları ve tıklanınca diff açan dosya listesi.
+/// Change counts and the file list, where a click opens the diff.
 pub fn changes(ui: &mut egui::Ui, st: &mut TabUi, files: &[FileChange], (additions, deletions): (usize, usize), source: DiffSource, open: Open, actions: &mut Vec<Action>) {
     let count = |c: Change| files.iter().filter(|f| f.change == c).count();
     ui.horizontal(|ui| {
@@ -441,7 +443,7 @@ pub(crate) fn change_icon(c: Change) -> (&'static str, Color32) {
     }
 }
 
-/// `stage`: `Some(true)` unstaged dosya, `Some(false)` staged dosya, `None` commit dosyası.
+/// `stage`: `Some(true)` for an unstaged file, `Some(false)` for a staged one, `None` for a commit's file.
 #[allow(clippy::too_many_arguments)]
 fn file_row(
     ui: &mut egui::Ui,
@@ -465,7 +467,7 @@ fn file_row(
     }
     let r = row.show(ui).on_hover_text(&f.path);
     if r.clicked() {
-        // Çakışan dosya çözüm ekranında, diğerleri diff'te açılır.
+        // A conflicted file opens in the resolution screen, the others in the diff.
         actions.push(if f.change == Change::Conflicted {
             Action::OpenConflict(f.path.clone())
         } else {
@@ -493,7 +495,7 @@ fn file_row(
             item(ui, t("Stash file…"), Action::Dialog(dialog));
         }
         if stage == Some(true) && f.change != Change::Conflicted {
-            // Unstaged listede "Added" = git'in takip etmediği yeni dosya: discard onu siler.
+            // "Added" in the unstaged list = a new file git doesn't track: a discard deletes it.
             let untracked = f.change == Change::Added;
             let what = if untracked { tf!("{path} (untracked file, it will be deleted)", path = f.path) } else { tf!("The changes in {path}", path = f.path) };
             let op = Op::Discard { path: f.path.clone(), untracked };
@@ -510,7 +512,7 @@ fn file_row(
             }
         }
         item(ui, t("Copy path"), Action::Copy(f.path.clone()));
-        // Yalnız takip edilmeyen dosyalar: `.gitignore` takip edilenleri etkilemez.
+        // Untracked files only: `.gitignore` doesn't affect tracked ones.
         if stage == Some(true) && f.change == Change::Added {
             let patterns = ignore_patterns(&f.path);
             if !patterns.is_empty() {
@@ -525,12 +527,12 @@ fn file_row(
             }
         }
     });
-    // Stage düğmesi yalnızca satırın üzerine gelince (GitKraken gibi).
+    // The Stage button appears only while hovering over the row (like GitKraken).
     if let Some(unstaged) = stage
         && ui.rect_contains_pointer(r.rect)
     {
         let (label, op) = if unstaged { (t("Stage File"), Op::Stage(path)) } else { (t("Unstage File"), Op::Unstage(path)) };
-        // Yerleşime girmeyen, satırın içine çizilen düğme: üzerine gelince içerik alanı değişmez (zıplama olmaz).
+        // A button drawn inside the row, outside the layout: the content area doesn't change on hover (no jumping).
         let btn_rect = Rect::from_min_size(r.rect.right_top() + vec2(-104.0, 3.0), vec2(96.0, r.rect.height() - 6.0));
         let btn = ui.interact(btn_rect, r.id.with("stage"), egui::Sense::click());
         crate::rows::name(&btn, label);
@@ -549,7 +551,7 @@ fn file_row(
 struct Dir<'a> {
     dirs: BTreeMap<&'a str, Dir<'a>>,
     files: Vec<(&'a str, &'a FileChange)>,
-    /// Altındaki tüm dosyalar: (modified, added, deleted).
+    /// All files below it: (modified, added, deleted).
     counts: [usize; 3],
 }
 
@@ -594,7 +596,7 @@ fn discard_folder(path: &str, files: &[&FileChange]) -> Dialog {
     Dialog::ConfirmDiscard { what, op: Op::DiscardFiles { tracked: list(tracked), untracked: list(untracked) } }
 }
 
-/// Dosyaları düz liste ya da açılıp kapanan ağaç olarak çizer.
+/// Draws the files as a flat list or as a tree that opens and closes.
 #[allow(clippy::too_many_arguments)]
 fn files_view(
     ui: &mut egui::Ui,
@@ -675,8 +677,8 @@ fn render_dir(
     }
 }
 
-/// Gövdeden `Co-authored-by: Ad <e-posta>` satırlarını (git trailer'ı, büyük/küçük harf fark etmez)
-/// ayırır: (kalan gövde, [(ad, e-posta)]).
+/// Separates the `Co-authored-by: Name <email>` lines (a git trailer, case-insensitive) from the body: (remaining
+/// body, [(name, email)]).
 fn co_authors(body: &str) -> (String, Vec<(String, String)>) {
     const KEY: &str = "co-authored-by:";
     let (mut rest, mut found) = (Vec::new(), Vec::new());
@@ -694,13 +696,14 @@ fn co_authors(body: &str) -> (String, Vec<(String, String)>) {
     (rest.join("\n").trim_end().to_owned(), found)
 }
 
-/// İlk satır özet, boş satırdan sonrası gövde.
-/// Özet ve açıklamadan commit mesajı: aralarında boş satır; açıklama boşsa yalnız özet.
+/// The first line is the summary, what follows the blank line is the body.
+/// Commit message from summary and description, with a blank line between them; only the summary if the description
+/// is empty.
 fn join_message(summary: &str, body: &str) -> String {
     if body.trim().is_empty() { summary.trim().to_owned() } else { format!("{}\n\n{}", summary.trim(), body.trim_end()) }
 }
 
-/// Var olan bir commit'in mesajını düzenleme kutuları: özet ve kaydırılabilir açıklama.
+/// Boxes for editing the message of an existing commit: summary and a scrollable description.
 /// Returns whether Escape was pressed in one of them; pressed elsewhere (a search bar), it must not discard the text.
 fn edit_message(ui: &mut egui::Ui, summary: &mut String, body: &mut String) -> bool {
     let mut left = false;
@@ -708,7 +711,7 @@ fn edit_message(ui: &mut egui::Ui, summary: &mut String, body: &mut String) -> b
         ui.set_width(ui.available_width());
         let r = ui.add(TextEdit::singleline(summary).font(egui::FontId::proportional(16.0)).hint_text(t("Commit summary")).frame(Frame::NONE).desired_width(f32::INFINITY));
         left |= r.lost_focus();
-        // Açılınca imleç özette; kullanıcı başka kutuya geçtiyse dokunulmaz.
+        // On opening, the cursor is in the summary; if the user moved to another box it is left alone.
         if ui.memory(|m| m.focused().is_none()) {
             r.request_focus();
         }

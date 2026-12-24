@@ -1,6 +1,6 @@
-//! Diff satırları için sözdizimi renklendirme (syntect, saf Rust regex; her platformda aynı).
-//! Diff yüklenirken arka plan iş parçacığında hesaplanır; eski ve yeni taraf ayrı durumla
-//! sırayla işlenir ki çok satırlı yorum/string'ler doğru boyansın.
+//! Syntax highlighting for diff lines (syntect, pure Rust regex; the same on every platform).
+//! Computed on a background thread while the diff loads; the old and the new side are processed in order with
+//! separate states, so that multi-line comments and strings are colored correctly.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -18,12 +18,12 @@ pub type Spans = Vec<(Range<usize>, Color32)>;
 static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(SyntaxSet::load_defaults_newlines);
 static THEMES: LazyLock<ThemeSet> = LazyLock::new(ThemeSet::load_defaults);
 
-/// Etkin temaya uyan sözdizimi teması (koyu ya da açık zemin).
+/// The syntax theme that suits the active theme (dark or light background).
 fn theme() -> &'static Theme {
     &THEMES.themes[if crate::theme::c().dark { "base16-ocean.dark" } else { "InspiredGitHub" }]
 }
 
-/// Satır numarasına göre renk aralıkları: silinen satırlar eski, diğerleri yeni numarayla.
+/// Color ranges by line number: deleted lines by their old number, the others by the new one.
 #[derive(Default)]
 pub struct Highlight {
     old: HashMap<u32, Spans>,
@@ -61,7 +61,7 @@ fn spans(h: &mut HighlightLines, text: &str) -> Spans {
     out
 }
 
-/// Tam dosya (blame) satırları; dil tanınmazsa boş.
+/// Lines of a whole file (blame); empty if the language isn't recognized.
 pub fn highlight_lines<'a>(path: &str, lines: impl Iterator<Item = &'a str>) -> Vec<Spans> {
     let Some(syntax) = syntax_for(path) else { return Vec::new() };
     let mut h = HighlightLines::new(syntax, theme());
@@ -72,7 +72,7 @@ pub fn highlight(fd: &FileDiff, path: &str) -> Highlight {
     let mut out = Highlight::default();
     let Some(syntax) = syntax_for(path) else { return out };
     for hunk in &fd.hunks {
-        // Her hunk bağımsız başlar (aradaki satırları görmüyoruz).
+        // Every hunk starts independently (we don't see the lines in between).
         let mut old = HighlightLines::new(syntax, theme());
         let mut new = HighlightLines::new(syntax, theme());
         for l in &hunk.lines {

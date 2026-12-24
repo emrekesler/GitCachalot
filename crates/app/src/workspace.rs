@@ -1,5 +1,5 @@
-//! Workspace klasörünün altındaki repoları bulur. libgit2 açmadan yalnız `.git/HEAD` ve
-//! `.git/config` okunur; yüzlerce repoda bile hızlıdır ve arka planda çalışır.
+//! Finds the repositories below a workspace folder. Only `.git/HEAD` and `.git/config` are read, without opening
+//! libgit2; it is fast even with hundreds of repositories and runs in the background.
 
 use std::path::{Path, PathBuf};
 
@@ -7,13 +7,13 @@ use std::path::{Path, PathBuf};
 pub struct RepoInfo {
     pub path: PathBuf,
     pub name: String,
-    /// origin'in (yoksa ilk remote'un) sahibi: `github.com/acme/web` → `acme`.
+    /// Owner of origin (or of the first remote if there is none): `github.com/acme/web` → `acme`.
     pub owner: Option<String>,
-    /// Checkout edilmiş branch; detached ise kısa SHA.
+    /// The checked-out branch; the short SHA if detached.
     pub branch: Option<String>,
 }
 
-/// Bu kadar derine iner: `klasör/repo` ve `klasör/grup/repo`.
+/// How deep to go: `folder/repo` and `folder/group/repo`.
 const MAX_DEPTH: usize = 2;
 const SKIP: [&str; 4] = ["node_modules", "target", "bin", "obj"];
 
@@ -40,7 +40,7 @@ fn walk(dir: &Path, depth: usize, out: &mut Vec<RepoInfo>) {
     }
 }
 
-/// `.git` klasörü ya da worktree/submodule'deki `gitdir: …` dosyasının gösterdiği yer.
+/// The `.git` folder, or the place the `gitdir: …` file of a worktree/submodule points to.
 fn git_dir(repo: &Path) -> Option<PathBuf> {
     let dot = repo.join(".git");
     if dot.is_dir() {
@@ -52,7 +52,7 @@ fn git_dir(repo: &Path) -> Option<PathBuf> {
 }
 
 fn info(path: PathBuf, name: String, git_dir: &Path) -> RepoInfo {
-    // Worktree'lerde config ortak dizindedir.
+    // In worktrees the config is in the common directory.
     let common = std::fs::read_to_string(git_dir.join("commondir")).map_or_else(|_| git_dir.to_path_buf(), |c| git_dir.join(c.trim()));
     let branch = std::fs::read_to_string(git_dir.join("HEAD")).ok().and_then(|h| parse_head(&h));
     let owner = std::fs::read_to_string(common.join("config")).ok().and_then(|c| remote_url(&c)).and_then(|u| url_owner(&u));
@@ -67,7 +67,7 @@ fn parse_head(head: &str) -> Option<String> {
     }
 }
 
-/// `[remote "origin"]` altındaki url; origin yoksa ilk remote'unki.
+/// The url under `[remote "origin"]`; that of the first remote if there is no origin.
 fn remote_url(config: &str) -> Option<String> {
     let (mut section, mut first, mut origin) = (String::new(), None, None);
     for line in config.lines().map(str::trim) {
@@ -89,12 +89,12 @@ fn remote_url(config: &str) -> Option<String> {
     origin.or(first)
 }
 
-/// Remote adresindeki sahip/kurum: https, `git@host:owner/repo` ve Azure DevOps (`org/proje/_git/repo`).
+/// Owner/organization in a remote's address: https, `git@host:owner/repo` and Azure DevOps (`org/project/_git/repo`).
 pub fn url_owner(url: &str) -> Option<String> {
     let rest = match url.split_once("://") {
         Some(("file", _)) => return None,
         Some((_, r)) => r.split_once('/')?.1,
-        // `C:/…` yerel yol, `host:owner/repo` değil.
+        // `C:/…` is a local path, not `host:owner/repo`.
         None => match url.split_once(':')? {
             (drive, _) if drive.len() == 1 => return None,
             (_, r) => r,

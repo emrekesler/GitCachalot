@@ -1,4 +1,4 @@
-//! Sol panel ve dosya ağacında ortak kullanılan, GitKraken tarzı tam genişlik satır.
+//! The full-width, GitKraken-style row shared by the left panel and the file tree.
 
 use eframe::egui::text::{LayoutJob, TextWrapping};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Rect, Response, Sense};
@@ -7,22 +7,22 @@ use crate::theme::{self, icons};
 
 pub struct Row<'a> {
     pub depth: usize,
-    /// Klasörse açık/kapalı durumu.
+    /// For a folder, whether it is open or closed.
     pub caret: Option<bool>,
     pub icon: &'a str,
     pub icon_color: Color32,
     pub text: &'a str,
     pub text_color: Color32,
     pub bg: Option<Color32>,
-    /// Satırın en solunda yeşil onay kutusu (checkout edilmiş branch).
+    /// Green check box at the far left of the row (the checked-out branch).
     pub checked: bool,
-    /// Sağa yaslı küçük etiketler (sayılar, ↑↓).
+    /// Small right-aligned labels (counts, ↑↓).
     pub right: Vec<(String, Color32)>,
-    /// Metnin hemen ardından gelen küçük etiketler (kapalı klasördeki değişiklik sayıları).
+    /// Small labels right after the text (change counts of a closed folder).
     pub after: Vec<(String, Color32)>,
     pub height: f32,
     pub size: f32,
-    /// Sürüklenebilir satırlar (branch) için `click_and_drag`.
+    /// `click_and_drag` for rows that can be dragged (branches).
     pub sense: Sense,
     /// Show the whole text on hover when it doesn't fit; off for rows that have a tooltip of their own.
     pub tip: bool,
@@ -73,8 +73,9 @@ impl<'a> Row<'a> {
             p.rect_filled(b, 3.0, theme::c().accent);
             p.text(b.center(), Align2::CENTER_CENTER, icons::CHECK, FontId::proportional(11.0), Color32::WHITE);
         }
-        // Ok sütunu her satırda ayrılır: ok'suz satırın ikonu, aynı derinlikteki klasörün ikonuyla ve
-        // bir üstteki başlığın ikonuyla hizalanır (GitKraken gibi). Onay kutusu en soldaki boşluğa düşer.
+        // Every row reserves the arrow column: the icon of a row without an arrow lines up with the icon of a folder
+        // at the same depth and with that of the header above (like GitKraken). The check box falls into the space at
+        // the far left.
         let mut x = rect.left() + 8.0 + self.depth as f32 * 16.0;
         if let Some(open) = self.caret {
             let caret = if open { icons::CARET_DOWN } else { icons::CARET_RIGHT };

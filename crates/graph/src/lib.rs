@@ -1,28 +1,28 @@
-//! Commit graph lane (kolon) ataması.
+//! Lane (column) assignment for the commit graph.
 //!
-//! İlk ebeveyn mümkünse aynı kolonda devam eder. Yeni görünümde
-//! farklı ebeveyn bağlantıları gerçek düğüme kadar ayrı ilerler.
+//! The first parent continues in the same column if possible. In the new view connections to different parents run
+//! separately up to the actual node.
 
 mod history;
 pub use history::{History, Trace};
 
-/// Bir satırın çizim bilgisi. Tüm değerler kolon indeksidir.
+/// Drawing information for one row. All values are column indexes.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Row {
-    /// Commit düğümünün kolonu.
+    /// Column of the commit's node.
     pub col: usize,
-    /// Satırı yukarıdan aşağıya dikey geçen lane'ler.
+    /// Lanes that pass through the row vertically from top to bottom.
     pub pass: Vec<usize>,
-    /// Satırın üstünden gelip düğüme bağlanan lane'ler (`col` dahil olabilir).
+    /// Lanes that come from above the row and join the node (may include `col`).
     pub incoming: Vec<usize>,
-    /// Düğümden satırın altına inen lane'ler; ilki ilk ebeveynin lane'i.
+    /// Lanes that go down from the node to below the row; the first one is the first parent's lane.
     pub outgoing: Vec<usize>,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct Layout {
     pub rows: Vec<Row>,
-    /// Aynı anda kullanılan en fazla kolon sayısı (graph genişliği için).
+    /// The largest number of columns in use at the same time (for the graph's width).
     pub max_cols: usize,
 }
 
@@ -32,7 +32,7 @@ pub fn layout<'a, T: PartialEq + Copy + 'a>(
     build(commits, false)
 }
 
-/// Aynı ebeveyn birden çok kez kullanılsa da her bağlantıyı ayrı çiz.
+/// Draw every connection separately, even if the same parent is used more than once.
 pub fn independent_layout<'a, T: PartialEq + Copy + 'a>(
     commits: impl IntoIterator<Item = (T, &'a [T])>,
 ) -> Layout {
@@ -45,7 +45,7 @@ fn build<'a, T: PartialEq + Copy + 'a>(
 ) -> Layout {
     let mut lanes: Vec<Option<T>> = Vec::new();
     let mut out = Layout::default();
-    // Bir önceki satırda biten kolonlar; bu satırda yeni bir hatta verilmez.
+    // Columns that ended in the previous row; not given to a new line in this row.
     let mut ended: Vec<usize> = Vec::new();
 
     for (id, parents) in commits {
@@ -100,7 +100,7 @@ fn positions<T: PartialEq + Copy>(lanes: &[Option<T>], id: T) -> Vec<usize> {
         .collect()
 }
 
-/// İlk boş kolon; `blocked` içindekiler atlanır, gerekirse sağa yeni kolon açılır.
+/// The first free column; those in `blocked` are skipped, and a new column is opened on the right if needed.
 fn free_slot<T>(lanes: &mut Vec<Option<T>>, blocked: &[usize]) -> usize {
     let mut i = 0;
     loop {
@@ -124,7 +124,7 @@ mod tests {
 
     #[test]
     fn parallel_branches_stay_distinct_until_the_common_commit() {
-        // 14 ardışık merge ve aynı noktadan çıkan 14 farklı dal.
+        // 14 consecutive merges and 14 different branches that start from the same point.
         let mut parents: Vec<Vec<usize>> = (0..14).map(|i| vec![if i == 13 { 28 } else { i + 1 }, 14 + i]).collect();
         parents.extend((0..14).map(|_| vec![28]));
         parents.push(vec![]);
@@ -187,8 +187,8 @@ mod tests {
 
     #[test]
     fn freed_column_is_reused_after_a_row() {
-        // 3'ün lane'i (kolon 1) 2'de kapanır. Hemen alttaki uç 7 kolon 1'i almaz (kolon 2);
-        // bir satır sonra gelen uç 8 alır.
+        // The lane of 3 (column 1) closes at 2. The tip right below it, 7, doesn't take column 1 (gets column 2); the
+        // tip one row later, 8, does.
         let l = run(&[(5, &[4, 3]), (3, &[2]), (4, &[2]), (2, &[1]), (7, &[1]), (8, &[1]), (1, &[])]);
         assert_eq!(l.rows[4].col, 2);
         assert_eq!(l.rows[5].col, 1);
@@ -196,7 +196,7 @@ mod tests {
 
     #[test]
     fn unrelated_history_after_root_gets_its_own_column() {
-        // 2 kök commit (ebeveyni yok); hemen altındaki 9 ilişkisiz bir geçmişin ucu.
+        // 2 is a root commit (no parent); 9 right below it is the tip of an unrelated history.
         let l = run(&[(3, &[2]), (2, &[]), (9, &[8]), (8, &[])]);
         assert_eq!((l.rows[1].col, l.rows[2].col, l.rows[3].col), (0, 1, 1));
         assert_eq!(l.max_cols, 2);

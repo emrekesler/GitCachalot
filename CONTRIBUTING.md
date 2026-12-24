@@ -33,7 +33,7 @@ Open an [issue](https://github.com/emrekesler/GitCachalot/issues). For a bug, in
 - Reach the settings folder, keychain, browser, file pickers and online services through `system.rs`, never directly: tests replace it, so that they don't touch your own settings or accounts.
 - Every text shown in the app goes through `t("…")` or `tf!("…")` in English, with its Turkish translation in `locales/tr.toml`. `cargo test` lists any missing ones. If you don't speak Turkish, leave a note in the pull request and it will be translated.
 - Colors come from the active theme (`theme::c()`), never hard-coded, so that both the dark and the light theme work.
-- Comments in the existing code are in Turkish; English comments are fine in new code.
+- Write comments in English, in code, scripts and configuration files alike.
 - Write commit messages in English, with a short summary line.
 
 ## Translations

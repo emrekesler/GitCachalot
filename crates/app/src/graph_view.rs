@@ -1,6 +1,7 @@
-//! Orta alan: branch/tag + graph + mesaj + yazar + tarih + sha kolonlu commit listesi.
-//! Sanallaştırılmış: yalnızca görünen satırlar çizilir.
-//! Ölçüler GitKraken'den: satır 28, iç yükseklik 22 (üst/alt 3 px boşluk satırları ayırır), avatar 22.
+//! Middle area: commit list with branch/tag + graph + message + author + date + sha columns.
+//! Virtualized: only the visible rows are drawn.
+//! Measurements from GitKraken: row 28, inner height 22 (3 px of space above and below separates the rows), avatar
+//! 22.
 
 #[path = "graph_modern.rs"]
 pub(crate) mod modern;
@@ -27,15 +28,15 @@ const LANE_W: f32 = 24.0;
 const NODE_R: f32 = 11.0;
 const FONT: f32 = 14.0;
 
-/// Kullanıcının başlıktaki ayraçları sürükleyerek verdiği genişlikler: refs, graph, author, date, sha
-/// (0 = otomatik). Mesaj kolonu kalan alanı alır.
+/// Widths the user set by dragging the separators in the header: refs, graph, author, date, sha (0 = automatic). The
+/// message column takes the remaining space.
 pub type ColWidths = [f32; 5];
 
-/// Bir kolonun sürüklenerek inebileceği en küçük genişlik; altında içerik kesilir.
+/// The smallest width a column can be dragged to; below it the content is cut off.
 const COL_MIN: f32 = 16.0;
 
-/// Kolonların x aralıkları. Dar pencerede önce yazar, tarih, ref ve sha kolonları
-/// en küçük genişliklerine iner; mesaj kolonu her zaman en az `MSG_MIN` kalır.
+/// The x ranges of the columns. In a narrow window the author, date, ref and sha columns shrink to their smallest
+/// widths first; the message column always keeps at least `MSG_MIN`.
 struct Cols {
     refs: (f32, f32),
     graph: (f32, f32),
@@ -47,13 +48,13 @@ struct Cols {
 
 const MSG_MIN: f32 = 140.0;
 
-/// Otomatik değerler görünümden, elle verilen değerler ortak ayarlardan gelir.
+/// Automatic values come from the view, manually set ones from the shared settings.
 fn column_widths(width: f32, user: &ColWidths, defaults: ColWidths, minimums: ColWidths) -> ColWidths {
     let mut w = std::array::from_fn(|i| {
         if user[i].is_finite() && user[i] > 0.0 { user[i].clamp(COL_MIN, 900.0) } else { defaults[i].max(COL_MIN) }
     });
     let mut deficit = w.iter().sum::<f32>() + MSG_MIN - width;
-    // Dar pencerede önce otomatik kolonlar küçülür. Tercihler değişmeden kalır.
+    // In a narrow window the automatic columns shrink first. The preferences stay unchanged.
     for manual in [false, true] {
         for i in [0, 2, 3, 4, 1] {
             if deficit <= 0.0 { return w; }
@@ -63,7 +64,7 @@ fn column_widths(width: f32, user: &ColWidths, defaults: ColWidths, minimums: Co
             deficit -= cut;
         }
     }
-    // Yan paneller çok genişse ayraçlar erişilebilir kalsın.
+    // Keep the separators reachable when the side panels are very wide.
     for i in [2, 3, 4, 0, 1] {
         let cut = (w[i] - COL_MIN).min((w.iter().sum::<f32>() + 26.0 - width).max(0.0));
         w[i] -= cut;
@@ -73,7 +74,7 @@ fn column_widths(width: f32, user: &ColWidths, defaults: ColWidths, minimums: Co
 
 fn resize_columns(ui: &mut egui::Ui, rect: Rect, widths: &mut ColWidths, spans: [(f32, f32); 5]) {
     let p = ui.painter_at(rect);
-    // Soldaki iki sütun sağından, sağdaki üç sütun solundan boyutlandırılır.
+    // The two columns on the left are resized from their right edge, the three on the right from their left edge.
     for (i, (left, right)) in spans.into_iter().enumerate() {
         let grows_right = i < 2;
         let x = if grows_right { right } else { left };
@@ -124,8 +125,8 @@ fn resizing_clips_classic_lanes_without_moving_or_squeezing_them() {
     assert!(wide.lane_x(7) + NODE_R < wide.graph.1);
 }
 
-/// Satırı üstten biraz aşağıda gösteren kaydırma. İçerik sonunu aşmaz: aşarsa egui yay gibi geri çeker ve
-/// o sırada eski commit'ler yüklenince görünüm kayıp gider.
+/// A scroll offset that shows the row a little below the top. It doesn't go past the end of the content: egui would
+/// spring back, and if older commits load meanwhile the view would drift away.
 fn scroll_offset(row: usize, rows: usize, row_h: f32, height: f32) -> f32 {
     (row as f32 * row_h - 120.0).min(rows as f32 * row_h - height).max(0.0)
 }
@@ -179,9 +180,9 @@ pub fn show(
     ui: &mut egui::Ui,
     snap: &RepoSnapshot,
     selected: Option<Oid>,
-    // Çoklu seçimde seçili commit'lerin hepsi; tek seçimde boş.
+    // All selected commits for a multiple selection; empty for a single one.
     multi: &[Oid],
-    // Sağ panelde yazılmakta olan commit özeti; WIP satırında gösterilir.
+    // The commit summary being written in the right panel; shown in the WIP row.
     wip_summary: &str,
     scroll_to: &mut Option<usize>,
     search: Option<&CommitSearch>,
@@ -225,11 +226,11 @@ fn header(ui: &mut egui::Ui, lanes: usize, widths: &mut ColWidths) {
         if x1 - x0 < 20.0 {
             continue;
         }
-        // Yazı sığmıyorsa GitKraken gibi yalnızca ikon.
+        // Only the icon if the text doesn't fit, like GitKraken.
         let font = FontId::proportional(11.0);
         let fits = p.layout_no_wrap(title.to_owned(), font.clone(), theme::c().text_dim).size().x + 16.0 < x1 - x0;
         let (text, x) = if fits { (title, x0 + 8.0) } else { (icon, x0 + 8.0) };
-        // Başlık yazısı kolonun dışına taşmaz.
+        // The header text doesn't spill out of its column.
         let cp = p.with_clip_rect(Rect::from_x_y_ranges(x0..=x1 - 4.0, rect.y_range()));
         cp.text(pos2(x, y), Align2::LEFT_CENTER, text, font, theme::c().text_dim);
     }
@@ -262,7 +263,8 @@ fn row(
     } else if resp.hovered() {
         p.rect_filled(rect, 0.0, theme::c().row_hover);
     }
-    // Düğümden mesaj kolonuna kadar lane tonunda şerit ve sonunda parlak çizgi; metnin arkası renksiz.
+    // Band in the lane's tone from the node to the message column, with a bright line at its end; no color behind the
+    // text.
     let inner = rect.shrink2(vec2(0.0, (ROW_H - ROW_INNER) / 2.0));
     let bar_x = cols.msg.0 - 6.0;
     if !is_sel && node.x < bar_x {
@@ -270,16 +272,17 @@ fn row(
     }
     p.rect_filled(Rect::from_x_y_ranges(bar_x - 3.0..=bar_x, inner.y_range()), 0.0, color);
     if let Some(labels) = snap.refs.get(&c.id) {
-        // Etiket ve düğüme uzanan çizgi ref ve graph kolonlarının dışına taşmaz.
+        // The label and the line that reaches to the node don't spill out of the ref and graph columns.
         let rp = tp.with_clip_rect(Rect::from_x_y_ranges(cols.refs.0..=cols.graph.1, rect.y_range()));
         draw_refs(&rp, inner, &cols, labels, color, node.x);
     }
 
-    // Graph kolonuna sığmayan lane'ler kesilir (mesajın üstüne taşmasın).
+    // Lanes that don't fit in the graph column are cut off (so they don't spill over the message).
     let gp = p.with_clip_rect(Rect::from_x_y_ranges(cols.graph.0..=cols.graph.1, rect.y_range()));
     draw_edges(&gp, g, rect, &cols);
     if node.x < cols.graph.1 {
-        // Avatar kırpılamadığı için kolona tam sığmıyorsa yerine küçük düğüm (o da kırpılır).
+        // An avatar can't be clipped, so if it doesn't fit in the column completely a small node takes its place
+        // (which is clipped too).
         if c.is_wip() || c.parents.len() > 1 || node.x + NODE_R + 1.0 > cols.graph.1 || node.x - NODE_R - 1.0 < cols.graph.0 {
             draw_node(&gp, c, node, color);
         } else {
@@ -299,9 +302,9 @@ fn row(
         cell(&tp, cols.msg, y, &c.summary, body.clone(), text);
         let author_w = cols.author.1 - cols.author.0;
         if author_w < 30.0 {
-            // Avatar sığmayacak kadar dar: boş kalır.
+            // Too narrow for an avatar: stays empty.
         } else if author_w < 60.0 {
-            // Dar kolon: yazar adı yerine avatar.
+            // Narrow column: avatar instead of the author's name.
             let url = avatars.url(ui.ctx(), &c.email, c.id);
             let r = Rect::from_center_size(pos2(cols.author.0 + 16.0, y), vec2(20.0, 20.0));
             ui.set_opacity(tp.opacity());
@@ -318,7 +321,8 @@ fn row(
 }
 
 fn select_action(ui: &egui::Ui, id: Oid) -> Action {
-    // Tıklama anındaki tuşlar: Ctrl/Shift aynı karede bırakılsa da (hızlı tıklama) doğru okunur.
+    // The keys at the moment of the click: read correctly even if Ctrl/Shift is released in the same frame (a quick
+    // click).
     let m = ui.input(|i| {
         i.events
             .iter()
@@ -338,7 +342,7 @@ fn select_action(ui: &egui::Ui, id: Oid) -> Action {
     }
 }
 
-/// Etikete tıklayınca geçilecek branch; tag ve checkout edilmiş branch için yok.
+/// The branch to switch to when the label is clicked; none for a tag or the checked-out branch.
 fn checkout_op(l: &RefLabel) -> Option<Op> {
     match l.kind {
         RefKind::Local if !l.is_head => Some(Op::Checkout(l.name.clone())),
@@ -347,8 +351,9 @@ fn checkout_op(l: &RefLabel) -> Option<Op> {
     }
 }
 
-/// Birden çok etiketli satırda, etiketin üzerine gelince hepsini alt alta açar (GitKraken gibi); tıklanan
-/// branch'e geçilir. `right`: etiketler kolonun sağına yaslı. Liste açıksa `true`.
+/// In a row with several labels, hovering over the label opens all of them below each other (like GitKraken);
+/// clicking a branch switches to it. `right`: the labels are aligned to the right of the column. `true` if the list
+/// is open.
 #[allow(clippy::too_many_arguments)]
 fn expand_refs(ui: &egui::Ui, snap: &RepoSnapshot, c: &Commit, resp: &egui::Response, refs: (f32, f32), right: bool, color: Color32, actions: &mut Vec<Action>) -> bool {
     const ITEM_H: f32 = 24.0;
@@ -361,7 +366,7 @@ fn expand_refs(ui: &egui::Ui, snap: &RepoSnapshot, c: &Commit, resp: &egui::Resp
     let over_label = resp.hover_pos().is_some_and(|p| (refs.0..refs.1).contains(&p.x));
     let over_list = ctx.memory(|m| m.areas().visible_last_frame(&layer).then(|| m.area_rect(id)).flatten())
         .is_some_and(|r| ctx.input(|i| i.pointer.hover_pos()).is_some_and(|p| r.contains(p)));
-    // Kısa liste tekerlekte kapanır ki graph kaymaya devam etsin; uzun liste kendisi kayar.
+    // A short list closes on the wheel so that the graph keeps scrolling; a long list scrolls itself.
     let scrolling = entries.len() <= MAX_ITEMS && ctx.input(|i| i.smooth_scroll_delta().y != 0.0);
     let blocked = scrolling || egui::Popup::is_any_open(ctx) || egui::DragAndDrop::has_any_payload(ctx);
     if !menu_open && (blocked || !(over_label || over_list)) {
@@ -397,7 +402,7 @@ fn expand_refs(ui: &egui::Ui, snap: &RepoSnapshot, c: &Commit, resp: &egui::Resp
                     if op.is_some() {
                         r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
                     }
-                    // Çift tıklamanın ikinci tıklaması aynı işlemi yeniden başlatmasın.
+                    // The second click of a double-click must not start the same operation again.
                     if r.clicked() && !r.double_clicked() {
                         actions.push(op.map_or_else(|| select_action(ui, c.id), Action::Op));
                     }
@@ -414,12 +419,13 @@ fn expand_refs(ui: &egui::Ui, snap: &RepoSnapshot, c: &Commit, resp: &egui::Resp
             menu_open
         }).inner
     });
-    // Sağ tık menüsü listenin dışına taşar; o açıkken liste kapanırsa menü de kaybolur.
+    // The right-click menu extends outside the list; if the list closed while it is open, the menu would disappear
+    // too.
     ctx.data_mut(|d| d.insert_temp(id, shown.inner));
     true
 }
 
-/// Her iki grafikte de yalnızca dal etiketi sütunu checkout ve sürükleme başlatır.
+/// In both graphs only the branch label column starts a checkout or a drag.
 #[allow(clippy::too_many_arguments)]
 fn handle_row(ui: &mut egui::Ui, snap: &RepoSnapshot, c: &Commit, resp: &egui::Response, refs: (f32, f32), right: bool, color: Color32, multi: &[Oid], actions: &mut Vec<Action>) {
     crate::rows::name(resp, if c.is_wip() { t("// Changes") } else { &c.summary });
@@ -436,13 +442,13 @@ fn handle_row(ui: &mut egui::Ui, snap: &RepoSnapshot, c: &Commit, resp: &egui::R
             }
         });
     }
-    // Ref etiketi sürüklenebilir ve üstüne branch bırakılabilir (ilk branch etiketi).
+    // A ref label can be dragged and a branch can be dropped onto it (the first branch label).
     if let Some(l) = snap.refs.get(&c.id).and_then(|l| l.first()).filter(|l| l.kind != RefKind::Tag) {
         let me = DragBranch { name: l.name.clone(), remote: l.kind == RefKind::Remote };
         let from_refs = ui.input(|i| i.pointer.press_origin()).is_some_and(|p| (refs.0..refs.1).contains(&p.x));
         branch_dnd(ui, resp, &me, from_refs, actions);
     }
-    // Ref etiketine çift tıklama: o branch'e checkout (ilk etiket; GitKraken gibi).
+    // Double-click on a ref label: check out that branch (the first label; like GitKraken).
     let on_refs = resp.interact_pointer_pos().is_some_and(|p| (refs.0..refs.1).contains(&p.x));
     if resp.double_clicked() && on_refs && let Some(op) = snap.refs.get(&c.id).and_then(|l| l.first()).and_then(checkout_op) {
         actions.push(Action::Op(op));
@@ -456,7 +462,8 @@ fn handle_row(ui: &mut egui::Ui, snap: &RepoSnapshot, c: &Commit, resp: &egui::R
     });
 }
 
-/// Aramayla eşleşmeyen satırın etiket ve yazıları soluk çizilir; graph sütunu bütün kalsın diye soluklaşmaz.
+/// Labels and texts of a row that doesn't match the search are drawn faded; the graph column isn't, so that it stays
+/// whole.
 fn text_painter(p: &Painter, faded: bool) -> Painter {
     let mut p = p.clone();
     if faded {
@@ -465,7 +472,7 @@ fn text_painter(p: &Painter, faded: bool) -> Painter {
     p
 }
 
-/// Kolona sığmayan metin "…" ile kısaltılır.
+/// Text that doesn't fit in the column is shortened with "…".
 fn cell(p: &Painter, (x0, x1): (f32, f32), y: f32, text: &str, font: FontId, color: Color32) {
     let width = x1 - x0 - 10.0;
     if width < 12.0 {
@@ -478,8 +485,8 @@ fn cell(p: &Painter, (x0, x1): (f32, f32), y: f32, text: &str, font: FontId, col
     p.with_clip_rect(clip).galley(pos2(x0, y - galley.size().y / 2.0), galley, color);
 }
 
-/// Gösterilecek etiketler ve yazıları; local ile aynı isimli remote tek etikette birleşir
-/// (GitKraken gibi: ✓ ad 💻 ☁).
+/// The labels to show and their texts; a remote with the same name as a local is combined with it in one label (like
+/// GitKraken: ✓ name 💻 ☁).
 fn ref_entries(labels: &[RefLabel]) -> Vec<(&RefLabel, String)> {
     let remote_short = |l: &RefLabel| l.name.split_once('/').map(|(_, n)| n.to_owned());
     let mut shown = Vec::new();
@@ -499,7 +506,7 @@ fn ref_entries(labels: &[RefLabel]) -> Vec<(&RefLabel, String)> {
                 if labels.iter().any(|x| x.kind == RefKind::Local && remote_short(l).as_deref() == Some(&x.name)) {
                     continue;
                 }
-                // Checkout edilmiş olsun olmasın aynı ad; uzak olduğu bulut ikonundan anlaşılır.
+                // Same name whether checked out or not; the cloud icon tells that it is remote.
                 format!("{}  {}", remote_short(l).unwrap_or_else(|| l.name.clone()), icons::CLOUD)
             }
             RefKind::Tag => format!("{} {}", icons::TAG, l.name),
@@ -509,7 +516,7 @@ fn ref_entries(labels: &[RefLabel]) -> Vec<(&RefLabel, String)> {
     shown
 }
 
-/// İlk ref'i hap şeklinde, kalanları "+N" olarak çizer.
+/// Draws the first ref as a pill and the rest as "+N".
 fn draw_refs(p: &Painter, rect: Rect, cols: &Cols, labels: &[RefLabel], color: Color32, node_x: f32) {
     let shown = ref_entries(labels);
     let Some((_, first)) = shown.first() else { return };
@@ -523,7 +530,7 @@ fn draw_refs(p: &Painter, rect: Rect, cols: &Cols, labels: &[RefLabel], color: C
     job.wrap = TextWrapping { max_width: max_w - 12.0, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
     let galley = p.layout_job(job);
     let pill = Rect::from_min_size(pos2(cols.refs.0 + 4.0, rect.top()), vec2(galley.size().x + 12.0, rect.height()));
-    // Etiket ref kolonunda kalır; kolon daraldıkça kesilir.
+    // The label stays in the ref column; it is cut off as the column gets narrower.
     let full = p;
     let p = &p.with_clip_rect(Rect::from_x_y_ranges(cols.refs.0..=cols.refs.1 - 2.0, rect.y_range()).intersect(p.clip_rect()));
     p.rect_filled(pill, 3.0, if dark { color } else { color.gamma_multiply(0.5) });
@@ -542,8 +549,8 @@ fn draw_refs(p: &Painter, rect: Rect, cols: &Cols, labels: &[RefLabel], color: C
     }
 }
 
-// Yatay bölüm ve dikey hat, sabit yarıçaplı çeyrek daireye teğet bağlanır.
-// Bağlantı uzadığında yalnızca düz bölüm uzar.
+// The horizontal part and the vertical line join tangentially to a quarter circle of fixed radius.
+// When the connection gets longer, only the straight part grows.
 pub(crate) fn elbow(node: Pos2, end: Pos2) -> Vec<Pos2> {
     let delta = end - node;
     let radius = 8.0_f32.min(delta.x.abs() * 0.5).min(delta.y.abs() * 0.75);
@@ -596,14 +603,14 @@ fn draw_edges(p: &Painter, g: &Row, rect: Rect, cols: &Cols) {
     }
 }
 
-/// GitKraken gibi: kutuda yazılmakta olan commit özeti (boşsa "// Changes"), yanında türüne göre dosya
-/// sayıları (✎ değişen, + eklenen, − silinen).
+/// Like GitKraken: the commit summary being written in the box ("// Changes" if empty), and next to it the number of
+/// files by kind (✎ modified, + added, − deleted).
 fn wip_cell(p: &Painter, (x0, x1): (f32, f32), y: f32, font: FontId, (text, dim): (Color32, Color32), summary: &str, snap: &RepoSnapshot) {
     let (label, color) = match summary.trim() {
         "" => (t("// Changes"), dim),
         s => (s, text),
     };
-    // Sayılara yer kalsın: özet en fazla kolonun yarısı kadar, fazlası "…" ile kesilir.
+    // Leave room for the counts: the summary takes at most half of the column, the rest is cut off with "…".
     let mut job = LayoutJob::simple_singleline(label.to_owned(), font.clone(), color);
     job.wrap = TextWrapping { max_width: ((x1 - x0) * 0.5).max(40.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
     let label = p.layout_job(job);
@@ -634,12 +641,12 @@ fn wip_cell(p: &Painter, (x0, x1): (f32, f32), y: f32, font: FontId, (text, dim)
     }
 }
 
-/// (değişen, eklenen, silinen, çakışan) dosya sayısı; hem stage'de hem dışında olan dosya bir kez sayılır.
+/// Number of (modified, added, deleted, conflicted) files; a file that is both staged and unstaged counts once.
 fn wip_counts(staged: &[gc_git::FileChange], unstaged: &[gc_git::FileChange]) -> (usize, usize, usize, usize) {
     use gc_git::Change;
     let mut by_path: std::collections::HashMap<&str, Change> = std::collections::HashMap::new();
     for f in staged.iter().chain(unstaged) {
-        // Yeni eklenip sonra düzenlenen dosya "eklenen" kalır; çakışma her şeyin önüne geçer.
+        // A file that was newly added and then edited stays "added"; a conflict comes before everything else.
         let e = by_path.entry(&f.path).or_insert(f.change);
         if f.change == Change::Conflicted {
             *e = Change::Conflicted;
@@ -654,12 +661,12 @@ fn wip_counts(staged: &[gc_git::FileChange], unstaged: &[gc_git::FileChange]) ->
     )
 }
 
-/// WIP (kesikli boş halka) ve merge (küçük dolu nokta) düğümleri; diğerleri avatar.
+/// WIP (dashed empty ring) and merge (small filled dot) nodes; the others are avatars.
 fn draw_node(p: &Painter, c: &Commit, center: Pos2, color: Color32) {
     if c.is_wip() {
         let r = NODE_R - 2.0;
         p.circle_filled(center, r, theme::c().bg);
-        // 10 kesik; her biri kendi içinde pürüzsüz bir yay (çokgeni kesikli çizmek köşeli görünüyordu).
+        // 10 dashes, each a smooth arc in itself (drawing a dashed polygon looked angular).
         const DASHES: usize = 10;
         let step = std::f32::consts::TAU / DASHES as f32;
         for d in 0..DASHES {
@@ -695,7 +702,8 @@ fn commit_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, c: &Commit, actions: &mut
                 ui.menu_button(&l.name, |ui| sidebar::branch_menu(ui, snap, b, actions));
             }
         }
-        // Çok tag'li commit'te diğer komutlar ekran dışına taşmasın; kalanlar TAGS bölümünde ve etiket listesinde.
+        // On a commit with many tags the other commands must not run off the screen; the rest are in the TAGS section
+        // and the label list.
         const MAX_TAGS: usize = 5;
         let tags: Vec<_> = labels.iter().filter(|l| l.kind == RefKind::Tag).collect();
         for l in tags.iter().take(MAX_TAGS) {
@@ -726,7 +734,7 @@ fn commit_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, c: &Commit, actions: &mut
     item(ui, t("Checkout (detached HEAD)").into(), Action::Op(gc_git::Op::CheckoutDetached(c.id)));
     ui.separator();
 
-    // Merge commit'lerde hangi ebeveyne göre alınacağı belirsiz; o yüzden yalnız tek ebeveynliler.
+    // For merge commits it is unclear which parent to take the change against, so only those with a single parent.
     let single = c.parents.len() == 1;
     let enabled_item = |ui: &mut egui::Ui, text: String, enabled: bool, a: Action, actions: &mut Vec<Action>| {
         let r = ui.add_enabled(enabled, egui::Button::new(text)).on_disabled_hover_text(t("Not available for merge commits and the first commit."));
@@ -744,7 +752,7 @@ fn commit_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, c: &Commit, actions: &mut
         ] {
             if ui.button(label).clicked() {
                 let op = Op::Reset { to: c.id, mode };
-                // Hard reset commit'lenmemiş değişiklikleri siler; Undo onları geri getiremez.
+                // A hard reset deletes uncommitted changes; Undo can't bring them back.
                 actions.push(if mode == ResetMode::Hard && snap.has_wip() {
                     Action::Dialog(Dialog::ConfirmDiscard { what: t("Your uncommitted changes").into(), op })
                 } else {
@@ -809,13 +817,13 @@ fn web_items(ui: &mut egui::Ui, snap: &RepoSnapshot, id: Oid, actions: &mut Vec<
     item(ui, tf!("Open commit on {host}", host), Action::OpenUrl);
 }
 
-/// Birden çok commit seçiliyken menü: hepsini cherry-pick ve (mümkünse) tek commit'te birleştirme.
+/// Menu for several selected commits: cherry-pick them all and (if possible) combine them into one commit.
 fn multi_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, multi: &[Oid], actions: &mut Vec<Action>) {
     let commits: Vec<&Commit> = multi.iter().filter_map(|id| snap.index_of.get(id).map(|&r| &snap.commits[r])).collect();
     let n = commits.len();
-    // Merge commit'lerde hangi ebeveyne göre alınacağı belirsiz.
+    // For merge commits it is unclear which parent to take the change against.
     let no_merges = commits.iter().all(|c| c.parents.len() == 1);
-    // Eskiden yeniye: git sırayla uygular.
+    // From oldest to newest: git applies them in order.
     let oldest_first: Vec<Oid> = multi.iter().rev().copied().collect();
     let pick = ui.add_enabled(no_merges, egui::Button::new(tf!("Cherry-pick {n} commits", n)));
     if pick.on_disabled_hover_text(t("Not available for merge commits and the first commit.")).clicked() {
@@ -839,8 +847,8 @@ fn multi_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, multi: &[Oid], actions: &m
     }
 }
 
-/// HEAD'den geriye, `set`'in hepsini içeren en kısa ilk-ebeveyn zinciri (HEAD önce). `set` zincirde art arda
-/// olmalı ve zincirde merge bulunmamalı; geçmişi yeniden yazan işlemler (squash, reword) bunu ister.
+/// The shortest first-parent chain back from HEAD that contains all of `set` (HEAD first). `set` must be consecutive
+/// in the chain and the chain must not contain a merge; operations that rewrite history (squash, reword) need this.
 fn rewrite_chain<'a>(snap: &'a RepoSnapshot, set: &[Oid]) -> Option<Vec<&'a Commit>> {
     let mut chain: Vec<&Commit> = Vec::new();
     let mut cur = snap.head_id?;
@@ -854,7 +862,7 @@ fn rewrite_chain<'a>(snap: &'a RepoSnapshot, set: &[Oid]) -> Option<Vec<&'a Comm
         if set.contains(&cur) {
             found += 1;
         } else if found > 0 {
-            return None; // seçim art arda değil
+            return None; // the selection isn't consecutive
         }
         cur = c.parents[0];
     }
@@ -894,8 +902,8 @@ fn todo(c: &Commit, action: TodoAction, message: String) -> TodoItem {
     TodoItem { action, id: c.id, summary: c.summary.clone(), message }
 }
 
-/// Seçili commit'leri tek commit'te birleştiren rebase: (onto, todo listesi). Seçimden sonraki commit'ler
-/// aynen yeniden uygulanır; mesajlar git'in varsayılanıyla birleşir.
+/// The rebase that combines the selected commits into one: (onto, todo list). The commits after the selection are
+/// applied again unchanged; the messages are combined the way git does by default.
 fn squash_plan(snap: &RepoSnapshot, multi: &[Oid]) -> Option<(String, Vec<TodoItem>)> {
     if multi.len() < 2 {
         return None;
@@ -911,8 +919,8 @@ fn squash_plan(snap: &RepoSnapshot, multi: &[Oid]) -> Option<(String, Vec<TodoIt
     Some((onto, items))
 }
 
-/// Commit, checkout edilmiş branch'in upstream'inde de var mı (yeniden yazılırsa force push gerekir).
-/// HEAD'den geriye ilk `ahead` commit henüz push'lanmamıştır; upstream yoksa hiçbiri push'lanmamış sayılır.
+/// Is the commit also in the upstream of the checked-out branch (rewriting it then needs a force push)?
+/// The first `ahead` commits back from HEAD haven't been pushed yet; without an upstream none count as pushed.
 pub fn is_pushed(snap: &RepoSnapshot, id: Oid) -> bool {
     let Some(b) = snap.branches.iter().find(|b| b.is_head && b.remote.is_none() && b.upstream.is_some()) else { return false };
     let mut cur = snap.head_id;
@@ -925,8 +933,8 @@ pub fn is_pushed(snap: &RepoSnapshot, id: Oid) -> bool {
     true
 }
 
-/// Commit mesajını değiştiren işlem: HEAD'se yalnız mesajı amend, değilse o commit'i reword eden rebase
-/// (sonrakiler aynen yeniden uygulanır). Geçmiş yeniden yazılamıyorsa `None`.
+/// The operation that changes a commit's message: for HEAD amend only the message, otherwise a rebase that rewords
+/// that commit (the later ones are applied again unchanged). `None` if the history can't be rewritten.
 pub fn reword_op(snap: &RepoSnapshot, id: Oid, message: String) -> Option<Op> {
     if snap.head_id == Some(id) {
         return Some(Op::RewordHead(message));
@@ -962,7 +970,8 @@ mod wip_tests {
 mod squash_tests {
     use gc_git::{GitEnv, Op, TodoAction};
 
-    /// Gerçek repoda 4 commit (a←b←c←d=HEAD): b ve c birleşir, d yeniden uygulanır; art arda olmayan seçim reddedilir.
+    /// In a real repository with 4 commits (a←b←c←d=HEAD): b and c are combined, d is applied again; a selection that
+    /// isn't consecutive is refused.
     #[test]
     fn plans_squash_of_consecutive_commits() {
         let dir = std::env::temp_dir().join(format!("gc-squash-plan-{}", std::process::id()));
@@ -982,7 +991,8 @@ mod squash_tests {
         assert_eq!(plan, [(TodoAction::Pick, "b"), (TodoAction::Squash, "c"), (TodoAction::Pick, "d")]);
         assert!(super::squash_plan(&snap, &[id("d"), id("b")]).is_none(), "arada c var");
 
-        // Mesaj düzenleme: HEAD yalnız amend; eski commit reword edilir, sonrakiler aynen uygulanır.
+        // Editing messages: HEAD only gets amended; an older commit is reworded and the later ones are applied
+        // unchanged.
         assert!(matches!(super::reword_op(&snap, id("d"), "yeni".into()), Some(Op::RewordHead(m)) if m == "yeni"));
         let Some(Op::InteractiveRebase { onto, items }) = super::reword_op(&snap, id("b"), "yeni b".into()) else { panic!() };
         assert_eq!(onto, id("a").to_string());
@@ -1044,7 +1054,8 @@ mod expand_refs_tests {
     use super::*;
     use gc_git::GitEnv;
 
-    /// Aynı commit'teki iki branch: üzerine gelince liste açılır, ikinciye tıklayınca bir kez checkout; ayrılınca kapanır.
+    /// Two branches on the same commit: hovering opens the list, clicking the second one checks it out once; leaving
+    /// closes it.
     #[test]
     fn opens_on_hover_and_checks_out_on_click() {
         let dir = std::env::temp_dir().join(format!("gc-expand-refs-{}", std::process::id()));

@@ -4,14 +4,14 @@ use git2::{Commit, Delta, Diff, DiffOptions, Oid, Patch, Repository};
 
 use crate::{Change, FileChange};
 
-/// Diff'in neye göre alınacağı.
+/// What the diff is taken against.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiffSource {
-    /// Commit'in ilk ebeveynine göre değişikliği.
+    /// The change of a commit against its first parent.
     Commit(Oid),
-    /// Birden çok commit'in birleşik değişikliği: `from` ağacından (`None`: boş) `to`'ya.
+    /// Combined change of several commits: from the tree of `from` (`None`: empty) to that of `to`.
     Range { from: Option<Oid>, to: Oid },
-    /// Unstaged: index → çalışma dizini.
+    /// Unstaged: index → working directory.
     WorkTree,
     /// Staged: HEAD → index.
     Index,
@@ -30,7 +30,7 @@ pub struct Line {
     pub old_no: Option<u32>,
     pub new_no: Option<u32>,
     pub text: String,
-    /// Kısmi stage için konum: kaçıncı hunk, hunk içindeki kaçıncı ' '/'+'/'-' satırı.
+    /// Position for partial staging: which hunk, and which ' '/'+'/'-' line within the hunk.
     pub hunk: usize,
     pub idx: usize,
 }
@@ -45,7 +45,7 @@ pub struct Hunk {
 pub struct FileDiff {
     pub binary: bool,
     pub hunks: Vec<Hunk>,
-    /// Ham unified patch (kısmi stage/discard için). UTF-8 değilse `None`.
+    /// Raw unified patch (for partial stage/discard). `None` if it isn't UTF-8.
     pub patch: Option<String>,
 }
 
@@ -62,7 +62,7 @@ pub struct CommitDetails {
     pub deletions: usize,
 }
 
-/// Bir aralığın değişen dosyaları ve satır sayıları.
+/// Changed files of a range and their line counts.
 #[derive(Debug, Clone, Default)]
 pub struct Changes {
     pub files: Vec<FileChange>,
@@ -70,7 +70,7 @@ pub struct Changes {
     pub deletions: usize,
 }
 
-/// `from` commit'inden (`None`: boş ağaç) `to` commit'ine birleşik değişiklik.
+/// Combined change from commit `from` (`None`: empty tree) to commit `to`.
 pub fn range_changes(path: &Path, from: Option<Oid>, to: Oid) -> Result<Changes, git2::Error> {
     let repo = Repository::open(path)?;
     let from_tree = from.map(|id| repo.find_commit(id).and_then(|c| c.tree())).transpose()?;
@@ -78,7 +78,7 @@ pub fn range_changes(path: &Path, from: Option<Oid>, to: Oid) -> Result<Changes,
     changes(repo.diff_tree_to_tree(from_tree.as_ref(), Some(&to_tree), None)?)
 }
 
-/// Commit'in ilk ebeveynine göre diff'i. Stash'te untracked dosyalar üçüncü ebeveynde durur; onlar da eklenir.
+/// Diff of a commit against its first parent. A stash keeps untracked files in its third parent; they are added too.
 fn commit_diff<'r>(repo: &'r Repository, c: &Commit, mut opts: Option<&mut DiffOptions>) -> Result<Diff<'r>, git2::Error> {
     let parent_tree = match c.parent_count() {
         0 => None,
@@ -136,13 +136,13 @@ pub fn commit_details(path: &Path, id: Oid) -> Result<CommitDetails, git2::Error
     })
 }
 
-/// Tek dosyanın diff'i. `full_file` = GitKraken'deki "File View" (tüm dosya bağlamıyla).
+/// Diff of a single file. `full_file` = GitKraken's "File View" (with the whole file as context).
 pub fn file_diff(path: &Path, source: DiffSource, file: &str, full_file: bool) -> Result<FileDiff, git2::Error> {
     diff_of(path, source, file, full_file, false)
 }
 
-/// `file_diff`'in boşluk farklarını yok sayan hali (`git diff -w`). `patch` hep `None`: görünen
-/// satırlar gerçek farkla örtüşmediği için kısmi stage/discard bu görünümden yapılmaz.
+/// `file_diff` ignoring whitespace differences (`git diff -w`). `patch` is always `None`: the lines shown don't match
+/// the real difference, so partial stage/discard isn't done from this view.
 pub fn file_diff_ignoring_whitespace(path: &Path, source: DiffSource, file: &str, full_file: bool) -> Result<FileDiff, git2::Error> {
     diff_of(path, source, file, full_file, true)
 }
@@ -180,7 +180,8 @@ fn diff_of(path: &Path, source: DiffSource, file: &str, full_file: bool, ignore_
             out.binary = true;
             continue;
         }
-        // shortcut: UTF-8 olmayan dosyalarda kısmi stage kapalı; gerekirse patch bayt olarak işlenmeli.
+        // shortcut: partial staging is off for files that aren't UTF-8; if needed, the patch must be handled as
+        // bytes.
         out.patch = if ignore_ws { None } else { patch.to_buf().ok().and_then(|b| b.as_str().ok().map(str::to_owned)) };
         for h in 0..patch.num_hunks() {
             let (hunk, n) = patch.hunk(h)?;
@@ -191,9 +192,9 @@ fn diff_of(path: &Path, source: DiffSource, file: &str, full_file: bool, ignore_
                     '+' => LineKind::Add,
                     '-' => LineKind::Del,
                     ' ' => LineKind::Context,
-                    _ => continue, // "\ No newline at end of file" vb.
+                    _ => continue, // "\ No newline at end of file" etc.
                 };
-                // shortcut: içerik UTF-8 varsayılıyor; diğer encoding'ler için chardetng + encoding_rs eklenmeli.
+                // shortcut: the content is assumed to be UTF-8; for other encodings add chardetng + encoding_rs.
                 let text = String::from_utf8_lossy(line.content())
                     .trim_end_matches(['\n', '\r'])
                     .replace('\t', "    ");
@@ -209,16 +210,16 @@ fn diff_of(path: &Path, source: DiffSource, file: &str, full_file: bool, ignore_
     Ok(out)
 }
 
-/// Yan yana (split) görünümün bir satırı. `None` taraf = taralı boşluk.
+/// One row of the side-by-side (split) view. A `None` side = hatched gap.
 #[derive(Debug, Clone)]
 pub enum SplitRow {
-    /// (hunk sırası, başlık)
+    /// (hunk index, header)
     Header(usize, String),
     Pair(Option<Line>, Option<Line>),
 }
 
-/// Silinen/eklenen blokları yan yana hizalar: ardışık silmeler soldaki, eklemeler sağdaki
-/// satırlarla eşlenir; fazlası diğer tarafta boşlukla dengelenir.
+/// Aligns deleted/added blocks side by side: consecutive deletions on the left are paired with the additions on the
+/// right; any surplus is balanced with gaps on the other side.
 pub fn split_rows(diff: &FileDiff) -> Vec<SplitRow> {
     let mut rows = Vec::new();
     for (h, hunk) in diff.hunks.iter().enumerate() {
@@ -246,11 +247,11 @@ pub fn split_rows(diff: &FileDiff) -> Vec<SplitRow> {
     rows
 }
 
-/// Ham patch'ten yalnızca seçilen değişiklikleri içeren patch üretir (`git add -p` mantığı);
-/// `git apply --recount` ile uygulanmalı (başlıktaki sayılar güncellenmez).
-/// `keep(hunk, idx)`: o satır dahil mi (idx yalnız ' ', '+', '-' satırlarını sayar, `Line::idx` ile aynı).
-/// `reverse`: patch ters uygulanacaksa (unstage/discard). Seçilmeyen değişiklik ileri yönde
-/// '+' ise atılır, '-' ise bağlama döner; ters yönde tam tersi. Hiç değişiklik kalmazsa `None`.
+/// Builds a patch with only the selected changes from the raw patch (the logic of `git add -p`); must be applied with
+/// `git apply --recount` (the counts in the header aren't updated).
+/// `keep(hunk, idx)`: whether that line is included (idx counts only ' ', '+', '-' lines, the same as `Line::idx`).
+/// `reverse`: whether the patch will be applied in reverse (unstage/discard). Going forward, an unselected '+' is
+/// dropped and an unselected '-' becomes context; in reverse it is the other way round. `None` if no change is left.
 pub fn partial_patch(patch: &str, reverse: bool, keep: impl Fn(usize, usize) -> bool) -> Option<String> {
     let mut out = String::new();
     let (mut hunk, mut idx): (Option<usize>, usize) = (None, 0);
@@ -273,7 +274,7 @@ pub fn partial_patch(patch: &str, reverse: bool, keep: impl Fn(usize, usize) -> 
             continue;
         }
         let Some(h) = hunk else {
-            out.push_str(line); // dosya başlığı
+            out.push_str(line); // file header
             continue;
         };
         let (first, rest) = line.split_at(line.chars().next().map_or(0, char::len_utf8));
@@ -286,7 +287,7 @@ pub fn partial_patch(patch: &str, reverse: bool, keep: impl Fn(usize, usize) -> 
             "+" | "-" => {
                 let selected = keep(h, idx);
                 idx += 1;
-                let existing = if reverse { "+" } else { "-" }; // hedefte zaten bulunan taraf
+                let existing = if reverse { "+" } else { "-" }; // the side that is already in the target
                 if selected {
                     body.push_str(line);
                     changed = true;
@@ -299,7 +300,7 @@ pub fn partial_patch(patch: &str, reverse: bool, keep: impl Fn(usize, usize) -> 
                     last_kept = false;
                 }
             }
-            // "\ No newline at end of file": ait olduğu satırla birlikte kalır ya da gider.
+            // "\ No newline at end of file": stays or goes together with the line it belongs to.
             _ => {
                 if last_kept {
                     body.push_str(line);
@@ -344,7 +345,7 @@ mod tests {
                 SplitRow::Header(..) => None,
             })
             .collect();
-        // a | b↔B1 | (boş)↔B2 | c | d↔(boş)
+        // a | b↔B1 | (empty)↔B2 | c | d↔(empty)
         assert_eq!(shape, vec![(true, true), (true, true), (false, true), (true, true), (true, false)]);
     }
 
@@ -385,13 +386,13 @@ mod tests {
 
     #[test]
     fn partial_patch_keeps_only_selected_lines() {
-        // Yalnız 1. hunk'ın "+B" satırı (idx 2) seçili, ileri yön: "-b" bağlama döner, 2. hunk atılır.
+        // Only the "+B" line of hunk 1 (idx 2) is selected, forward: "-b" becomes context, hunk 2 is dropped.
         let p = partial_patch(PATCH, false, |h, i| h == 0 && i == 2).unwrap();
         assert_eq!(p, "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,3 +1,3 @@\n a\n b\n+B\n c\n");
-        // Ters yön (unstage/discard): seçilmeyen "+B" bağlama döner, "-b" atılır.
+        // Reverse (unstage/discard): the unselected "+B" becomes context, "-b" is dropped.
         let r = partial_patch(PATCH, true, |h, i| h == 0 && i == 1).unwrap();
         assert!(r.contains("\n-b\n B\n c\n") && !r.contains("+B"));
-        // "\ No newline" işareti ait olduğu satırla kalır ya da onunla birlikte atılır.
+        // The "\ No newline" marker stays with the line it belongs to or is dropped together with it.
         let both = partial_patch(PATCH, false, |h, i| h == 1 && i > 0).unwrap();
         assert!(both.ends_with("\n-y\n\\ No newline at end of file\n+Y\n\\ No newline at end of file\n"));
         let del_only = partial_patch(PATCH, false, |h, i| h == 1 && i == 1).unwrap();

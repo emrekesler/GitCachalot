@@ -1,8 +1,8 @@
-//! Otomatik güncelleme. Her sürümde GitHub Actions paketleri imzalar ve Release'e bir
-//! `latest.json` koyar; uygulama açılışta bu dosyaya bakar.
-//! - Windows: kurulum programı indirilir, imzası doğrulanır, sessiz kurulur, uygulama yeniden açılır.
-//! - macOS: `.app` paketi indirilir, doğrulanır ve yerinde değiştirilir; yeniden başlatınca yeni sürüm.
-//! - Linux: .deb / .tar.gz kendini güncelleyemez; yalnız yeni sürüm haber verilir, indirme sayfası açılır.
+//! Automatic updates. For every version GitHub Actions signs the packages and adds a `latest.json` to the release;
+//! the app looks at that file at startup.
+//! - Windows: the installer is downloaded, its signature verified, it is installed silently and the app reopens.
+//! - macOS: the `.app` bundle is downloaded, verified and replaced in place; the new version runs after a restart.
+//! - Linux: .deb / .tar.gz can't update themselves; the new version is only announced and the download page opens.
 
 use cargo_packager_updater::semver::Version;
 use cargo_packager_updater::{Config, Update};
@@ -10,13 +10,14 @@ use cargo_packager_updater::{Config, Update};
 pub const MANIFEST_URL: &str = "https://github.com/emrekesler/GitCachalot/releases/latest/download/latest.json";
 pub const RELEASES_URL: &str = "https://github.com/emrekesler/GitCachalot/releases/latest";
 
-/// Güncellemelerin imzasını doğrulayan açık anahtar (gizli eşi GitHub'da `UPDATER_PRIVATE_KEY` secret'ı).
+/// Public key that verifies the signature of updates (its private half is the `UPDATER_PRIVATE_KEY` secret on
+/// GitHub).
 const PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDdCQTM1NzA0RTYwQkVCMDEKUldRQjZ3dm1CRmVqZTZkRW1Ea1hkSEdIMlpWUzZYdDdYZHBRWW00VHk3VnJFeWx0OTRnTmp1eUUK";
 
 pub enum Available {
-    /// Windows / macOS: indirilip kurulabilir.
+    /// Windows / macOS: can be downloaded and installed.
     Install(Box<Update>),
-    /// Linux: yalnız indirme sayfası.
+    /// Linux: download page only.
     Download { version: String },
 }
 
@@ -36,7 +37,7 @@ impl Available {
     }
 }
 
-/// `GITCACHALOT_UPDATE_MANIFEST` ile başka bir manifest denenebilir (sürümü yayından önce test etmek için).
+/// `GITCACHALOT_UPDATE_MANIFEST` allows trying another manifest (to test a version before releasing it).
 fn manifest_url() -> String {
     std::env::var("GITCACHALOT_UPDATE_MANIFEST").unwrap_or_else(|_| MANIFEST_URL.to_owned())
 }
@@ -45,17 +46,17 @@ fn current() -> Version {
     env!("CARGO_PKG_VERSION").parse().expect("Cargo.toml version is semver")
 }
 
-/// Kurulu bir uygulama mı? Geliştirirken (`target/` içinden) çalışan exe kendini güncellemeye kalkmasın.
+/// Is this an installed app? An exe run during development (from `target/`) must not try to update itself.
 pub fn enabled() -> bool {
     std::env::current_exe().is_ok_and(|p| !p.components().any(|c| c.as_os_str() == "target"))
 }
 
-/// Yeni sürüm varsa onu döndürür. Ağ engellenir; arka planda çağrılmalı.
+/// Returns the new version if there is one. Blocks on the network; call it in the background.
 pub fn check() -> Result<Option<Available>, String> {
     if cfg!(target_os = "linux") {
         let mut resp = crate::github::api().get(&manifest_url()).call().map_err(|e| e.to_string())?;
         if resp.status() != 200 {
-            return Ok(None); // henüz yayınlanmış sürüm yok
+            return Ok(None); // no version released yet
         }
         let json: serde_json::Value = resp.body_mut().read_json().map_err(|e| e.to_string())?;
         let version: Version = json["version"].as_str().unwrap_or_default().trim_start_matches('v').parse().map_err(|e| format!("{e}"))?;
@@ -91,7 +92,7 @@ pub fn install(update: &Update, report: impl Fn(Progress)) -> Result<(), String>
         },
         || report(Progress::Verifying),
     ).map_err(|e| e.to_string())?;
-    // download_extended yalnızca imza doğrulandıktan sonra baytları döndürür.
+    // download_extended returns the bytes only after the signature has been verified.
     report(Progress::Installing);
     #[cfg(windows)]
     if matches!(update.format, cargo_packager_updater::UpdateFormat::Nsis) {
@@ -100,8 +101,8 @@ pub fn install(update: &Update, report: impl Fn(Progress)) -> Result<(), String>
     update.install(bytes).map_err(|e| e.to_string())
 }
 
-// Kütüphanenin Windows kurulumu PowerShell başlar başlamaz uygulamayı kapatır.
-// Bizim NSIS paketi kullanıcı bazlıdır. /P ilerlemeyi gösterir, /R uygulamayı yeniden açar.
+// The library's Windows installation closes the app as soon as PowerShell starts.
+// Our NSIS package is per user. /P shows the progress, /R reopens the app.
 #[cfg(windows)]
 fn launch_nsis(bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
@@ -121,7 +122,7 @@ fn wait_for_window(child: &mut std::process::Child) -> std::io::Result<()> {
 
     unsafe extern "system" fn check(hwnd: HWND, data: LPARAM) -> i32 {
         let mut owner = 0;
-        // EnumWindows çağrı boyunca aynı iş parçacığında çalışır. data aşağıdaki pid'yi gösterir.
+        // EnumWindows runs on the same thread for the whole call. data points to the pid below.
         unsafe {
             let pid = &mut *(data as *mut u32);
             GetWindowThreadProcessId(hwnd, &mut owner);
@@ -139,7 +140,7 @@ fn wait_for_window(child: &mut std::process::Child) -> std::io::Result<()> {
             return Err(std::io::Error::other(format!("{} ({status})", crate::i18n::t("The installer exited before showing its window."))));
         }
         let mut pid = child.id();
-        // SAFETY: pid, eşzamanlı EnumWindows çağrısı tamamlanana kadar geçerli.
+        // SAFETY: pid is valid until the synchronous EnumWindows call completes.
         unsafe { EnumWindows(Some(check), std::ptr::addr_of_mut!(pid) as LPARAM); }
         if pid == 0 {
             return Ok(());
@@ -153,7 +154,7 @@ fn wait_for_window(child: &mut std::process::Child) -> std::io::Result<()> {
     }
 }
 
-/// macOS: güncellenen `.app` paketini yeniden açıp bu süreci kapatır.
+/// macOS: reopens the updated `.app` bundle and exits this process.
 pub fn relaunch() {
     let exe = std::env::current_exe().unwrap_or_default();
     if let Some(app) = exe.ancestors().find(|p| p.extension().is_some_and(|e| e == "app")) {
@@ -170,7 +171,7 @@ mod tests {
         use std::time::{Duration, Instant};
         use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WS_POPUP, WS_VISIBLE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW};
 
-        // Kurulum yerine aynı test sürecini gecikmeli, ekran dışı bir pencereyle başlat.
+        // Instead of the installer, start the same test process with a delayed, off-screen window.
         if std::env::var_os("GC_WINDOW_TEST_CHILD").is_some() {
             std::thread::sleep(Duration::from_millis(400));
             unsafe {
@@ -196,8 +197,8 @@ mod tests {
         assert!(super::wait_for_window(&mut child).is_err());
     }
 
-    /// Uçtan uca: imzalı paketi yerel bir manifest üzerinden bulur, indirir ve imzasını doğrular
-    /// (kurmaz). `GITCACHALOT_UPDATE_MANIFEST` bir test manifestini göstermeli; yayın öncesi elle çalıştırılır:
+    /// End to end: finds a signed package through a local manifest, downloads it and verifies its signature (doesn't
+    /// install it). `GITCACHALOT_UPDATE_MANIFEST` must point to a test manifest; run by hand before a release:
     /// `cargo test -p gitcachalot update -- --ignored`.
     #[test]
     #[ignore = "needs a signed package served by a local manifest"]

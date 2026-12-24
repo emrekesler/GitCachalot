@@ -2,24 +2,24 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-/// git'in çağırdığı kendi exe'mizin modlarını seçen sabitler.
+/// Constants that select the modes of our own exe when git calls it.
 pub const ASKPASS_USER_ENV: &str = "GC_ASKPASS_USER";
 pub const GITHUB_PROFILE_ENV: &str = "GC_GITHUB_PROFILE";
 pub const BITBUCKET_PROFILE_ENV: &str = "GC_BITBUCKET_PROFILE";
 pub const TODO_ENV: &str = "GC_REBASE_TODO";
 pub const SEQ_EDITOR_ARG: &str = "--seq-editor";
 
-/// Aktif profilden gelen git ortamı.
+/// The git environment that comes from the active profile.
 #[derive(Debug, Clone, Default)]
 pub struct GitEnv {
-    /// Commit kimliği; repo config'ini `-c` ile ezer.
+    /// Commit identity; overrides the repository's config with `-c`.
     pub identity: Option<(String, String)>,
-    /// GitHub HTTPS için (kullanıcı, profil). Varsa github.com'un credential helper'ı devre dışı,
-    /// askpass bizde; diğer sunucular sistemin helper'ıyla (örn. Git Credential Manager) devam eder.
+    /// (user, profile) for GitHub over HTTPS. If set, github.com's credential helper is disabled and we answer
+    /// askpass; other servers keep using the system's helper (e.g. Git Credential Manager).
     pub https: Option<(String, String)>,
     pub bitbucket_profile: Option<String>,
     pub ssh_key: Option<PathBuf>,
-    /// GIT_ASKPASS ve GIT_SEQUENCE_EDITOR olarak kullanılan kendi exe'miz.
+    /// Our own exe, used as GIT_ASKPASS and GIT_SEQUENCE_EDITOR.
     pub helper_exe: PathBuf,
     /// Not started by the user: fail instead of opening a sign-in or passphrase window.
     pub background: bool,
@@ -37,8 +37,8 @@ impl GitEnv {
         cmd.current_dir(repo)
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GIT_OPTIONAL_LOCKS", "0")
-            .env("GIT_EDITOR", "true") // hiçbir komut editör açıp beklemesin
-            .env("LANGUAGE", "en"); // hata metinlerini (rejected vb.) tanıyabilmek için
+            .env("GIT_EDITOR", "true") // no command may open an editor and wait
+            .env("LANGUAGE", "en"); // to be able to recognize error texts (rejected etc.)
         if let Some((name, email)) = &self.identity {
             cmd.arg("-c").arg(format!("user.name={name}"));
             cmd.arg("-c").arg(format!("user.email={email}"));
@@ -65,20 +65,20 @@ impl GitEnv {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: konsol penceresi açılmasın
+            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: don't open a console window
         }
         cmd
     }
 }
 
-/// stdout ve stderr'i birlikte okuyarak çalıştırır (pipe dolup kilitlenmez).
+/// Runs it while reading stdout and stderr together (so a full pipe can't cause a deadlock).
 pub fn run(mut cmd: Command, input: Option<&[u8]>) -> std::io::Result<Output> {
     cmd.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = cmd.spawn()?;
     if let (Some(data), Some(mut stdin)) = (input, child.stdin.take()) {
-        // Küçük girdiler (commit mesajı) için; stdin kapanınca git okumayı bitirir.
+        // For small inputs (a commit message); git stops reading when stdin is closed.
         stdin.write_all(data)?;
     }
     let out = child.wait_with_output()?;
@@ -93,8 +93,8 @@ pub fn slash(p: &Path) -> String {
     p.to_string_lossy().replace('\\', "/")
 }
 
-/// `GIT_ASKPASS` modu: git'in sorduğu kullanıcı adı / şifre istemine cevap verir.
-/// Yalnız HTTPS istemindeki sunucuya ait kimlik bilgisini kullan.
+/// `GIT_ASKPASS` mode: answers git's prompts for a user name / password.
+/// Uses only the credentials that belong to the server named in the HTTPS prompt.
 pub fn askpass_main(args: &[String], credential: fn(&str, &str, bool) -> Option<String>) -> i32 {
     let prompt = args.get(1).map(|s| s.to_lowercase()).unwrap_or_default();
     let user = prompt.starts_with("username for 'https://");
@@ -110,7 +110,7 @@ pub fn askpass_main(args: &[String], credential: fn(&str, &str, bool) -> Option<
     0
 }
 
-/// git'in istemindeki sunucu: `Password for 'https://user@github.com': ` → `github.com`.
+/// The server in git's prompt: `Password for 'https://user@github.com': ` → `github.com`.
 fn prompt_host(prompt: &str) -> Option<&str> {
     let rest = prompt.split_once("https://")?.1;
     let authority = rest.split(['/', '\'', '?', '#']).next()?;
@@ -118,7 +118,7 @@ fn prompt_host(prompt: &str) -> Option<&str> {
     Some(host.strip_suffix(":443").unwrap_or(host))
 }
 
-/// `GIT_SEQUENCE_EDITOR` modu: UI'da hazırlanan rebase todo listesini git'in dosyasına yazar.
+/// `GIT_SEQUENCE_EDITOR` mode: writes the rebase todo list prepared in the UI to git's file.
 pub fn sequence_editor_main(args: &[String]) -> i32 {
     let (Some(target), Ok(todo)) = (args.get(2), std::env::var(TODO_ENV)) else {
         return 1;

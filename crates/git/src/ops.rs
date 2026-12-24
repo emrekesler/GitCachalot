@@ -15,7 +15,7 @@ pub enum TodoAction {
     Squash,
     Fixup,
     Drop,
-    /// Commit'te durur; değişiklik/amend sonrası "Continue" ile devam edilir.
+    /// Stops at the commit; after changes/an amend it goes on with "Continue".
     Edit,
 }
 
@@ -39,11 +39,12 @@ pub struct TodoItem {
     pub action: TodoAction,
     pub id: Oid,
     pub summary: String,
-    /// `Reword` için yeni mesaj.
+    /// New message for `Reword`.
     pub message: String,
 }
 
-/// `git reset` türü: soft değişiklikleri stage'de, mixed çalışma dizininde bırakır; hard siler.
+/// Kind of `git reset`: soft leaves the changes staged, mixed leaves them in the working directory; hard deletes
+/// them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResetMode {
     Soft,
@@ -51,16 +52,16 @@ pub enum ResetMode {
     Hard,
 }
 
-/// Local branch'i yeniden adlandırma.
+/// Renaming a local branch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rename {
     pub from: String,
     pub to: String,
-    /// Doluysa (ör. `origin/eski`) takip bırakılır: sonraki push yeni adla gider. Undo geri bağlar.
+    /// If set (e.g. `origin/old`), tracking is dropped: the next push goes to the new name. Undo links it again.
     pub untrack: Option<String>,
 }
 
-/// UI'nın tetiklediği yazma işlemleri. Hepsi git CLI ile yürür.
+/// Write operations triggered by the UI. All of them run through the git CLI.
 #[derive(Debug, Clone)]
 pub enum Op {
     Fetch,
@@ -80,25 +81,27 @@ pub enum Op {
     CheckoutRemote(String),
     CheckoutDetached(Oid),
     CreateBranch { name: String, at: String, checkout: bool },
-    /// Local branch'leri tek komutta siler (`-D`: kayıp riskini UI push'lanmamış commit'e bakarak söyler).
+    /// Deletes local branches with one command (`-D`: the UI warns about a possible loss by looking at the unpushed
+    /// commits).
     DeleteBranches(Vec<String>),
-    /// `message` varsa annotated, yoksa lightweight tag.
+    /// An annotated tag if there is a `message`, otherwise a lightweight one.
     CreateTag { name: String, at: Oid, message: Option<String> },
     PushTag { remote: String, name: String },
-    /// `remote` verilirse tag önce oradan silinir (oradaki tag farklıysa hiçbir şey silinmez).
+    /// If `remote` is given, the tag is deleted there first (if the tag there is a different one, nothing is
+    /// deleted).
     DeleteTag { name: String, remote: Option<String> },
-    /// Var olan bir branch'in üzerine yazmaz.
+    /// Doesn't overwrite an existing branch.
     RenameBranch(Rename),
     /// `upstream`: the full ref to track (`refs/remotes/origin/x`); `None` stops tracking.
     SetUpstream { branch: String, upstream: Option<String> },
-    /// Fast-forward mümkün olsa da merge commit'i oluşturur.
+    /// Creates a merge commit even when a fast-forward is possible.
     Merge(String),
-    /// Commit oluşturmadan ilerletir; branch'ler ayrıldıysa git reddeder.
+    /// Moves forward without creating a commit; git refuses if the branches have diverged.
     FastForward(String),
     Rebase(String),
-    /// `target`'a geçip `source`'u merge eder (hedef checkout edilmemişken sürükle-bırak).
+    /// Switches to `target` and merges `source` (drag and drop while the target isn't checked out).
     CheckoutAndMerge { target: String, source: String },
-    /// `branch`'i `onto` üzerine rebase eder (`git rebase onto branch` önce branch'e geçer).
+    /// Rebases `branch` onto `onto` (`git rebase onto branch` switches to the branch first).
     RebaseBranch { branch: String, onto: String },
     InteractiveRebase { onto: String, items: Vec<TodoItem> },
     RebaseContinue,
@@ -106,34 +109,34 @@ pub enum Op {
     RebaseAbort,
     MergeContinue,
     MergeAbort,
-    /// Commit'leri verilen sırayla (eskiden yeniye) uygular.
+    /// Applies the commits in the given order (oldest to newest).
     CherryPick(Vec<Oid>),
-    /// Commit'in tersini yeni bir commit olarak ekler.
+    /// Adds the reverse of the commit as a new commit.
     Revert(Oid),
-    /// Çakışmada kalan cherry-pick/revert'i iptal eder (`revert`: hangisi).
+    /// Aborts a cherry-pick/revert stopped by a conflict (`revert`: which one).
     SequenceAbort { revert: bool },
-    /// Checkout edilmiş branch'i (ya da HEAD'i) commit'e taşır.
+    /// Moves the checked-out branch (or HEAD) to the commit.
     Reset { to: Oid, mode: ResetMode },
     Stage(Vec<String>),
     StageAll,
     Unstage(Vec<String>),
     UnstageAll,
     TakeSide { path: String, ours: bool },
-    /// Kısmi patch'i uygula: `cached` index'e, `reverse` geri al (unstage/discard).
+    /// Apply a partial patch: `cached` to the index, `reverse` to take it back (unstage/discard).
     ApplyPatch { patch: String, cached: bool, reverse: bool },
-    /// Dosyadaki stage edilmemiş değişiklikleri at; takip edilmeyen dosya silinir.
+    /// Discard the unstaged changes in the file; an untracked file is deleted.
     Discard { path: String, untracked: bool },
     /// Same as `Discard` for exactly these files (a folder): `tracked` go back to their staged or committed version.
     DiscardFiles { tracked: Vec<String>, untracked: Vec<String> },
     /// Every staged, unstaged and untracked change; `backup` is the message of the stash that keeps them.
     DiscardAll { backup: Option<String> },
-    /// Kuralı `.gitignore`'a ekler; `path` ignore edilmesi beklenen dosyadır.
+    /// Adds the rule to `.gitignore`; `path` is the file expected to be ignored by it.
     Ignore { pattern: String, path: String },
     /// Put the version of `path` found in commit `from` (`before`: in its first parent) into the working directory.
     RestoreFile { path: String, from: Oid, before: bool },
-    /// `all`: önce tüm değişiklikleri stage'le (GitKraken'in "Stage Changes to Commit"i).
+    /// `all`: stage all changes first (GitKraken's "Stage Changes to Commit").
     Commit { message: String, amend: bool, all: bool },
-    /// Son commit'in yalnız mesajını değiştirir; stage'deki değişiklikler commit'e girmez.
+    /// Changes only the message of the last commit; staged changes don't go into the commit.
     RewordHead(String),
     /// Add the staged changes to this commit of the current branch; later commits are applied on top again.
     AddToCommit(Oid),
@@ -142,11 +145,11 @@ pub enum Op {
     /// Give these commits of HEAD's history another author; dates, messages and files stay the same.
     ChangeAuthor { ids: Vec<Oid>, name: String, email: String },
     StashPush(Option<String>),
-    /// Yalnız bu dosyanın (stage'deki ve edilmemiş) değişikliklerini stash'ler.
+    /// Stashes the changes (staged and unstaged) of this file only.
     StashFile { path: String, message: Option<String> },
     /// The stash keeps its place in the list. `index` and `id`: as in `StashApply`.
     RenameStash { index: usize, id: Oid, name: String },
-    /// (sıra, commit): sıra listede kaymışsa (dışarıdan stash eklendi/silindi) işlem reddedilir.
+    /// (index, commit): refused if the position in the list has shifted (a stash was added/dropped from outside).
     StashApply(usize, Oid),
     StashPop(usize, Oid),
     StashDrop(usize, Oid),
@@ -154,27 +157,27 @@ pub enum Op {
     AddWorktree { path: PathBuf, branch: String, new_from: Option<String> },
     /// Deletes the folder; without `force` git refuses if it has uncommitted or untracked files.
     RemoveWorktree { path: PathBuf, force: bool },
-    /// Remote'taki branch'i siler. `expected`: remote-tracking ref'in kullanıcıya gösterilen ucu;
-    /// remote o zamandan beri değiştiyse git işlemi reddeder.
+    /// Deletes the branch on the remote. `expected`: the tip of the remote-tracking ref that was shown to the user;
+    /// git refuses if the remote has changed since then.
     DeleteRemoteBranch { remote: String, branch: String, expected: Oid },
-    /// Undo/Redo: local branch'leri ve HEAD'i `to` durumuna getirir. `soft`: commit geri alınınca
-    /// değişiklikler stage'de kalsın diye `reset --soft`.
+    /// Undo/Redo: brings the local branches and HEAD to the state `to`. `soft`: `reset --soft`, so that the changes
+    /// stay staged when a commit is undone.
     Restore { label: String, to: RefState, soft: bool, undo: bool },
-    /// Rename'in Undo/Redo'su. `Restore` eski adı silip yeniden oluşturacağı için branch'in
-    /// config'i (upstream vb.) kaybolurdu; burada yine `git branch -m` kullanılır.
+    /// Undo/Redo of a rename. `Restore` would delete the old name and create it again, losing the branch's config
+    /// (upstream etc.); this uses `git branch -m` again instead.
     RestoreRename { label: String, rename: Rename, undo: bool },
 }
 
-/// Undo/Redo için HEAD ve local branch uçlarının anlık görüntüsü.
+/// Snapshot of HEAD and the local branch tips for Undo/Redo.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RefState {
-    /// Checkout edilmiş branch; detached ise `None`.
+    /// The checked-out branch; `None` if detached.
     pub head: Option<String>,
     pub head_oid: Oid,
     pub branches: BTreeMap<String, Oid>,
 }
 
-/// Repo sıradan durumdaysa (merge/rebase ortasında değilse) ref durumunu okur.
+/// Reads the ref state if the repository is in its normal state (not in the middle of a merge/rebase).
 pub fn ref_state(path: &Path) -> Option<RefState> {
     let repo = Repository::discover(path).ok()?;
     if repo.state() != RepositoryState::Clean {
@@ -196,7 +199,7 @@ pub fn ref_state(path: &Path) -> Option<RefState> {
 }
 
 impl Op {
-    /// Undo listesine girebilecek (yalnız ref'leri değiştiren) işlemler.
+    /// Operations that can go into the Undo list (those that only change refs).
     pub fn undoable(&self) -> bool {
         matches!(
             self,
@@ -242,7 +245,7 @@ fn restore(repo: &Path, env: &GitEnv, to: &RefState, soft: bool) -> Result<Strin
     };
     let cur = from.head.as_deref();
     let changed = |name: &str| from.branches.get(name) != to.branches.get(name);
-    // Checkout edilmemiş branch'ler çalışma dizinine dokunmadan taşınır/silinir/geri gelir.
+    // Branches that aren't checked out are moved/deleted/brought back without touching the working directory.
     let names: BTreeSet<&String> = from.branches.keys().chain(to.branches.keys()).collect();
     for name in names {
         if Some(name.as_str()) != cur && changed(name) {
@@ -277,16 +280,16 @@ impl Op {
 #[derive(Debug, Clone)]
 pub struct OpError {
     pub message: String,
-    /// Push non-fast-forward ile reddedildi (rebase sonrası force push önerilir).
+    /// The push was rejected as non-fast-forward (a force push is offered after a rebase).
     pub rejected: bool,
 }
 
 pub fn run_op(repo: &Path, env: &GitEnv, op: &Op) -> Result<String, OpError> {
     let net = op.network();
     let git = |args: &[&str]| git(repo, env, net, args, &[], None);
-    // Dosya yolu alan komutlar: `[id].tsx` kalıp sayılıp `i.tsx`'e de dokunmasın.
+    // Commands that take file paths: `[id].tsx` must not be read as a pattern and affect `i.tsx` too.
     let files = |args: &[&str]| git(&[&["--literal-pathspecs"], args].concat());
-    // Seçilen stash hâlâ bu sırada mı? Değilse yanlış stash'e dokunmamak için dur.
+    // Is the selected stash still at this position? If not, stop, so that the wrong stash isn't touched.
     let stash = |i: &usize, id: &Oid| -> Result<String, OpError> {
         let name = format!("stash@{{{i}}}");
         if git(&["rev-parse", &name]).ok().as_deref().map(str::trim) != Some(id.to_string().as_str()) {
@@ -310,7 +313,7 @@ pub fn run_op(repo: &Path, env: &GitEnv, op: &Op) -> Result<String, OpError> {
             Ok(out)
         }
         Op::RemoveRemote(name) => git(&["remote", "remove", name]),
-        // GitKraken gibi: yerel değişiklikler stash'lenir, pull sonrası geri uygulanır.
+        // Like GitKraken: local changes are stashed and applied again after the pull.
         Op::Pull { rebase } => reapplied(
             git(&["pull", "--autostash", if *rebase { "--rebase" } else { "--ff-only" }])?,
             "Pull finished, but reapplying your local changes caused conflicts.\nResolve the conflicted files; your changes are also kept in the stash list (autostash), you can delete it afterwards.",
@@ -334,7 +337,7 @@ pub fn run_op(repo: &Path, env: &GitEnv, op: &Op) -> Result<String, OpError> {
         Op::CreateBranch { name, at, checkout: false } => git(&["branch", name, at]),
         Op::DeleteBranches(names) => git(&with_paths(&["branch", "-D", "--"], names)),
         Op::CreateTag { name, at, message: None } => git(&["tag", "--no-sign", "--", name, &at.to_string()]),
-        // `--cleanup=whitespace`: `#` ile başlayan satırlar mesajdan atılmasın.
+        // `--cleanup=whitespace`: lines that start with `#` must not be dropped from the message.
         Op::CreateTag { name, at, message: Some(m) } => {
             let at = at.to_string();
             self::git(repo, env, false, &["tag", "-a", "--cleanup=whitespace", "-F", "-", "--", name, &at], &[], Some(m.as_bytes()))
@@ -349,7 +352,7 @@ pub fn run_op(repo: &Path, env: &GitEnv, op: &Op) -> Result<String, OpError> {
         Op::RenameBranch(r) | Op::RestoreRename { rename: r, undo: false, .. } => {
             let out = rename_branch(repo, env, &r.from, &r.to)?;
             if r.untrack.is_some() {
-                // Takip bu arada kaldırılmış olabilir; rename yine de tamamlandı.
+                // The tracking may have been removed in the meantime; the rename is complete anyway.
                 let _ = git(&["branch", "--unset-upstream", &r.to]);
             }
             Ok(out)
@@ -360,7 +363,7 @@ pub fn run_op(repo: &Path, env: &GitEnv, op: &Op) -> Result<String, OpError> {
             if let Some(up) = &r.untrack
                 && matches!(crate::upstream::configured_upstream(repo, &r.from), Ok(None))
             {
-                // Remote branch bu arada silinmiş (prune) olabilir; o zaman bağlanacak bir şey yok.
+                // The remote branch may have been deleted (pruned) in the meantime; then there is nothing to link to.
                 let _ = git(&["branch", &format!("--set-upstream-to={up}"), &r.from]);
             }
             Ok(out)
@@ -427,7 +430,7 @@ pub fn run_op(repo: &Path, env: &GitEnv, op: &Op) -> Result<String, OpError> {
         Op::Ignore { pattern, path } => {
             let fail = |message: String| OpError { message, rejected: false };
             crate::ignore::append_ignore(repo, pattern).map_err(fail)?;
-            // Daha öncelikli bir kural (alt klasörde `!ad` gibi) eklenen kuralı geçersiz kılabilir.
+            // A rule with higher precedence (such as `!name` in a subfolder) can override the added one.
             git(&["check-ignore", "-q", "--", path]).map_err(|_| {
                 fail("The rule was added to .gitignore, but the file is still not ignored: another ignore rule overrides it.".into())
             })
@@ -558,7 +561,8 @@ fn switch(repo: &Path, env: &GitEnv, args: &[&str]) -> Result<String, OpError> {
     }
 }
 
-/// Tag remote'ta yoksa bir şey yapmaz; başka bir nesneyi gösteriyorsa (biri taşımışsa) silmeyi reddeder.
+/// Does nothing if the tag isn't on the remote; refuses to delete it if it points to another object (someone moved
+/// it).
 fn delete_remote_tag(repo: &Path, env: &GitEnv, remote: &str, name: &str) -> Result<(), OpError> {
     let git = |net: bool, args: &[&str]| git(repo, env, net, args, &[], None);
     let full = format!("refs/tags/{name}");
@@ -572,18 +576,18 @@ fn delete_remote_tag(repo: &Path, env: &GitEnv, remote: &str, name: &str) -> Res
             rejected: false,
         });
     }
-    // Lease: kontrol ile silme arasında tag taşınırsa git reddeder.
+    // Lease: git refuses if the tag is moved between the check and the deletion.
     git(true, &["push", &format!("--force-with-lease={full}:{theirs}"), remote, &format!(":{full}")])?;
     Ok(())
 }
 
-/// Git'in kabul edeceği bir tag adı mı.
+/// Whether git would accept this tag name.
 pub fn valid_tag_name(name: &str) -> bool {
     !name.starts_with('-') && git2::Reference::is_valid_name(&format!("refs/tags/{name}"))
 }
 
-/// Var olan bir branch'in üzerine yazmaz. Yalnız harf büyüklüğü değişiyorsa (`Fix` → `fix`) Windows ve macOS'ta
-/// `-m` "already exists" der; o adda ayrı bir branch yoksa `-M` güvenlidir.
+/// Doesn't overwrite an existing branch. If only the letter case changes (`Fix` → `fix`), `-m` says "already exists"
+/// on Windows and macOS; `-M` is safe when there is no separate branch with that name.
 fn rename_branch(repo: &Path, env: &GitEnv, from: &str, to: &str) -> Result<String, OpError> {
     let git = |args: &[&str]| git(repo, env, false, args, &[], None);
     let case_only = from.to_lowercase() == to.to_lowercase()
@@ -591,7 +595,7 @@ fn rename_branch(repo: &Path, env: &GitEnv, from: &str, to: &str) -> Result<Stri
     git(&["branch", if case_only { "-M" } else { "-m" }, "--", from, to])
 }
 
-/// Git'in branch adı kuralları (boşluk, `..`, baştaki `-` vb. reddedilir).
+/// Git's rules for branch names (a space, `..`, a leading `-` etc. are refused).
 pub fn valid_branch_name(name: &str) -> bool {
     git2::Branch::name_is_valid(name).unwrap_or(false)
 }
@@ -653,9 +657,8 @@ pub(crate) fn git(
     Err(OpError { message: if text.is_empty() { "git hata verdi".into() } else { text }, rejected })
 }
 
-/// Todo listesini kendimiz yazıp `git rebase -i`'yi GIT_SEQUENCE_EDITOR üzerinden besleriz
-/// (GitKraken'in yaklaşımı). Reword, editör açmamak için
-/// `pick` + `exec git commit --amend` olarak uygulanır.
+/// We write the todo list ourselves and feed it to `git rebase -i` through GIT_SEQUENCE_EDITOR (GitKraken's
+/// approach). To avoid opening an editor, reword is applied as `pick` + `exec git commit --amend`.
 fn interactive_rebase(repo: &Path, env: &GitEnv, onto: &str, items: &[TodoItem]) -> Result<String, OpError> {
     let io = |e: std::io::Error| OpError { message: e.to_string(), rejected: false };
     let git_dir = Repository::open(repo)
@@ -663,7 +666,7 @@ fn interactive_rebase(repo: &Path, env: &GitEnv, onto: &str, items: &[TodoItem])
         .path()
         .to_path_buf();
 
-    // Önceki rebase'ten kalan reword mesaj dosyalarını temizle (rebase sürerken exec'ler onları okur).
+    // Clean up the reword message files left from a previous rebase (the execs read them while a rebase is running).
     for e in std::fs::read_dir(&git_dir).into_iter().flatten().flatten() {
         if e.file_name().to_string_lossy().starts_with("gc-reword-") {
             let _ = std::fs::remove_file(e.path());
@@ -697,7 +700,7 @@ fn interactive_rebase(repo: &Path, env: &GitEnv, onto: &str, items: &[TodoItem])
     )
 }
 
-/// `parent` altına `dir_name` klasörüyle klonlar (profilin kimlik bilgileriyle).
+/// Clones into the folder `dir_name` below `parent` (with the profile's credentials).
 pub fn clone_repo(parent: &Path, env: &GitEnv, url: &str, dir_name: &str) -> Result<String, OpError> {
     git(parent, env, true, &["clone", "--", url, dir_name], &[], None)
 }
@@ -706,7 +709,7 @@ pub fn init_repo(dir: &Path, env: &GitEnv) -> Result<String, OpError> {
     git(dir, env, false, &["init"], &[], None)
 }
 
-/// Clone URL'sinden klasör adı: `.../web.git` → `web`.
+/// Folder name from a clone URL: `.../web.git` → `web`.
 pub fn repo_dir_name(url: &str) -> String {
     let last = url.trim_end_matches('/').rsplit(['/', ':', '\\']).next().unwrap_or("");
     last.strip_suffix(".git").unwrap_or(last).to_owned()
@@ -762,7 +765,7 @@ mod apply_tests {
         std::fs::write(dir.join("f.txt"), "2").unwrap();
         out(&dir, &["add", "-A"]);
         commit("iki");
-        // Aynı adlı tag silmeyi belirsizleştirmemeli.
+        // A tag with the same name must not make the deletion ambiguous.
         out(&dir, &["tag", "feature/x"]);
         out(&dir, &["push", "team/origin", "refs/heads/feature/x:refs/heads/feature/x"]);
         let id = |rev: &str| Oid::from_str(out(&dir, &["rev-parse", rev]).trim()).unwrap();
@@ -772,7 +775,7 @@ mod apply_tests {
         };
         let heads = || out(&server, &["for-each-ref", "--format=%(refname)", "refs/heads"]);
 
-        // Commit'i local branch ve tag de tutuyorsa kayıp yok; yalnız remote'ta kalınca 1.
+        // Nothing is lost while a local branch and a tag also hold the commit; 1 once only the remote has it.
         let only_here = || crate::remote_only_count(&dir, "team/origin/feature/x").unwrap();
         assert_eq!(only_here(), 0);
         out(&dir, &["switch", "--detach", "HEAD~1"]);
@@ -788,21 +791,21 @@ mod apply_tests {
         out(&dir, &["tag", "feature/x", &tip.to_string()]);
         out(&dir, &["switch", "feature/x"]);
 
-        // Remote'taki uç gösterilenden farklıysa dokunulmaz.
+        // If the tip on the remote differs from the one shown, it isn't touched.
         assert!(delete(id("HEAD~1")).unwrap_err().message.contains("Fetch and try again"));
         assert_eq!(heads(), "refs/heads/feature/x");
 
         delete(id("HEAD")).unwrap();
         assert_eq!(heads(), "");
-        // Remote-tracking ref de gider; local branch ve tag kalır.
+        // The remote-tracking ref goes too; the local branch and the tag stay.
         assert_eq!(out(&dir, &["for-each-ref", "--format=%(refname)"]).lines().filter(|r| r.contains("feature/x")).count(), 2);
 
-        // Zaten silinmiş branch.
+        // A branch that is already deleted.
         assert!(delete(tip).is_err());
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// Gerçek repoda: commit, branch oluştur+checkout ve branch silmeyi geri al / yinele.
+    /// In a real repository: undo / redo a commit, creating+checking out a branch and deleting a branch.
     #[test]
     fn undo_redo_restores_refs() {
         let dir = std::env::temp_dir().join(format!("gc-undo-test-{}", std::process::id()));
@@ -825,7 +828,7 @@ mod apply_tests {
         let (before, after) = undoable(Op::Commit { message: "ikinci".into(), amend: false, all: false });
         restore(&before, true);
         assert_eq!(ref_state(&dir).unwrap(), before);
-        // Soft geri alma: değişiklik stage'de kalır.
+        // Soft undo: the change stays staged.
         assert!(run(Op::Restore { label: String::new(), to: before.clone(), soft: true, undo: true }).is_empty());
         assert!(!git(&dir, &env, false, &["diff", "--cached", "--name-only"], &[], None).unwrap().is_empty());
         restore(&after, true);
@@ -904,7 +907,8 @@ mod apply_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Merge fast-forward mümkünken de commit oluşturur; FastForward oluşturmaz, mümkün değilse reddeder.
+    /// Merge creates a commit even when a fast-forward is possible; FastForward doesn't, and refuses if it isn't
+    /// possible.
     #[test]
     fn merge_creates_commit_and_fast_forward_does_not() {
         let dir = std::env::temp_dir().join(format!("gc-merge-test-{}", std::process::id()));
@@ -946,7 +950,8 @@ mod apply_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Gerçek repoda: reset türleri değişiklikleri doğru yerde bırakır; cherry-pick ve revert commit ekler.
+    /// In a real repository: the kinds of reset leave the changes in the right place; cherry-pick and revert add a
+    /// commit.
     #[test]
     fn reset_cherry_pick_and_revert() {
         let dir = std::env::temp_dir().join(format!("gc-reset-test-{}", std::process::id()));
@@ -954,7 +959,7 @@ mod apply_tests {
         Repository::init(&dir).unwrap();
         let env = GitEnv { identity: Some(("t".into(), "t@example.com".into())), ..GitEnv::default() };
         let run = |op: Op| run_op(&dir, &env, &op).unwrap();
-        // stderr'deki satır sonu uyarıları (Windows'ta LF→CRLF) çıktıya karışmasın: yalnız ilk satır.
+        // Line ending warnings on stderr (LF→CRLF on Windows) must not get into the output: first line only.
         let out = |args: &[&str]| git(&dir, &env, false, args, &[], None).unwrap().lines().next().unwrap_or("").to_owned();
         let head = || Oid::from_str(out(&["rev-parse", "HEAD"]).trim()).unwrap();
         let commit = |text: &str| {
@@ -964,7 +969,7 @@ mod apply_tests {
         };
         let first = commit("1\n");
         commit("2\n");
-        // Yalnız mesaj değişir; stage'deki değişiklik commit'e girmez, stage'de kalır.
+        // Only the message changes; the staged change doesn't go into the commit and stays staged.
         std::fs::write(dir.join("f.txt"), "staged\n").unwrap();
         run(Op::StageAll);
         run(Op::RewordHead("iki\n\nayrıntı".into()));
@@ -979,7 +984,7 @@ mod apply_tests {
         run(Op::Reset { to: first, mode: ResetMode::Hard });
         assert_eq!(out(&["status", "--porcelain"]), "");
 
-        // Yan branch'teki commit'i ana branch'e al, sonra geri al.
+        // Take the commit from the side branch to the main branch, then revert it.
         let main = out(&["branch", "--show-current"]);
         run(Op::CreateBranch { name: "yan".into(), at: "HEAD".into(), checkout: true });
         std::fs::write(dir.join("g.txt"), "g\n").unwrap();
@@ -994,7 +999,7 @@ mod apply_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Stash listesi kaydıysa (seçilenden sonra yeni stash eklendi) yanlış stash silinmez.
+    /// If the stash list has shifted (a new stash was added after the selected one), the wrong stash isn't deleted.
     #[test]
     fn stash_drop_refuses_shifted_index() {
         let dir = std::env::temp_dir().join(format!("gc-stash-test-{}", std::process::id()));
@@ -1004,21 +1009,21 @@ mod apply_tests {
         let run = |op: Op| run_op(&dir, &env, &op);
         let top = || Oid::from_str(git(&dir, &env, false, &["rev-parse", "stash@{0}"], &[], None).unwrap().trim()).unwrap();
         std::fs::write(dir.join("f.txt"), "1\n").unwrap();
-        // all: stage'lenmemiş yeni dosya da commit'e girer.
+        // all: a new file that isn't staged goes into the commit too.
         run(Op::Commit { message: "ilk".into(), amend: false, all: true }).unwrap();
         assert!(git(&dir, &env, false, &["status", "--porcelain"], &[], None).unwrap().is_empty());
         std::fs::write(dir.join("f.txt"), "2\n").unwrap();
         run(Op::StashPush(None)).unwrap();
         let first = top();
         std::fs::write(dir.join("f.txt"), "3\n").unwrap();
-        run(Op::StashPush(None)).unwrap(); // "first" artık stash@{1}
+        run(Op::StashPush(None)).unwrap(); // "first" is stash@{1} now
         assert!(run(Op::StashDrop(0, first)).is_err());
         assert_ne!(top(), first, "yeni stash silinmemeli");
         run(Op::StashDrop(1, first)).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Stash detayı hem değişen hem untracked dosyaları gösterir.
+    /// The stash details show both changed and untracked files.
     #[test]
     fn stash_details_include_untracked_files() {
         let dir = std::env::temp_dir().join(format!("gc-stash-details-test-{}", std::process::id()));
@@ -1088,7 +1093,7 @@ mod apply_tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// Gerçek repoda: iki değişiklikten yalnız birini stage et, sonra diğerini discard et.
+    /// In a real repository: stage only one of two changes, then discard the other one.
     #[test]
     fn stages_and_discards_selected_lines() {
         let dir = std::env::temp_dir().join(format!("gc-apply-test-{}", std::process::id()));
@@ -1112,13 +1117,13 @@ mod apply_tests {
             String::from_utf8_lossy(blob.content()).into_owned()
         };
 
-        // Satırlar: 0:-a 1:+A 2:b 3:c 4:-d 5:+D → yalnız ilk değişiklik stage.
+        // Lines: 0:-a 1:+A 2:b 3:c 4:-d 5:+D → stage only the first change.
         let fd = file_diff(&dir, DiffSource::WorkTree, "f.txt", false).unwrap();
         let patch = partial_patch(fd.patch.as_deref().unwrap(), false, |_, i| i <= 1).unwrap();
         run_op(&dir, &env, &Op::ApplyPatch { patch, cached: true, reverse: false }).unwrap();
         assert_eq!(staged_text(&repo).replace('\r', ""), "A\nb\nc\nd\n");
 
-        // Kalan değişikliği (D) çalışma dizininden geri al.
+        // Take the remaining change (D) back from the working directory.
         let fd = file_diff(&dir, DiffSource::WorkTree, "f.txt", false).unwrap();
         let patch = partial_patch(fd.patch.as_deref().unwrap(), true, |_, _| true).unwrap();
         run_op(&dir, &env, &Op::ApplyPatch { patch, cached: false, reverse: true }).unwrap();
@@ -1127,7 +1132,7 @@ mod apply_tests {
         assert_eq!(work, "A\nb\nc\nd\n");
     }
 
-    /// `[id].txt` git'e kalıp olarak gitmez: `i.txt` ve `d.txt` etkilenmez.
+    /// `[id].txt` isn't passed to git as a pattern: `i.txt` and `d.txt` aren't affected.
     fn glob_repo(name: &str) -> (std::path::PathBuf, GitEnv) {
         let dir = std::env::temp_dir().join(format!("gc-glob-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1204,7 +1209,7 @@ mod apply_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Gerçek repoda ve bare remote'ta: tag oluştur, push et, sil.
+    /// In a real repository and a bare remote: create, push and delete a tag.
     #[test]
     fn creates_pushes_and_deletes_tags() {
         let root = std::env::temp_dir().join(format!("gc-tag-test-{}", std::process::id()));
@@ -1225,7 +1230,7 @@ mod apply_tests {
         assert_eq!(repo.refname_to_id("refs/tags/v1").unwrap(), first);
         let tag = repo.find_tag(repo.refname_to_id("refs/tags/release/v2").unwrap()).unwrap();
         assert_eq!((tag.target_id(), tag.message().unwrap()), (first, Some("# başlık\n\nayrıntı\n")));
-        // Var olan tag'in üzerine yazılmaz.
+        // An existing tag isn't overwritten.
         assert!(run(Op::CreateTag { name: "v1".into(), at: first, message: None }).is_err());
 
         for name in ["v1", "release/v2"] {
@@ -1233,17 +1238,17 @@ mod apply_tests {
         }
         assert!(remote.refname_to_id("refs/tags/v1").is_ok());
 
-        // Yalnız yerelde silme remote'a dokunmaz.
+        // Deleting only locally doesn't touch the remote.
         run(Op::DeleteTag { name: "v1".into(), remote: None }).unwrap();
         assert!(repo.refname_to_id("refs/tags/v1").is_err());
         assert!(remote.refname_to_id("refs/tags/v1").is_ok());
 
-        // Annotated tag her iki yerden silinir.
+        // An annotated tag is deleted from both places.
         run(Op::DeleteTag { name: "release/v2".into(), remote: Some("origin".into()) }).unwrap();
         assert!(repo.refname_to_id("refs/tags/release/v2").is_err());
         assert!(remote.refname_to_id("refs/tags/release/v2").is_err());
 
-        // Remote'taki tag farklıysa ikisi de kalır.
+        // If the tag on the remote is a different one, both stay.
         std::fs::write(dir.join("f.txt"), "2\n").unwrap();
         run(Op::Commit { message: "iki".into(), amend: false, all: true }).unwrap();
         let second = repo.head().unwrap().target().unwrap();
@@ -1252,14 +1257,14 @@ mod apply_tests {
         assert_eq!(repo.refname_to_id("refs/tags/v1").unwrap(), second);
         assert_eq!(remote.refname_to_id("refs/tags/v1").unwrap(), first);
 
-        // Remote'ta olmayan tag: yalnız yerel silinir.
+        // A tag that isn't on the remote: deleted only locally.
         run(Op::CreateTag { name: "yerel".into(), at: second, message: None }).unwrap();
         run(Op::DeleteTag { name: "yerel".into(), remote: Some("origin".into()) }).unwrap();
         assert!(repo.refname_to_id("refs/tags/yerel").is_err());
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// Yalnız silinecek tag'den ulaşılan commit'ler sayılır.
+    /// Only commits reachable solely from the tag being deleted are counted.
     #[test]
     fn counts_commits_only_a_tag_keeps() {
         let dir = std::env::temp_dir().join(format!("gc-tag-orphan-test-{}", std::process::id()));
@@ -1307,7 +1312,7 @@ mod apply_tests {
         ok(Op::Push { force: false, set_upstream: Some(("origin".into(), "old".into())) });
         let upstream = |b: &str| crate::load(&work, 10).unwrap().branches.iter().find(|x| x.name == b).and_then(|x| x.upstream.clone());
 
-        // Var olan branch'in üzerine yazılmaz.
+        // An existing branch isn't overwritten.
         let clash = Rename { from: "old".into(), to: "taken".into(), untrack: None };
         assert!(run(Op::RenameBranch(clash)).is_err());
 
@@ -1327,13 +1332,13 @@ mod apply_tests {
         assert_eq!(ref_state(&work).unwrap(), after);
         assert_eq!(upstream("feature/new"), None);
 
-        // Takip korunursa upstream branch ile birlikte taşınır.
+        // If tracking is kept, the upstream moves together with the branch.
         ok(Op::Checkout("taken".into()));
         raw(&["branch", "--set-upstream-to=origin/old", "taken"]);
         ok(Op::RenameBranch(Rename { from: "taken".into(), to: "kept".into(), untrack: None }));
         assert_eq!(upstream("kept").as_deref(), Some("origin/old"));
 
-        // Yalnız harf büyüklüğü değişebilir; ayrı bir branch ise (büyük/küçük harfe duyarlı disk) üzerine yazılmaz.
+        // Only the letter case may change; if it is a separate branch (case-sensitive disk) it isn't overwritten.
         let case = Rename { from: "kept".into(), to: "Kept".into(), untrack: None };
         ok(Op::RenameBranch(case.clone()));
         assert_eq!(ref_state(&work).unwrap().head.as_deref(), Some("Kept"));

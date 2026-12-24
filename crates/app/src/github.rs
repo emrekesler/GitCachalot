@@ -1,16 +1,18 @@
-//! Pull request açma ve listeleme (GitHub REST). Profilin token'ı kullanılır, böylece iş/kişisel hesap karışmaz.
+//! Creating and listing pull requests (GitHub REST). Uses the profile's token, so work and personal accounts don't
+//! get mixed up.
 
 use crate::i18n::t;
 use crate::system::github_api;
 
-/// `owner/repo` çıkarır. https, `git@github.com:`, `ssh://` ve `github.com-is` gibi ssh host alias'larını tanır.
+/// Extracts `owner/repo`. Recognizes https, `git@github.com:`, `ssh://` and ssh host aliases such as
+/// `github.com-work`.
 pub fn parse_github(url: &str) -> Option<(String, String)> {
     let (host, owner, repo) = crate::hosting::parse(url)?;
     (host == crate::hosting::Host::GitHub).then_some((owner, repo))
 }
 
-/// Tüm GitHub API istekleri: HTTP hata kodları `Err` sayılmaz (çağıran bakar) ve ağ takılırsa
-/// istek 15 sn'de düşer; yoksa bekleyen iş (PR listesi, "Bağlan") sonsuza dek asılı kalır.
+/// All GitHub API requests: HTTP error codes don't count as `Err` (the caller checks them), and a request drops after
+/// 15 s if the network hangs; otherwise the waiting job (PR list, "Connect") would hang forever.
 pub fn api() -> &'static ureq::Agent {
     static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
     AGENT.get_or_init(|| {
@@ -22,7 +24,7 @@ pub fn api() -> &'static ureq::Agent {
     })
 }
 
-/// Ortak başlıklar; token varsa yetkilendirme.
+/// Common headers; authorization if there is a token.
 pub fn headers<B>(req: ureq::RequestBuilder<B>, token: Option<&str>) -> ureq::RequestBuilder<B> {
     let req = req.header("Accept", "application/vnd.github+json").header("User-Agent", "GitCachalot");
     match token {
@@ -41,7 +43,7 @@ pub struct PrRequest {
     pub body: String,
 }
 
-/// Başarılıysa PR'ın web adresini döndürür.
+/// Returns the web address of the PR if it succeeds.
 pub fn create_pr(req: &PrRequest) -> Result<String, String> {
     let url = format!("{}/repos/{}/{}/pulls", github_api(), req.owner, req.repo);
     let mut resp = headers(api().post(&url), Some(&req.token))
@@ -58,13 +60,13 @@ pub fn create_pr(req: &PrRequest) -> Result<String, String> {
     Err(format!("GitHub {status}: {detail}"))
 }
 
-/// Token'ın ait olduğu GitHub hesabı.
+/// The GitHub account the token belongs to.
 #[derive(Debug, Clone)]
 pub struct Account {
     pub login: String,
     pub name: String,
     pub avatar_url: String,
-    /// Doğrulanmış e-postalar, birincil olan başta. Token'ın e-posta izni yoksa yalnız herkese açık e-posta.
+    /// Verified emails, the primary one first. Only the public email if the token has no email permission.
     pub emails: Vec<String>,
 }
 
@@ -75,7 +77,7 @@ fn get(url: &str, token: &str) -> Result<(u16, serde_json::Value), String> {
     Ok((status, json))
 }
 
-/// Token'ı doğrular ve hesabı döndürür (Entegrasyonlar → GitHub'a bağlan).
+/// Verifies the token and returns the account (Integrations → Connect to GitHub).
 pub fn account(token: &str) -> Result<Account, String> {
     let (status, user) = get(&format!("{}/user", github_api()), token)?;
     match status {
@@ -110,15 +112,15 @@ fn parse_emails(json: &serde_json::Value) -> Vec<String> {
     out.into_iter().map(|(_, e)| e).collect()
 }
 
-/// Commit'lerin GitHub hesabına bağlanması için yazar e-postası hesabın e-postalarından biri olmalı
-/// (`<id>+<login>@users.noreply.github.com` da sayılır).
+/// For commits to be linked to the GitHub account, the author email must be one of the account's emails
+/// (`<id>+<login>@users.noreply.github.com` counts too).
 pub fn email_matches(email: &str, login: &str, emails: &[String]) -> bool {
     let email = email.trim().to_lowercase();
     let noreply = email.strip_suffix("@users.noreply.github.com").is_some_and(|u| u.rsplit('+').next() == Some(&login.to_lowercase()));
     noreply || emails.iter().any(|e| e.to_lowercase() == email)
 }
 
-/// Açık bir PR; `head` kaynak branch adı (remote öneki olmadan).
+/// An open PR; `head` is the source branch name (without the remote prefix).
 #[derive(Debug, Clone)]
 pub struct PullRequest {
     pub number: u64,
@@ -130,7 +132,7 @@ pub struct PullRequest {
     pub url: String,
 }
 
-/// Açık PR'lar (en fazla 100). Token yoksa yalnız public repolarda çalışır.
+/// Open PRs (at most 100). Without a token it works only for public repositories.
 pub fn list_prs(token: Option<&str>, owner: &str, repo: &str) -> Result<Vec<PullRequest>, String> {
     let url = format!("{}/repos/{owner}/{repo}/pulls?state=open&per_page=100", github_api());
     let mut resp = headers(api().get(&url), token).call().map_err(|e| e.to_string())?;
@@ -138,7 +140,7 @@ pub fn list_prs(token: Option<&str>, owner: &str, repo: &str) -> Result<Vec<Pull
     let json: serde_json::Value = resp.body_mut().read_json().map_err(|e| e.to_string())?;
     match status {
         200 => Ok(parse_prs(&json)),
-        // Private repo token'sız (ya da yetkisiz token'la) 404 döner.
+        // A private repository returns 404 without a token (or with one that has no access).
         401 | 404 => Err(t("Can't access the repository; check the GitHub token in the profile settings").into()),
         _ => Err(format!("GitHub {status}: {}", json["message"].as_str().unwrap_or(t("unknown error")))),
     }

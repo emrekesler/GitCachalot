@@ -87,7 +87,7 @@ fn parse_remote(url: &str) -> Option<(Host, String, String)> {
 
 pub fn clone_url(input: &str) -> String {
     let url = input.trim();
-    // /src/<dal>/<dosya> yalnızca Bitbucket web arayüzünde kullanılır.
+    // /src/<branch>/<file> is used only in the Bitbucket web interface.
     if let Some(rest) = url.strip_prefix("https://")
         && let Some((authority, path)) = rest.split_once('/')
         && authority.eq_ignore_ascii_case("bitbucket.org")

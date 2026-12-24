@@ -1,4 +1,4 @@
-//! Giriş sayfası. Arama hem son açılan repoları hem çalışma alanlarını filtreler.
+//! Start page. The search filters both the recent repositories and the workspaces.
 
 use std::path::{Path, PathBuf};
 
@@ -25,12 +25,12 @@ pub enum StartAction {
     RevealFolder(PathBuf),
 }
 
-/// Görünen bir workspace: `index` config'deki sırası; `repos` taranıyorsa `None`.
+/// A visible workspace: `index` is its position in the config; `repos` is `None` while it is being scanned.
 pub struct WsView<'a> {
     pub index: usize,
     pub ws: &'a Workspace,
     pub repos: Option<&'a [RepoInfo]>,
-    /// "Tüm profiller" ya da profilin adı.
+    /// "All profiles" or the profile's name.
     pub scope: String,
 }
 
@@ -215,7 +215,7 @@ fn workspaces(ui: &mut egui::Ui, cx: &StartCtx, q: &str) -> Option<StartAction> 
             if let Some(a) = ws_header(ui, w, repos.len(), !q.is_empty()) {
                 action = Some(a);
             }
-            // Arama sırasında kapalı gruplar da açılır.
+            // Closed groups open too while searching.
             if w.ws.collapsed && q.is_empty() {
                 continue;
             }
@@ -261,12 +261,12 @@ fn ws_header(ui: &mut egui::Ui, w: &WsView, count: usize, expanded: bool) -> Opt
     p.text(pos2(rect.left() + 14.0, y), egui::Align2::CENTER_CENTER, caret, egui::FontId::proportional(13.0), theme::c().text_dim);
     p.text(pos2(rect.left() + 36.0, y), egui::Align2::CENTER_CENTER, icons::FOLDER_SIMPLE, egui::FontId::proportional(18.0), theme::c().accent);
     let name = p.text(pos2(rect.left() + 50.0, y), egui::Align2::LEFT_CENTER, &w.ws.name, theme::semibold(14.0), theme::c().text_strong);
-    // Sayı rozeti.
+    // Count badge.
     let badge = egui::Rect::from_min_size(pos2(name.right() + 8.0, y - 9.0), vec2(if count > 9 { 26.0 } else { 18.0 }, 18.0));
     p.rect_filled(badge, 9.0, theme::c().panel_hi);
     p.text(badge.center(), egui::Align2::CENTER_CENTER, count.to_string(), egui::FontId::proportional(11.5), theme::c().text);
     let scope = p.text(pos2(badge.right() + 10.0, y), egui::Align2::LEFT_CENTER, format!("{} {}", icons::FOLDER_SIMPLE, w.scope), egui::FontId::proportional(12.5), theme::c().text_dim);
-    // Butonlar için yer bırakıp klasör yolunu kısaltarak yaz.
+    // Leave room for the buttons and shorten the folder path.
     let path_right = rect.right() - 70.0;
     if path_right - scope.right() > 60.0 {
         let mut job = egui::text::LayoutJob::simple_singleline(w.ws.folder.to_string_lossy().into_owned(), egui::FontId::proportional(12.0), theme::c().text_disabled);

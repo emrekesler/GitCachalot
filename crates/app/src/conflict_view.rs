@@ -1,5 +1,5 @@
-//! Çakışma çözüm ekranı: her çakışma için ours / theirs yan yana, seçime göre üretilen ve elle
-//! düzenlenebilen "Sonuç". Kaydedince dosya yazılır ve stage'lenir (çözüldü sayılır).
+//! Conflict resolution screen: ours / theirs side by side for each conflict, and a "Result" that is produced from the
+//! choices and can be edited by hand. Saving writes the file and stages it (which counts as resolved).
 
 use eframe::egui::{self, pos2, vec2, Align, Color32, Frame, Galley, Layout, Margin, Pos2, Rect, RichText, ScrollArea, Stroke, TextEdit};
 use gc_git::{has_markers, parse_conflicts, places, resolve, Choice, Segment};
@@ -88,7 +88,7 @@ pub fn show(ui: &mut egui::Ui, cv: &mut ConflictView, actions: &mut Vec<Action>)
         });
 
     let places = places(&cv.segments, &cv.choices);
-    // Sonuç altta; çakışmalar üstte kalan alanda kayar.
+    // The result is at the bottom; the conflicts scroll in the space left above it.
     egui::Panel::bottom("conflict_output")
         .resizable(true)
         .default_size(ui.available_height() * 0.45)
@@ -185,8 +185,8 @@ fn line_numbers(ui: &egui::Ui, galley: &Galley, origin: Pos2, before: usize) -> 
     tops
 }
 
-/// Bir tarafın onay kutusu ve içeriği; kutu değiştiyse `true`.
-/// `before`: bu tarafın dosyasında çakışmadan önceki satır sayısı.
+/// Checkbox and content of one side; `true` if the checkbox changed.
+/// `before`: number of lines before the conflict in this side's file.
 fn side(ui: &mut egui::Ui, picked: &mut bool, side: &str, label: &str, text: &str, before: usize, bg: Color32) -> bool {
     let title = if label.is_empty() { side.to_owned() } else { format!("{side}: {label}") };
     let changed = ui.checkbox(picked, RichText::new(title).strong()).changed();

@@ -1,6 +1,6 @@
-//! Arayüz çevirisi. Temel dil İngilizce: koddaki metinler İngilizce yazılır ve anahtar olarak
-//! kullanılır. Diğer diller `locales/<kod>.toml` içinde `"İngilizce metin" = "çeviri"` eşlemesidir;
-//! çevirisi olmayan metin İngilizce görünür. Yeni dil: dosyayı ekle, `Lang`'a bir satır ekle.
+//! Interface translation. The base language is English: texts are written in English in the code and used as keys.
+//! The other languages are `"English text" = "translation"` mappings in `locales/<code>.toml`; a text without a
+//! translation appears in English. New language: add the file and one line to `Lang`.
 
 use std::collections::HashMap;
 use std::sync::LazyLock;
@@ -19,7 +19,7 @@ pub enum Lang {
 impl Lang {
     pub const ALL: [Lang; 2] = [Lang::En, Lang::Tr];
 
-    /// Dilin kendi dilindeki adı (seçim listesinde).
+    /// Name of the language in the language itself (in the selection list).
     pub fn name(self) -> &'static str {
         match self {
             Lang::En => "English",
@@ -27,7 +27,7 @@ impl Lang {
         }
     }
 
-    /// İşletim sisteminin dili destekleniyorsa o, değilse İngilizce.
+    /// The operating system's language if it is supported, otherwise English.
     pub fn system() -> Lang {
         match sys_locale::get_locale() {
             Some(l) if l.to_lowercase().starts_with("tr") => Lang::Tr,
@@ -67,13 +67,14 @@ pub fn current() -> Lang {
     Lang::ALL[chosen(|c| c.load(Ordering::Relaxed)) as usize]
 }
 
-/// İngilizce metnin etkin dildeki karşılığı; çevirisi yoksa metnin kendisi
-/// (git'in kendi hata çıktısı gibi çevrilmeyecek metinler de olduğu gibi geçer).
+/// The English text in the active language; the text itself if it has no translation (so texts that aren't meant to
+/// be translated, such as git's own error output, pass through unchanged).
 pub fn t(en: &str) -> &str {
     current().table().and_then(|m| m.get(en)).map_or(en, String::as_str)
 }
 
-/// `{ad}` yer tutuculu çeviri: `tf!("Delete {n} branches", n = names.len())` ya da kısaca `tf!("Merge {s}", s)`.
+/// Translation with `{name}` placeholders: `tf!("Delete {n} branches", n = names.len())` or in short `tf!("Merge
+/// {s}", s)`.
 #[macro_export]
 macro_rules! tf {
     ($key:literal $(, $name:ident $(= $val:expr)?)* $(,)?) => {{
@@ -90,13 +91,13 @@ macro_rules! tf {
 mod tests {
     use super::*;
 
-    /// Kaynaktaki `t("…")` ve `tf!("…")` metinlerinin hepsi tr.toml'da olmalı; çevirmen eksik satırı buradan görür.
+    /// Every `t("…")` and `tf!("…")` text in the source must be in tr.toml; translators see the missing lines here.
     #[test]
     fn every_ui_string_has_turkish_translation() {
         let tr = Lang::Tr.table().unwrap();
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut missing = Vec::new();
-        // Bu dosya kendi örnek metinleri yüzünden taranmaz.
+        // This file isn't scanned because of its own example texts.
         for entry in std::fs::read_dir(dir).unwrap().flatten().filter(|e| e.path().is_file() && e.file_name() != "i18n.rs") {
             let src = std::fs::read_to_string(entry.path()).unwrap();
             for key in literals(&src) {
@@ -118,13 +119,13 @@ mod tests {
         assert_eq!(crate::tf!("Checkout {b}", b = name), "Checkout main");
     }
 
-    /// `t("…")` / `tf!("…"` ile başlayan Rust metin sabitleri, kaçış dizileri çözülmüş olarak.
+    /// Rust string literals that start with `t("…")` / `tf!("…"`, with escape sequences resolved.
     fn literals(src: &str) -> Vec<String> {
         let mut out = Vec::new();
         for opener in ["t(\"", "tr(\"", "tf!(\""] {
             let mut rest = src;
             while let Some(i) = rest.find(opener) {
-                // `xt("` gibi başka bir adın sonu değil, gerçekten t / tf! çağrısı olmalı.
+                // It must really be a t / tf! call, not the end of another name such as `xt("`.
                 let before = rest[..i].chars().next_back();
                 rest = &rest[i + opener.len()..];
                 if before.is_some_and(|c| c.is_alphanumeric() || c == '_') {

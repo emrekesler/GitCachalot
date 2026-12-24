@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use git2::{BranchType, Oid, Repository, RepositoryState, Sort, Status, StatusOptions};
 
-/// Graph'taki bir satır. WIP satırının `id`'si sıfır Oid'dir.
+/// A row in the graph. The `id` of the WIP row is the zero Oid.
 #[derive(Debug, Clone)]
 pub struct Commit {
     pub id: Oid,
@@ -12,7 +12,7 @@ pub struct Commit {
     pub summary: String,
     pub author: String,
     pub email: String,
-    /// Unix saniyesi.
+    /// Unix seconds.
     pub time: i64,
 }
 
@@ -88,7 +88,7 @@ pub struct FileChange {
     pub change: Change,
 }
 
-/// Devam eden çok adımlı işlem (banner için).
+/// A multi-step operation in progress (for the banner).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RepoOp {
     None,
@@ -99,27 +99,27 @@ pub enum RepoOp {
     Other,
 }
 
-/// Bir reponun UI'ya verilen değişmez görüntüsü. Arka planda üretilir, `Arc` ile paylaşılır.
+/// Immutable snapshot of a repository, handed to the UI. Built in the background, shared with an `Arc`.
 pub struct RepoSnapshot {
     pub workdir: PathBuf,
     pub git_dir: PathBuf,
     pub name: String,
     pub head_branch: Option<String>,
     pub head_id: Option<Oid>,
-    /// Amend için HEAD'in tam mesajı.
+    /// The full message of HEAD, for amend.
     pub head_message: String,
     pub branches: Vec<Branch>,
     pub stashes: Vec<Stash>,
     /// Every checkout of the repository; empty without linked worktrees.
     pub worktrees: Vec<Worktree>,
     pub remotes: Vec<(String, String)>,
-    /// `origin/HEAD`'in gösterdiği branch (PR base varsayılanı).
+    /// The branch `origin/HEAD` points to (default base of a PR).
     pub default_branch: Option<String>,
     pub commits: Vec<Commit>,
     pub index_of: HashMap<Oid, usize>,
     pub graph: gc_graph::Layout,
     pub history: gc_graph::History,
-    /// Yalnız klasik görünümde birleşen paralel kenarlar varsa gerekir.
+    /// Needed only in the classic view, when there are parallel edges that join.
     pub time_graph: Option<gc_graph::Layout>,
     pub has_more: bool,
     pub refs: HashMap<Oid, Vec<RefLabel>>,
@@ -179,7 +179,7 @@ pub fn load_focused(path: &Path, limit: usize, focused_refs: &[String]) -> Resul
             .ok()
             .and_then(|r| r.symbolic_target().ok().flatten().map(|t| t.trim_start_matches("refs/heads/").to_owned())),
     };
-    drop(head); // stash_foreach aşağıda &mut repo istiyor
+    drop(head); // stash_foreach below needs &mut repo
     let head_message = head_id
         .and_then(|id| repo.find_commit(id).ok())
         .and_then(|c| c.message().ok().map(str::to_owned))
@@ -320,7 +320,7 @@ fn load_branches(repo: &Repository) -> Result<Vec<Branch>, git2::Error> {
     let mut out = Vec::new();
     for item in repo.branches(None)? {
         let (b, kind) = item?;
-        // origin/HEAD gibi sembolik ref'lerin hedefi yok, atla.
+        // Symbolic refs such as origin/HEAD have no target, skip them.
         let (Some(name), Some(target)) = (b.name()?.map(str::to_owned), b.get().target()) else {
             continue;
         };
@@ -406,8 +406,8 @@ fn rebase_progress(git_dir: &Path) -> (u32, u32) {
     (0, 0)
 }
 
-/// Remote-tracking branch `name` (ör. `origin/x`) silinince hiçbir branch ya da tag'den
-/// ulaşılamayacak commit sayısı.
+/// Number of commits that no branch or tag could reach any more after the remote-tracking branch `name` (e.g.
+/// `origin/x`) is deleted.
 pub fn remote_only_count(path: &Path, name: &str) -> Result<usize, git2::Error> {
     let repo = Repository::open(path)?;
     let full = format!("refs/remotes/{name}");
@@ -420,7 +420,7 @@ pub fn remote_only_count(path: &Path, name: &str) -> Result<usize, git2::Error> 
     }
     for r in repo.references()? {
         let r = r?;
-        // Sembolik ref'ler (ör. `origin/HEAD`) silinen branch'i göstererek onu "güvende" saymasın.
+        // Symbolic refs (e.g. `origin/HEAD`) must not make the deleted branch count as "safe" by pointing to it.
         if r.symbolic_target_bytes().is_some() || r.name_bytes() == full.as_bytes() {
             continue;
         }
@@ -430,8 +430,8 @@ pub fn remote_only_count(path: &Path, name: &str) -> Result<usize, git2::Error> 
     Ok(walk.count())
 }
 
-/// `ids`'den ulaşılabilen ama hiçbir remote branch'te olmayan commit sayısı (silinince kaybolacaklar);
-/// ortak commit'ler bir kez sayılır.
+/// Number of commits reachable from `ids` that are on no remote branch (they would be lost by a deletion); shared
+/// commits count once.
 pub fn unpushed_count(path: &Path, ids: &[Oid]) -> Result<usize, git2::Error> {
     let repo = Repository::open(path)?;
     let mut walk = repo.revwalk()?;
@@ -458,7 +458,7 @@ pub fn is_contained(path: &Path, id: Oid, tips: &[Oid]) -> Result<bool, git2::Er
     Ok(walk.next().is_none())
 }
 
-/// Yalnız `tag`'den ulaşılabilen (tag silinince geçmişten kaybolacak) commit sayısı.
+/// Number of commits reachable only from `tag` (they disappear from the history when the tag is deleted).
 pub fn tag_only_count(path: &Path, tag: &str) -> Result<usize, git2::Error> {
     let repo = Repository::open(path)?;
     let full = format!("refs/tags/{tag}");
@@ -522,7 +522,7 @@ pub fn remote_usage(path: &Path, remote: &str) -> Result<RemoteUsage, git2::Erro
     Ok(usage)
 }
 
-/// Interactive rebase için `onto..HEAD` commit'leri: (id, özet, tam mesaj), eskiden yeniye, merge'ler hariç.
+/// The `onto..HEAD` commits for an interactive rebase: (id, summary, full message), oldest to newest, without merges.
 pub fn rebase_commits(path: &Path, onto: &str) -> Result<Vec<(Oid, String, String)>, git2::Error> {
     let repo = Repository::open(path)?;
     let onto = repo.revparse_single(onto)?.peel_to_commit()?.id();

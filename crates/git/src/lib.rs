@@ -1,8 +1,7 @@
 //! GitCachalot git backend.
 //!
-//! Hibrit model: okuma (graph, ref'ler, status, diff) libgit2
-//! (`git2`) ile, yazma ve ağ işlemleri git CLI ile yapılır. Böylece hook'lar,
-//! imzalama ve credential davranışı gerçek git ile birebir aynı kalır.
+//! Hybrid model: reading (graph, refs, status, diff) goes through libgit2 (`git2`), writing and network operations
+//! through the git CLI. This way hooks, signing and credentials behave exactly as in real git.
 
 mod change_author;
 mod cleanup;

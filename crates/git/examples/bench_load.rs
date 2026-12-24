@@ -1,4 +1,4 @@
-//! Yükleme süresini ölçer: `cargo run --release -p gc-git --example bench_load -- <repo> [limit]`
+//! Measures the load time: `cargo run --release -p gc-git --example bench_load -- <repo> [limit]`
 use std::time::Instant;
 
 fn main() {

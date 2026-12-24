@@ -1,5 +1,5 @@
-//! Çalışma dizinindeki çakışma işaretlerini (`<<<<<<<`, `|||||||`, `=======`, `>>>>>>>`)
-//! ayrıştırır ve seçimlere göre çözülmüş içeriği üretir. Satır sonları (CRLF) korunur.
+//! Parses the conflict markers in the working directory (`<<<<<<<`, `|||||||`, `=======`, `>>>>>>>`) and produces the
+//! content resolved according to the choices. Line endings (CRLF) are kept.
 
 use std::ops::Range;
 
@@ -11,18 +11,18 @@ pub enum Segment {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Conflict {
-    /// İşaret satırlarındaki etiketler (örn. `HEAD`, `abc123 (mesaj)`).
+    /// Labels in the marker lines (e.g. `HEAD`, `abc123 (message)`).
     pub ours_label: String,
     pub theirs_label: String,
     pub ours: String,
-    /// diff3 biçiminde ortak ata.
+    /// The common ancestor in diff3 style.
     pub base: Option<String>,
     pub theirs: String,
-    /// İşaretleriyle birlikte orijinal blok; hiçbir taraf seçilmezse aynen kalır.
+    /// The original block including its markers; stays as it is if neither side is chosen.
     pub raw: String,
 }
 
-/// Bir çakışma için seçim: ikisi de seçiliyse önce ours, sonra theirs.
+/// Choice for one conflict: if both are chosen, ours first, then theirs.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Choice {
     pub ours: bool,
@@ -89,7 +89,7 @@ pub fn parse_conflicts(content: &str) -> Vec<Segment> {
             (_, None) => unreachable!("çakışma içindeyken blok her zaman açık"),
         }
     }
-    // Kapanmamış blok: işaretleri bozmadan metin olarak bırak.
+    // Unclosed block: leave it as text without breaking the markers.
     if let Some(c) = cur {
         if let Some(Segment::Text(prev)) = out.last_mut() {
             prev.push_str(&c.raw);
@@ -103,7 +103,7 @@ pub fn parse_conflicts(content: &str) -> Vec<Segment> {
     out
 }
 
-/// Seçimlere göre dosya içeriği; `choices` çakışma sırasıyla.
+/// File content according to the choices; `choices` is in conflict order.
 pub fn resolve(segments: &[Segment], choices: &[Choice]) -> String {
     let mut out = String::new();
     let mut n = 0;
@@ -165,7 +165,7 @@ pub fn places(segments: &[Segment], choices: &[Choice]) -> Vec<Place> {
     places
 }
 
-/// İçerikte hâlâ çakışma işareti var mı.
+/// Whether the content still has conflict markers.
 pub fn has_markers(content: &str) -> bool {
     content.lines().any(|l| marker(l, "<<<<<<<").is_some() || marker(l, ">>>>>>>").is_some())
 }
@@ -186,7 +186,7 @@ mod tests {
         let both = Choice { ours: true, theirs: true };
         assert_eq!(resolve(&segs, &[both]), "a\r\nbiz\r\nonlar\r\nz\r\n");
         assert_eq!(resolve(&segs, &[Choice { ours: false, theirs: true }]), "a\r\nonlar\r\nz\r\n");
-        // Seçim yoksa dosya aynen kalır ve işaretler durur.
+        // Without a choice the file stays as it is and the markers remain.
         let none = resolve(&segs, &[Choice::default()]);
         assert_eq!(none, FILE);
         assert!(has_markers(&none) && !has_markers(&resolve(&segs, &[both])));

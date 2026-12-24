@@ -1,7 +1,7 @@
-//! Temalar (yerleşik Koyu/Açık ve kullanıcı dosyaları), font ve tarih biçimi.
+//! Themes (the built-in ones and the user's files), fonts and date format.
 //!
-//! Ölçüler: gövde 14 px, küçük 12 px,
-//! commit mesajı 16 px, graph satırı 28 px; Open Sans gömülü (OFL), ikonlar Phosphor.
+//! Sizes: body 14 px, small 12 px, commit message 16 px, graph row 28 px; Open Sans is embedded (OFL), icons are
+//! Phosphor.
 
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
@@ -9,39 +9,39 @@ use std::sync::{Arc, RwLock};
 use eframe::egui::{self, Color32, FontData, FontFamily, FontId, TextStyle};
 pub use egui_phosphor::regular as icons;
 
-/// Arama kutusuna odaklanma kısayolu, ipucu metinlerinde gösterilir.
+/// Shortcut that focuses the search box, shown in the hint texts.
 pub const FIND_SHORTCUT: &str = if cfg!(target_os = "macos") { "Cmd + Option + F" } else { "Ctrl + Alt + F" };
 
-/// Logodaki dişli çarkın turuncusu (#f15a19); temadan bağımsız.
+/// The orange of the gear in the logo (#f15a19); independent of the theme.
 pub const BRAND: Color32 = Color32::from_rgb(241, 90, 25);
-/// Uygulama sürümü: kök Cargo.toml'daki `[workspace.package] version`.
+/// Application version: `[workspace.package] version` in the root Cargo.toml.
 pub const VERSION: &str = concat!("v", env!("CARGO_PKG_VERSION"));
 
 const fn rgb(hex: u32) -> Color32 {
     Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
 }
 
-/// Bir temanın tüm renkleri. Alan adları tema dosyasındaki `[colors]` anahtarlarıyla aynı.
+/// All colors of a theme. The field names are the same as the `[colors]` keys in a theme file.
 macro_rules! palette {
     ($($field:ident),* $(,)?) => {
         #[derive(Clone, Copy, Debug, PartialEq)]
         pub struct Palette {
-            /// egui'nin koyu mu açık mı görünümüyle başlanacağı ve diff sözdizimi teması.
+            /// Whether to start from egui's dark or light look, and the syntax theme of diffs.
             pub dark: bool,
             $(pub $field: Color32,)*
-            /// Graph lane renkleri; kolon indeksine göre döner.
+            /// Graph lane colors; they repeat by column index.
             pub lanes: [Color32; 10],
         }
 
         impl Palette {
-            /// Tema dosyasındaki `[colors]` tablosunu bu paletin üstüne yazar.
+            /// Writes the `[colors]` table of a theme file over this palette.
             fn overlay(&mut self, colors: &toml::Table) -> Result<(), String> {
                 for (key, value) in colors {
                     match key.as_str() {
                         $(stringify!($field) => self.$field = color(key, value)?,)*
                         "lanes" => {
                             let list = value.as_array().filter(|l| !l.is_empty()).ok_or("lanes: expected a list of colors")?;
-                            // Eksik verilirse liste baştan tekrar eder.
+                            // If fewer are given, the list repeats from the start.
                             for (i, slot) in self.lanes.iter_mut().enumerate() {
                                 *slot = color(key, &list[i % list.len()])?;
                             }
@@ -163,7 +163,7 @@ pub const STUDIO_DARK: Palette = Palette {
     ..DARK
 };
 
-/// Web sitesinin renkleri; değerler `site/main.css` içindeki `sea-dark` ile aynı.
+/// The website's colors; the values are the same as `sea-dark` in `site/main.css`.
 pub const NIGHT_SEA: Palette = Palette {
     bg: rgb(0x080f19), panel: rgb(0x101b27), panel_hi: rgb(0x1b2a39),
     toolbar: rgb(0x0c1622), toolbar_hi: rgb(0x101b27), toolbar_hover: rgb(0x223041),
@@ -186,7 +186,8 @@ fn color(key: &str, value: &toml::Value) -> Result<Color32, String> {
     hex.map(rgb).ok_or_else(|| format!("{key}: \"{s}\" is not a #rrggbb color"))
 }
 
-// Yerleşik temalar sabit paletlerini paylaşır. Dosyadan yüklenen özel paletler süreç boyunca geçerli kalır.
+// Built-in themes share their constant palettes. Custom palettes loaded from a file stay valid for the life of the
+// process.
 static CURRENT: RwLock<&'static Palette> = RwLock::new(&STUDIO_LIGHT);
 
 /// Back to the default, for tests.
@@ -195,7 +196,7 @@ pub fn reset() {
     *CURRENT.write().unwrap_or_else(|e| e.into_inner()) = &STUDIO_LIGHT;
 }
 
-/// Etkin temanın renkleri.
+/// Colors of the active theme.
 pub fn c() -> &'static Palette {
     *CURRENT.read().unwrap_or_else(|e| e.into_inner())
 }
@@ -204,25 +205,25 @@ pub fn lane(col: usize) -> Color32 {
     c().lanes[col % 10]
 }
 
-/// Parlak zeminlerin üzerinde koyu yazı kullan. Özel tema renklerini de hesaba kat.
+/// Use dark text on bright backgrounds. Takes custom theme colors into account too.
 pub fn lane_ink(color: Color32) -> Color32 {
     if !c().dark { return Color32::WHITE; }
     let luma = u32::from(color.r()) * 299 + u32::from(color.g()) * 587 + u32::from(color.b()) * 114;
     if luma >= 135_000 { Color32::from_rgb(14, 18, 27) } else { Color32::WHITE }
 }
 
-/// Yerleşik temalar; ad config'te saklanır.
+/// The built-in themes; the name is stored in the config.
 pub const BUILT_IN: [(&str, &Palette); 5] = [
     ("Studio Light", &STUDIO_LIGHT), ("Studio Dark", &STUDIO_DARK), ("Night Sea", &NIGHT_SEA),
     ("Dark", &DARK), ("Light", &LIGHT),
 ];
 
-/// Kullanıcı temalarının klasörü: `<config>/GitCachalot/themes`, her tema bir `.toml`.
+/// Folder of the user's themes: `<config>/GitCachalot/themes`, one `.toml` per theme.
 pub fn themes_dir() -> Option<PathBuf> {
     Some(crate::system::config_dir()?.join("GitCachalot").join("themes"))
 }
 
-/// Seçilebilecek tema adları: yerleşikler ve klasördeki dosyalar (uzantısız ad).
+/// Names of the themes to choose from: the built-in ones and the files in the folder (without the extension).
 pub fn names() -> Vec<String> {
     let mut out: Vec<String> = BUILT_IN.iter().map(|(n, _)| (*n).to_owned()).collect();
     let mut files: Vec<String> = themes_dir()
@@ -243,7 +244,7 @@ pub fn names() -> Vec<String> {
     out
 }
 
-/// Bir temayı adıyla yükler: yerleşikse doğrudan, değilse klasördeki `<ad>.toml`.
+/// Loads a theme by name: directly if it is built in, otherwise `<name>.toml` in the folder.
 pub fn load(name: &str) -> Result<Palette, String> {
     if let Some((_, p)) = BUILT_IN.iter().find(|(n, _)| *n == name) {
         return Ok(**p);
@@ -253,7 +254,7 @@ pub fn load(name: &str) -> Result<Palette, String> {
     parse(&text)
 }
 
-/// Tema dosyası: `base = "dark" | "light"` (varsayılan dark) ve yalnız değişen renklerle `[colors]`.
+/// Theme file: `base = "dark" | "light"` (dark by default) and `[colors]` with only the colors that change.
 fn parse(text: &str) -> Result<Palette, String> {
     let table: toml::Table = text.parse().map_err(|e: toml::de::Error| e.message().to_owned())?;
     let mut p = match table.get("base").map(|b| b.as_str()) {
@@ -267,7 +268,7 @@ fn parse(text: &str) -> Result<Palette, String> {
     Ok(p)
 }
 
-/// Temayı etkinleştirir ve egui görünümünü ona göre kurar.
+/// Activates the theme and sets up egui's look to match.
 pub fn set(ctx: &egui::Context, palette: Palette) {
     let active = BUILT_IN.into_iter().find_map(|(_, p)| (*p == palette).then_some(p))
         .unwrap_or_else(|| Box::leak(Box::new(palette)));
@@ -277,7 +278,7 @@ pub fn set(ctx: &egui::Context, palette: Palette) {
 
 const SEMIBOLD: &str = "semibold";
 
-/// Kalın yazı (egui'de font ağırlığı yok; ayrı font ailesi).
+/// Bold text (egui has no font weights; this is a separate font family).
 pub fn semibold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(SEMIBOLD.into()))
 }
@@ -321,7 +322,7 @@ pub fn apply(ctx: &egui::Context) {
     fonts.font_data.insert("open-sans".into(), regular);
     fonts.font_data.insert("open-sans-semibold".into(), semi);
     fonts.families.entry(FontFamily::Proportional).or_default().insert(0, "open-sans".into());
-    // Windows'ta Consolas; diğer platformlarda egui'nin gömülü monospace fontu.
+    // Consolas on Windows; egui's embedded monospace font on other platforms.
     if let Ok(win) = std::env::var("WINDIR")
         && let Ok(bytes) = std::fs::read(format!("{win}/Fonts/consola.ttf"))
     {
@@ -329,7 +330,7 @@ pub fn apply(ctx: &egui::Context) {
         fonts.families.entry(FontFamily::Monospace).or_default().insert(0, "consolas".into());
     }
     egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
-    // Kalın aile: önce semibold, eksik glifler (ikon, emoji) için normal ailenin yedekleri.
+    // Bold family: semibold first, then the regular family's fallbacks for missing glyphs (icons, emoji).
     let mut bold = vec!["open-sans-semibold".to_owned()];
     bold.extend(fonts.families[&FontFamily::Proportional].iter().skip(1).cloned());
     fonts.families.insert(FontFamily::Name(SEMIBOLD.into()), bold);
@@ -337,7 +338,7 @@ pub fn apply(ctx: &egui::Context) {
     style(ctx);
 }
 
-/// Renk ve ölçüleri etkin temadan egui stiline yazar.
+/// Writes the colors and sizes of the active theme into egui's style.
 fn style(ctx: &egui::Context) {
     let p = c();
     ctx.set_theme(if p.dark { egui::Theme::Dark } else { egui::Theme::Light });
@@ -367,16 +368,15 @@ fn style(ctx: &egui::Context) {
         // The box of an empty checkbox or radio button; egui's gray hardly shows on the light panels.
         v.widgets.inactive.bg_fill = p.border.blend(p.text_disabled.gamma_multiply(0.35));
         v.widgets.hovered.weak_bg_fill = p.toolbar_hover;
-        // egui hover/basılıyken düğmeyi 1 px büyütür; sabit yerleştirilen düğmeler zıplıyordu.
+        // egui makes a button 1 px larger while hovered/pressed; buttons at fixed positions jumped.
         v.widgets.hovered.expansion = 0.0;
         v.widgets.active.expansion = 0.0;
         v.widgets.open.expansion = 0.0;
     });
 }
 
-/// `17.12.2026 @ 14:55` — bu makinenin yerel saatiyle (yaz saati dahil).
-/// Commit'in kendi offset'i kullanılmaz: GitHub'ın merge commit'leri +0000
-/// ile yazıldığı için aksi halde saatler kayık görünür.
+/// `17.12.2026 @ 14:55` — in this computer's local time (including daylight saving).
+/// The commit's own offset isn't used: GitHub writes merge commits with +0000, so their times would look shifted.
 pub fn fmt_time(secs: i64) -> String {
     use chrono::{Local, Offset, TimeZone};
     let offset_min = Local
@@ -386,11 +386,11 @@ pub fn fmt_time(secs: i64) -> String {
     fmt_at(secs, offset_min)
 }
 
-/// `fmt_time`'ın saf hali: verilen offset'le (dakika) biçimlendirir.
+/// Pure version of `fmt_time`: formats with the given offset (minutes).
 fn fmt_at(secs: i64, offset_min: i32) -> String {
     let t = secs + offset_min as i64 * 60;
     let (days, rem) = (t.div_euclid(86_400), t.rem_euclid(86_400));
-    // Howard Hinnant'ın civil_from_days algoritması.
+    // Howard Hinnant's civil_from_days algorithm.
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z - era * 146_097;

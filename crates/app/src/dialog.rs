@@ -1,5 +1,5 @@
-//! Açılır pencerelerin ortak iskeleti (GitKraken tarzı): ikonlu başlık ve soluk açıklama;
-//! altta sağa yaslı düğmeler, ana eylem vurgulu ve en sağda, İptal solunda.
+//! Common skeleton of the dialogs (GitKraken style): title with an icon and a dim description; right-aligned buttons
+//! at the bottom, the main action highlighted and rightmost, Cancel to its left.
 
 use eframe::egui::{self, vec2, Align, Layout, RichText};
 
@@ -8,9 +8,9 @@ use crate::theme;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Kind {
-    /// Mavi; Enter ile de seçilir.
+    /// Blue; Enter also picks it.
     Primary,
-    /// Kırmızı; kayıp riski olan eylem, Enter ile seçilmez.
+    /// Red; an action that may lose something, not picked by Enter.
     Danger,
     /// Another way to go on, next to the main one; not picked with Enter.
     Plain,
@@ -19,7 +19,7 @@ pub enum Kind {
 pub enum Foot {
     None,
     Cancel,
-    /// `buttons` içindeki sıra.
+    /// Position in `buttons`.
     Pick(usize),
 }
 
@@ -27,7 +27,7 @@ pub fn head(ui: &mut egui::Ui, icon: &str, title: &str, sub: Option<&str>) {
     ui.horizontal(|ui| {
         ui.label(RichText::new(icon).size(22.0).color(theme::c().accent));
         ui.add_space(2.0);
-        // Uzun branch adı satır kaydırır; yatay düzende varsayılan olarak pencereyi genişletirdi.
+        // A long branch name wraps; in a horizontal layout it would widen the window by default.
         ui.add(egui::Label::new(RichText::new(title).font(theme::semibold(18.0)).color(theme::c().text_strong)).wrap());
     });
     if let Some(sub) = sub {
@@ -36,7 +36,7 @@ pub fn head(ui: &mut egui::Ui, icon: &str, title: &str, sub: Option<&str>) {
     ui.add_space(10.0);
 }
 
-/// Uyarı satırı (örn. kaybolacak commit'ler).
+/// Warning line (e.g. commits that will be lost).
 pub fn warning(ui: &mut egui::Ui, text: &str) {
     ui.label(RichText::new(format!("{}  {text}", theme::icons::WARNING)).color(theme::c().yellow));
 }
@@ -48,11 +48,13 @@ pub fn close(ui: &mut egui::Ui) -> bool {
     ui.allocate_ui_with_layout(vec2(ui.available_width(), 30.0), Layout::right_to_left(Align::Center), row).inner
 }
 
-/// `buttons` soldan sağa (ana eylem sonda). `enter`: tek satırlık formlarda Enter ilk etkin ana eylemi seçer.
+/// `buttons` go from left to right (main action last). `enter`: in single-line forms Enter picks the first enabled
+/// main action.
 pub fn foot(ui: &mut egui::Ui, buttons: &[(&str, Kind, bool)], enter: bool) -> Foot {
     ui.add_space(14.0);
     let mut out = Foot::None;
-    // Yükseklik sabit: `with_layout` kalan tüm yüksekliği kaplar, içerik kısalınca pencere küçülmezdi.
+    // Fixed height: `with_layout` takes all the remaining height, so the window wouldn't shrink when its content gets
+    // shorter.
     ui.allocate_ui_with_layout(vec2(ui.available_width(), 30.0), Layout::right_to_left(Align::Center), |ui| {
         for (i, &(label, kind, enabled)) in buttons.iter().enumerate().rev() {
             let (fill, text) = match kind {
@@ -83,7 +85,7 @@ pub fn foot(ui: &mut egui::Ui, buttons: &[(&str, Kind, bool)], enter: bool) -> F
 mod tests {
     use super::*;
 
-    /// Düğme satırı kalan yüksekliği kaplamaz; yoksa pencere bir önceki uzun halinde kalır.
+    /// The button row doesn't take up the remaining height; otherwise the window would stay as tall as it was before.
     #[test]
     fn foot_keeps_its_own_height() {
         let mut height = 0.0;

@@ -1,4 +1,4 @@
-//! Sanallaştırılmış geçmiş görünümü. Dal etiketleri, grafik ve commit mesajı soldan sağa sıralanır.
+//! Virtualized history view. Branch labels, graph and commit message are laid out from left to right.
 
 use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Painter, Pos2, Rect, Sense, Stroke};
 use eframe::epaint::text::{LayoutJob, TextWrapping};
@@ -18,7 +18,7 @@ const HEADER_H: f32 = 34.0;
 const LANE_W: f32 = 21.0;
 const FONT: f32 = 13.0;
 
-/// Dar pencerede önce mesaj ve dal etiketlerine yer ayır.
+/// In a narrow window, make room for the message and the branch labels first.
 struct Cols {
     refs: (f32, f32),
     graph: (f32, f32),
@@ -58,7 +58,7 @@ fn history_columns_and_branch_targets() {
 
 impl Cols {
     fn new(rect: Rect, lanes: usize, widths: &ColWidths) -> Self {
-        // Hat sayısı yalnız otomatik sütun genişliğini belirler.
+        // The number of lanes only determines the automatic column width.
         let gaps = lanes.saturating_sub(1) as f32;
         let graph = (34.0 + gaps * LANE_W).clamp(54.0, (rect.width() * 0.32).max(54.0));
         let mut budget = rect.width() - graph - MSG_MIN - 10.0;
@@ -93,8 +93,8 @@ impl View<'_> {
         self.snap.time_graph.as_ref().unwrap_or(&self.snap.graph)
     }
 
-    // Dikey bir hattın üstündeki satır, o hattın commit'i olmayabilir.
-    // İmleç altındaki kenarı başlatan gerçek çocuk ve ebeveyn sırasını bul.
+    // The row above a vertical lane may not be that lane's commit.
+    // Find the actual child and parent position that start the edge under the cursor.
     fn hit(&self, row: usize, cols: &Cols, x: f32, y: f32) -> Option<(usize, Option<usize>)> {
         let rows = &self.graph().rows;
         let g = &rows[row];
@@ -142,7 +142,7 @@ impl View<'_> {
 
 struct Route {
     trace: gc_graph::Trace,
-    // Görsel başlangıç satırı, bitiş satırı ve gerçek ebeveyn kenarının kolonu.
+    // Visual start row, end row and the column of the actual parent edge.
     segments: Vec<(usize, usize, usize)>,
     color: Color32,
 }
@@ -228,8 +228,8 @@ pub(crate) fn show(
     }
 }
 
-// Bu, bugün aynı ilk-ebeveyn hattını işaret eden bir ref'tir. Git eski dal
-// adını saklamaz. Birden çok farklı aday varsa yalnızca SHA göster.
+// This is a ref that points to the same first-parent line today. Git doesn't keep the old branch name. If there are
+// several different candidates, show only the SHA.
 fn line_name(snap: &RepoSnapshot, i: usize) -> Option<&str> {
     let tip = snap.history.tips[i]?;
     let labels = snap.refs.get(&snap.commits[tip].id)?;
@@ -337,7 +337,7 @@ fn header(ui: &mut egui::Ui, lanes: usize, widths: &mut ColWidths) {
         if x1 - x0 < 20.0 {
             continue;
         }
-        // Dar sütunlarda yalnızca simge göster.
+        // Show only the icon in narrow columns.
         let font = theme::semibold(11.0);
         let fits = p.layout_no_wrap(title.to_owned(), font.clone(), theme::c().text_dim).size().x + 16.0 < x1 - x0;
         let (x, align) = if x0 == c.refs.0 {
@@ -445,7 +445,7 @@ fn row(
     resp.clicked()
 }
 
-/// Aynı isimli yerel ve uzak dalı tek etikette göster.
+/// Show a local and a remote branch of the same name in a single label.
 fn draw_refs(p: &Painter, rect: Rect, cols: &Cols, labels: &[RefLabel], color: Color32) {
     let remote_short = |l: &RefLabel| l.name.split_once('/').map(|(_, n)| n.to_owned());
     let mut shown: Vec<String> = Vec::new();
@@ -464,7 +464,7 @@ fn draw_refs(p: &Painter, rect: Rect, cols: &Cols, labels: &[RefLabel], color: C
                 if labels.iter().any(|x| x.kind == RefKind::Local && remote_short(l).as_deref() == Some(&x.name)) {
                     continue;
                 }
-                // Checkout edilmiş olsun olmasın aynı ad; uzak olduğu bulut ikonundan anlaşılır.
+                // Same name whether checked out or not; the cloud icon tells that it is remote.
                 format!("{}  {}", icons::CLOUD, remote_short(l).unwrap_or_else(|| l.name.clone()))
             }
             RefKind::Tag => format!("{} {}", icons::TAG, l.name),
@@ -495,7 +495,7 @@ fn draw_refs(p: &Painter, rect: Rect, cols: &Cols, labels: &[RefLabel], color: C
 fn lane_color(k: usize) -> Color32 {
     let base = theme::lane(k);
     if k < 10 || theme::c().dark { return base; }
-    // Aynı anda ondan fazla hat varsa komşu tonların birebir tekrarını geciktir.
+    // With more than ten lanes at the same time, delay the exact repetition of neighbouring tones.
     let next = theme::lane(k + 3 + (k / 10) % 5);
     let mix = |a: u8, b: u8| ((a as u16 * 2 + b as u16) / 3) as u8;
     Color32::from_rgb(mix(base.r(), next.r()), mix(base.g(), next.g()), mix(base.b(), next.b()))
@@ -541,7 +541,7 @@ fn draw_edges(p: &Painter, g: &Row, rect: Rect, cols: &Cols, f: &Focus, bg: Colo
         let x = cols.lane_x(k);
         if f.pass != Some(k) { p.vline(x, rect.y_range(), stroke(k, false)); }
     }
-    // Ana hat ve yan bağlantılar. Seçili kenar en son çizilir.
+    // Main line and side connections. The selected edge is drawn last.
     for (lanes, y, focus) in [(&g.incoming, rect.top(), f.incoming), (&g.outgoing, rect.bottom(), f.outgoing)] {
         for &k in lanes.iter().filter(|&&k| Some(k) != focus).chain(lanes.iter().filter(|&&k| Some(k) == focus)) {
             let end = pos2(cols.lane_x(k), y);
@@ -552,14 +552,14 @@ fn draw_edges(p: &Painter, g: &Row, rect: Rect, cols: &Cols, f: &Focus, bg: Colo
                 continue;
             }
             let path = super::elbow(node, end);
-            // Tek bir kesintisiz yol kullan. Yalnız kesişmelerde arkaya ince bir boşluk çiz.
+            // Use a single unbroken path. Draw a thin gap behind it only at crossings.
             if (lanes.len() <= 2 || active) && k.abs_diff(g.col) > 1 {
                 p.add(egui::Shape::line(path.clone(), Stroke::new(st.width + 3.0, bg)));
             }
             p.add(egui::Shape::line(path, st));
         }
     }
-    // Vurgulu hat, kesişen diğer kenarların altında kaybolmasın.
+    // The highlighted line must not get lost under the other edges that cross it.
     if let Some(k) = f.pass {
         let x = cols.lane_x(k);
         let st = stroke(k, true);

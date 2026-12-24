@@ -17,8 +17,8 @@ fn error(message: impl Into<String>) -> OpError {
     OpError { message: message.into(), rejected: false }
 }
 
-/// `path`'in stage'deki ve stage edilmemiş değişikliklerini tek bir stash kaydına taşır.
-/// Rename ise eski ve yeni ad birlikte gider. Önce stash yazılır, sonra dosya temizlenir.
+/// Moves the staged and unstaged changes of `path` to a single stash entry.
+/// For a rename the old and the new name go together. The stash is written first, then the file is cleaned up.
 pub(crate) fn push_file(workdir: &Path, env: &GitEnv, path: &str, message: Option<&str>) -> Result<String, OpError> {
     let repo = Repository::open(workdir).map_err(|e| error(e.message()))?;
     let merging = matches!(
@@ -34,7 +34,7 @@ pub(crate) fn push_file(workdir: &Path, env: &GitEnv, path: &str, message: Optio
     }
     let tmp = repo.path().join("gc-stash-index");
     let _ = fs::remove_file(&tmp);
-    // `index`: geçici index üzerinde çalış (gerçek index'e dokunmadan).
+    // `index`: work on a temporary index (without touching the real one).
     let git = |index: bool, args: &[&str]| -> Result<String, OpError> {
         let mut cmd = env.command(workdir, false);
         cmd.arg("--literal-pathspecs").args(args);
@@ -62,7 +62,7 @@ pub(crate) fn push_file(workdir: &Path, env: &GitEnv, path: &str, message: Optio
         }
     }
 
-    // (path, HEAD'de var mı, index kaydı "mode,sha")
+    // (path, whether it is in HEAD, index entry "mode,sha")
     let mut files = Vec::new();
     for p in &paths {
         let tree = git(false, &["ls-tree", "-z", "HEAD", "--", p])?;
@@ -72,7 +72,7 @@ pub(crate) fn push_file(workdir: &Path, env: &GitEnv, path: &str, message: Optio
             let mut meta = meta.split(' ');
             (name == p).then_some((meta.next()?, meta.next()?))
         });
-        // Klasör ve submodule: içeriği stash'e girmez, temizlemek veri kaybettirir.
+        // Folder and submodule: their content doesn't go into the stash, so cleaning them up would lose data.
         let is_dir = fs::symlink_metadata(workdir.join(p)).is_ok_and(|m| m.is_dir());
         if is_dir || tree.starts_with("160000") || entry.is_some_and(|(mode, _)| mode == "160000") {
             return Err(error("Folders and submodules can't be stashed on their own."));
@@ -90,13 +90,13 @@ pub(crate) fn push_file(workdir: &Path, env: &GitEnv, path: &str, message: Optio
         }
         git(false, &args)
     };
-    // Stash biçimi: w (çalışma dizini) ebeveynleri = HEAD, i (index) ve varsa u (takip edilmeyen).
+    // Stash format: the parents of w (working directory) = HEAD, i (index) and u (untracked) if there is one.
     let built = (|| {
         if untracked {
             git(true, &["read-tree", "--empty"])?;
             git(true, &["update-index", "--add", "--", path])?;
             let tree = git(true, &["write-tree"])?;
-            // Git'in kendi mesajı: `commit_details` takip edilmeyen dosyaları bundan tanır.
+            // Git's own message: `commit_details` recognizes the untracked files by it.
             let u = commit(&tree, &[], &format!("untracked files on {branch}: {path}"))?;
             let i = commit(&head_tree, &[&head], &message)?;
             return commit(&head_tree, &[&head, &i, &u], &message);
@@ -122,8 +122,8 @@ pub(crate) fn push_file(workdir: &Path, env: &GitEnv, path: &str, message: Optio
     let _ = fs::remove_file(&tmp);
     git(false, &["stash", "store", "-m", &message, &built?])?;
 
-    // Kayıt güvende; şimdi dosyayı HEAD'deki haline döndür. Önce HEAD'de olmayanlar silinir
-    // (yalnız harf büyüklüğü değişen rename'de sıra önemli).
+    // The entry is safe; now bring the file back to its state in HEAD. What isn't in HEAD is deleted first (the order
+    // matters for a rename that only changes the letter case).
     for (p, _, entry) in files.iter().filter(|f| !f.1) {
         if entry.is_some() {
             git(false, &["rm", "--cached", "--force", "--quiet", "--", p])?;
@@ -131,7 +131,7 @@ pub(crate) fn push_file(workdir: &Path, env: &GitEnv, path: &str, message: Optio
         let file = workdir.join(p);
         if fs::symlink_metadata(&file).is_ok() {
             fs::remove_file(&file).map_err(|e| error(e.to_string()))?;
-            // Boşalan klasörler de gider; dolu klasörde `remove_dir` başarısız olur.
+            // Folders that became empty go too; `remove_dir` fails on a folder that isn't empty.
             for dir in file.ancestors().skip(1).take_while(|d| *d != workdir) {
                 if fs::remove_dir(dir).is_err() {
                     break;
@@ -158,7 +158,7 @@ mod tests {
     }
 
     impl Fixture {
-        /// `keep.txt`, `other.txt` ve `sub/a[1].txt` commit'li bir repo.
+        /// A repository with `keep.txt`, `other.txt` and `sub/a[1].txt` committed.
         fn new(name: &str) -> Self {
             let dir = std::env::temp_dir().join(format!("gc-stash-file-{name}-{}", std::process::id()));
             let _ = fs::remove_dir_all(&dir);
@@ -233,7 +233,7 @@ mod tests {
         assert_eq!(snap.stashes.len(), 1);
         assert!(snap.stashes[0].message.ends_with("sub/a[1].txt"), "{}", snap.stashes[0].message);
 
-        // Uygulamadaki Pop (--index olmadan) da diğer dosyalara dokunmadan geri getirir.
+        // Pop in the app (without --index) also brings it back without touching the other files.
         f.op(Op::StashPop(0, snap.stashes[0].id));
         assert_eq!(f.read("sub/a[1].txt"), "staged\nunstaged\n");
         assert_eq!(f.read("other.txt"), "other staged\nother unstaged\n");
@@ -278,7 +278,7 @@ mod tests {
         f.git(&["restore", "keep.txt"]);
 
         f.git(&["mv", "other.txt", "moved.txt"]);
-        // Uygulama rename'i eski adıyla listeler.
+        // The app lists a rename under its old name.
         f.stash("other.txt").unwrap();
         assert_eq!(f.status(), "");
         assert_eq!(f.read("other.txt"), "other\n");

@@ -1,5 +1,5 @@
-//! Diff ekranı: yan yana (split) veya tek kolon (inline), "Diff View" (hunk'lar) veya
-//! "File View" (tüm dosya). Eşleşmeyen satırların karşısı taralı boşlukla gösterilir.
+//! Diff screen: side by side (split) or single column (inline), "Diff View" (hunks) or "File View" (the whole file).
+//! Lines without a counterpart face a hatched gap.
 
 use std::collections::HashSet;
 use std::ops::Range;
@@ -32,10 +32,10 @@ pub enum Mode {
 }
 
 pub struct DiffView {
-    /// Genişletilmiş diff görünümünde sağdaki detay panelini de gizle.
+    /// Hide the detail panel on the right too in the expanded diff view.
     pub expanded: bool,
     pub mode: Mode,
-    /// History/Blame'e geçmeden önceki (kaynak, yol); Diff'e dönünce geri yüklenir.
+    /// The (source, path) before switching to History/Blame; restored on returning to Diff.
     origin: Option<(DiffSource, String)>,
     pub history: Option<Vec<HistoryEntry>>,
     /// Why the history or blame couldn't be loaded, shown in place of it; choosing the view again retries.
@@ -46,32 +46,34 @@ pub struct DiffView {
     pub path: String,
     pub full_file: bool,
     pub split_view: bool,
-    /// Boşluk farkları gizli (`git diff -w`); açıkken kısmi stage kapalı.
+    /// Whitespace differences are hidden (`git diff -w`); partial staging is off while this is on.
     pub ignore_ws: bool,
     pub loading: bool,
     pub error: Option<String>,
     pub binary: bool,
     split: Vec<SplitRow>,
     inline: Vec<InlineRow>,
-    /// Değişiklik bloklarının başladığı satırlar (↑/↓ gezinme için).
+    /// Rows where the change blocks start (for ↑/↓ navigation).
     blocks: Vec<usize>,
     cursor: Option<usize>,
     jump: Option<usize>,
-    /// Veri gelince ilk değişikliğe kaydır (diff açılınca / görünüm değişince; dosya izleyicisinin yenilemesinde değil).
+    /// Scroll to the first change when the data arrives (when a diff is opened or the view changes; not on a refresh
+    /// by the file watcher).
     focus_first: bool,
     /// Part of the scroll area's id, new for every jump to the first change. egui judges an offset by the
     /// previous content's height, so with the old state a longer view would spring back from its first change.
     scroll_id: u32,
-    /// Kullanıcı Split/Inline, File/Diff View ya da boşluk seçeneğini seçti; tercih olarak kaydedilsin (app sıfırlar).
+    /// The user chose Split/Inline, File/Diff View or the whitespace option; to be saved as a preference (the app
+    /// resets it).
     pub view_changed: bool,
-    /// Kısmi stage için ham patch ve seçili satırlar (hunk, idx).
+    /// Raw patch and selected lines (hunk, idx) for partial staging.
     patch: Option<String>,
     selected: HashSet<(usize, usize)>,
     hl: Highlight,
-    /// Kod sütununun yatay kayma miktarı (gutter sabit kalır).
+    /// Horizontal scroll offset of the code column (the gutter stays in place).
     hscroll: f32,
     longest: usize,
-    /// Kaydırma çubuğu işaretleri: (satır, silinen var mı, eklenen var mı).
+    /// Scroll bar marks: (row, has deletions, has additions).
     marks: Vec<(usize, bool, bool)>,
     /// The find bar, while it is open.
     search: Option<DiffSearch>,
@@ -88,7 +90,7 @@ fn columns(text: &str) -> usize {
     text.chars().map(|c| if c == '\t' { 4 } else { 1 }).sum()
 }
 
-/// Paint fonksiyonlarına giden ortak bağlam.
+/// Shared context passed to the paint functions.
 struct Ctx<'a> {
     sel: &'a HashSet<(usize, usize)>,
     hl: &'a Highlight,
@@ -96,7 +98,7 @@ struct Ctx<'a> {
     search: Option<&'a DiffSearch>,
 }
 
-/// Kısmi işlemin kapsamı.
+/// Scope of a partial operation.
 #[derive(Clone, Copy)]
 enum Scope {
     Hunk(usize),
@@ -104,7 +106,7 @@ enum Scope {
 }
 
 impl DiffView {
-    /// `full_file` / `split_view`: kullanıcının en son seçtiği görünüm (kalıcı tercih).
+    /// `full_file` / `split_view`: the view the user chose last (persistent preference).
     pub fn new(source: DiffSource, path: String, full_file: bool, split_view: bool) -> Self {
         Self {
             expanded: false,
@@ -162,7 +164,7 @@ impl DiffView {
         self.patch = fd.patch.clone();
         self.selected.clear();
         self.longest = fd.hunks.iter().flat_map(|h| &h.lines).map(|l| columns(&l.text)).max().unwrap_or(0);
-        // File View'da tek hunk var; başlığını göstermeye gerek yok.
+        // File View has a single hunk; no need to show its header.
         let keep_headers = !self.full_file;
         self.split = split_rows(&fd).into_iter().filter(|r| keep_headers || !matches!(r, SplitRow::Header(..))).collect();
         self.inline = Vec::new();
@@ -179,7 +181,7 @@ impl DiffView {
         }
     }
 
-    /// Görüntülenen asıl dosya (History'de seçilen commit değil).
+    /// The file actually being viewed (not the commit selected in History).
     pub fn origin(&self) -> (DiffSource, String) {
         self.origin.clone().unwrap_or_else(|| (self.source, self.path.clone()))
     }
@@ -291,7 +293,7 @@ impl DiffView {
         self.view_changed = true;
         self.focus_first = true;
         self.loading = true;
-        // Eski görünümden kalan seçim/patch yeni veri gelene kadar kullanılmasın.
+        // A selection/patch left from the previous view must not be used until the new data arrives.
         self.patch = None;
         self.selected.clear();
         actions.push(Action::ReloadDiff);
@@ -336,12 +338,12 @@ impl DiffView {
         };
     }
 
-    /// Hunk/satır bazında stage, unstage ve discard yalnızca çalışma dizini ve index diff'inde.
+    /// Staging, unstaging and discarding by hunk/line only works in working directory and index diffs.
     fn partial_enabled(&self) -> bool {
         self.patch.is_some() && matches!(self.source, DiffSource::WorkTree | DiffSource::Index)
     }
 
-    /// Unstaged diff'te stage (ya da `discard`), staged diff'te unstage işlemi.
+    /// Stage (or `discard`) for an unstaged diff, unstage for a staged one.
     fn partial_op(&self, scope: Scope, discard: bool) -> Option<Op> {
         let reverse = discard || self.source == DiffSource::Index;
         let cached = !discard;
@@ -443,7 +445,7 @@ pub fn show(ui: &mut egui::Ui, dv: &mut DiffView, actions: &mut Vec<Action>) {
                 match &dv.split[i] {
                     SplitRow::Header(h, _) => Some(*h),
                     SplitRow::Pair(a, b) => {
-                        // Tıklanan taraftaki satır seçilir (sol: silinen, sağ: eklenen).
+                        // The line on the clicked side is selected (left: deleted, right: added).
                         let left = resp.interact_pointer_pos().is_some_and(|pos| pos.x < rect.center().x);
                         if resp.clicked() {
                             clicked = if left { a.clone() } else { b.clone() };
@@ -500,7 +502,7 @@ fn inline_text(row: &InlineRow) -> String {
     }
 }
 
-/// Hunk başlığının sağındaki düğmeler; tıklanırsa (kapsam, discard mı).
+/// Buttons at the right of the hunk header; if one is clicked, (scope, whether it is a discard).
 fn hunk_buttons(ui: &egui::Ui, rect: Rect, source: DiffSource, hunk: usize) -> Option<(Scope, bool)> {
     let buttons: Vec<(&str, bool)> = match source {
         DiffSource::WorkTree => vec![(t("Discard Hunk"), true), (t("Stage Hunk"), false)],
@@ -528,7 +530,7 @@ fn hunk_buttons(ui: &egui::Ui, rect: Rect, source: DiffSource, hunk: usize) -> O
     result
 }
 
-/// Stage/unstage hemen uygulanır; discard geri alınamaz, önce onay ister.
+/// Stage/unstage is applied at once; a discard can't be undone, so it asks for confirmation first.
 fn apply_partial(dv: &DiffView, scope: Scope, discard: bool, actions: &mut Vec<Action>) {
     let Some(op) = dv.partial_op(scope, discard) else { return };
     if discard {
@@ -660,7 +662,7 @@ fn header(ui: &mut egui::Ui, dv: &mut DiffView, actions: &mut Vec<Action>) {
     });
 }
 
-/// GitKraken gibi: kaydırma çubuğu hizasında değişikliklerin dosyadaki yerini gösteren işaretler.
+/// Like GitKraken: marks along the scroll bar that show where in the file the changes are.
 fn scroll_markers(ui: &egui::Ui, view: Rect, n: usize, marks: &[(usize, bool, bool)]) {
     if marks.is_empty() {
         return;
@@ -686,10 +688,10 @@ fn scroll_markers(ui: &egui::Ui, view: Rect, n: usize, marks: &[(usize, bool, bo
     }
 }
 
-/// Uzun satırlar için yatay kaydırma: tekerlek (Shift+tekerlek, touchpad) ve alttaki sürüklenebilir çubuk.
+/// Horizontal scrolling for long lines: wheel (Shift+wheel, touchpad) and the draggable bar at the bottom.
 fn horizontal_scroll(ui: &egui::Ui, dv: &mut DiffView, view: Rect, code_left: f32) {
     let char_w = ui.fonts_mut(|f| f.glyph_width(&FontId::monospace(12.5), 'M'));
-    // Split'te kod sütunu yarım genişlikte (her iki taraf birlikte kayar).
+    // In split view the code column has half the width (both sides scroll together).
     let code_w = if dv.split_view && dv.mode != Mode::Blame { view.width() / 2.0 - GUTTER } else { view.right() - code_left };
     let max = (dv.longest as f32 * char_w + 24.0 - code_w).max(0.0);
     if ui.rect_contains_pointer(view) {
@@ -718,7 +720,7 @@ fn horizontal_scroll(ui: &egui::Ui, dv: &mut DiffView, view: Rect, code_left: f3
     ui.painter().rect_filled(Rect::from_min_size(pos2(x, track.top()), vec2(thumb_w, track.height())), 3.0, color);
 }
 
-/// Dosyanın commit geçmişi; tıklanan commit'teki değişiklik sağda gösterilir.
+/// Commit history of the file; the change made by the clicked commit is shown on the right.
 fn history_list(ui: &mut egui::Ui, dv: &mut DiffView, actions: &mut Vec<Action>) {
     let Some(history) = &dv.history else {
         if dv.show_failed(ui) {
@@ -760,7 +762,8 @@ fn history_list(ui: &mut egui::Ui, dv: &mut DiffView, actions: &mut Vec<Action>)
     }
 }
 
-/// Her satırın son değiştiği commit: grup başında yazar · tarih · sha, solda commit'e özgü renk şeridi.
+/// The commit that last changed each line: author · date · sha at the start of a group, and a stripe in the commit's
+/// own color on the left.
 fn blame_view(ui: &mut egui::Ui, dv: &mut DiffView) {
     const INFO_W: f32 = 300.0;
     let jump = dv.reveal_match(ui);
@@ -868,7 +871,7 @@ fn paint_inline(p: &Painter, rect: Rect, i: usize, row: &InlineRow, cx: &Ctx) {
     code(p, rect, rect.left() + 106.0, l, (i, true), cx);
 }
 
-/// Seçili satır: mavi ton ve solda şerit.
+/// Selected line: blue tint and a stripe on the left.
 fn mark_selected(p: &Painter, r: Rect, l: &Line, sel: &HashSet<(usize, usize)>) {
     if sel.contains(&(l.hunk, l.idx)) {
         p.rect_filled(r, 0.0, theme::c().accent.gamma_multiply(0.35));
@@ -890,8 +893,8 @@ fn gutter(p: &Painter, r: Rect, no: Option<u32>, mark: &str) {
     p.text(pos2(r.left() + 44.0, y), Align2::LEFT_CENTER, mark, font, theme::c().text_dim);
 }
 
-/// Kod metni: renkli (varsa), yatay kaymaya göre ve gutter'ın üstüne taşmadan.
-/// `at`: aramada satırın yeri (satır, sağ sütun mu).
+/// Code text: colored (if available), shifted by the horizontal scroll and never spilling over the gutter.
+/// `at`: the line's place in the search (row, whether it is the right column).
 fn code(p: &Painter, row: Rect, left: f32, l: &Line, at: (usize, bool), cx: &Ctx) {
     code_text(p, row, left, &l.text, cx.hl.get(l), cx.hscroll, cx.search.map(|s| (s, at)));
 }
@@ -927,7 +930,7 @@ fn append_spans(job: &mut LayoutJob, text: &str, spans: &Spans, fmt: &dyn Fn(Col
     }
 }
 
-/// Karşılığı olmayan satır için çapraz tarama.
+/// Diagonal hatching for a line without a counterpart.
 fn hatch(p: &Painter, r: Rect) {
     p.rect_filled(r, 0.0, theme::c().bg);
     let h = r.height();

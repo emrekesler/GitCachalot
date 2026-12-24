@@ -1,4 +1,5 @@
-//! Sol panel: LOCAL / REMOTE / STASHES ayrı bölümler (GitKraken'deki gibi), klasörlenmiş branch ağacı.
+//! Left panel: LOCAL / REMOTE / STASHES as separate sections (like in GitKraken), with the branches in a tree of
+//! folders.
 
 use std::collections::BTreeMap;
 
@@ -15,7 +16,7 @@ use crate::i18n::t;
 use crate::tf;
 use crate::upstream::UpstreamDialog;
 
-/// Ağaç fonksiyonlarına giden repo verisi.
+/// The repository data passed to the tree functions.
 struct Cx<'a> {
     snap: &'a RepoSnapshot,
     prs: &'a [PullRequest],
@@ -24,7 +25,7 @@ struct Cx<'a> {
 }
 
 impl Cx<'_> {
-    /// Branch için açık PR (local: aynı ad; remote: önekten sonrası aynı).
+    /// Open PR for a branch (local: the same name; remote: the same after the prefix).
     fn pr_for(&self, b: &Branch) -> Option<&PullRequest> {
         let name = match &b.remote {
             Some(remote) if crate::hosting::primary(self.snap)?.0 != *remote => return None,
@@ -49,8 +50,8 @@ pub fn show(ui: &mut egui::Ui, snap: &RepoSnapshot, prs: &[PullRequest], prs_err
     tags.retain(|(name, _)| !filtering || name.to_lowercase().contains(&f));
     let matched = snap.branches.iter().filter(visible).count() + tags.len();
 
-    // Üst şerit; filtre varken GitKraken gibi mavi: "Filtering eşleşen/toplam" + Clear filter.
-    // Focus'ta turuncu: "In focus: 1/197" + Show all branches.
+    // Top strip; blue while a filter is on, like GitKraken: "Filtering matches/total" + Clear filter.
+    // Orange while in focus: "In focus: 1/197" + Show all branches.
     let focusing = !snap.focused_refs.is_empty();
     let fill = match (filtering, focusing) {
         (true, _) => theme::c().accent.gamma_multiply(0.45),
@@ -86,7 +87,7 @@ pub fn show(ui: &mut egui::Ui, snap: &RepoSnapshot, prs: &[PullRequest], prs_err
             if std::mem::take(&mut st.focus_filter) {
                 edit.request_focus();
             }
-            // Kutunun içinde sağda × (yalnızca yazı varken).
+            // × at the right inside the box (only while there is text).
             if !st.filter.is_empty() {
                 let x_rect = egui::Rect::from_center_size(edit.rect.right_center() - vec2(12.0, 0.0), vec2(18.0, 18.0));
                 let x = ui.interact(x_rect, edit.id.with("clear"), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -96,7 +97,7 @@ pub fn show(ui: &mut egui::Ui, snap: &RepoSnapshot, prs: &[PullRequest], prs_err
                     st.filter.clear();
                 }
             }
-            // egui, Escape'e basılan karede odağı kutudan kendisi alır.
+            // egui itself takes the focus from the box in the frame where Escape is pressed.
             if ui.input(|i| i.key_pressed(egui::Key::Escape)) && edit.lost_focus() {
                 st.filter.clear();
             }
@@ -118,8 +119,8 @@ pub fn show(ui: &mut egui::Ui, snap: &RepoSnapshot, prs: &[PullRequest], prs_err
     }
     let remote_count: usize = remotes.values().map(Vec::len).sum();
 
-    // Varsayılan sıra; kullanıcı başlıkları sürükleyerek değiştirebilir. Açık bölümler alanı paylaşır,
-    // boş kalan alan son açık bölümden sonra gelir (böylece ondan sonraki kapalı başlıklar alta yığılır).
+    // The default order; the user can change it by dragging the headers. Open sections share the space, and what
+    // is left over comes after the last open one (so the closed headers after it stack at the bottom).
     let sections = [
         (Sec::Local, "sec:local", icons::LAPTOP, t("LOCAL"), locals.len()),
         (Sec::Remote, "sec:remote", icons::CLOUD, t("REMOTE"), remote_count),
@@ -134,7 +135,7 @@ pub fn show(ui: &mut egui::Ui, snap: &RepoSnapshot, prs: &[PullRequest], prs_err
     sections.sort_by_key(|s| order.iter().position(|k| *k == s.1));
     // Read before the rows below are drawn: a branch row under the pointer clears any payload on release.
     let dragged = egui::DragAndDrop::payload::<DragSection>(ui.ctx());
-    // Aramada kapalı bölümlerdeki eşleşmeleri de göster, kayıtlı tercihi koru.
+    // While searching, show the matches in closed sections too, and keep the saved preference.
     let reveal = |sec, count| filtering && count > 0 && matches!(sec, Sec::Local | Sec::Remote | Sec::Tag);
     let open: Vec<usize> = (0..sections.len()).filter(|&i| {
         let (sec, key, _, _, count) = sections[i];
@@ -142,7 +143,7 @@ pub fn show(ui: &mut egui::Ui, snap: &RepoSnapshot, prs: &[PullRequest], prs_err
     }).collect();
     let body = (ui.available_height() - HEADER_H * sections.len() as f32).max(0.0);
     let last_open = open.last().copied();
-    // Elle ayarlanan yükseklik önceliklidir; yoksa içerik kadar (önceki kare), ama en az SECTION_MIN.
+    // A manually set height comes first; otherwise as tall as the content (previous frame), but at least SECTION_MIN.
     // The last open section has no handle below it, so a height set while it was higher up is not used.
     let handles = open.len().saturating_sub(1) as f32 * HANDLE_H;
     let wants: Vec<f32> = open
@@ -192,7 +193,7 @@ pub fn show(ui: &mut egui::Ui, snap: &RepoSnapshot, prs: &[PullRequest], prs_err
                 Sec::Tag => tag_list(ui, snap, &tags, selected, actions),
             });
             st.section_h[sec as usize] = Some(out.content_size.y);
-            // Sonraki açık bölümle arasında sürüklenebilir ayraç.
+            // Draggable separator between this and the next open section.
             if n + 1 < open.len() {
                 let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), HANDLE_H), egui::Sense::drag());
                 let resp = resp.on_hover_cursor(egui::CursorIcon::ResizeVertical);
@@ -283,7 +284,8 @@ const HEADER_H: f32 = 30.0;
 const HANDLE_H: f32 = 6.0;
 const SECTION_MIN: f32 = 140.0;
 
-/// Su doldurma: az içerikli bölüm ihtiyacı kadarını alır, kalan alan diğerlerine eşit bölünür.
+/// Water filling: a section with little content gets what it needs, the remaining space is split equally among the
+/// others.
 fn share_height(wants: &[f32], avail: f32) -> Vec<f32> {
     let mut order: Vec<usize> = (0..wants.len()).collect();
     order.sort_by(|&a, &b| wants[a].total_cmp(&wants[b]));
@@ -457,7 +459,7 @@ fn stash_list(ui: &mut egui::Ui, snap: &RepoSnapshot, selected: Option<Oid>, act
     }
 }
 
-/// Tag adları ve commit'leri: graph sırasıyla (yeni önce), yüklenmemiş commit'tekiler sonda.
+/// Tag names and their commits: in graph order (newest first), those on commits that aren't loaded at the end.
 fn sorted_tags(snap: &RepoSnapshot) -> Vec<(&str, Oid)> {
     let mut tags: Vec<(&str, Oid)> = snap
         .refs
@@ -485,7 +487,7 @@ fn tag_list(ui: &mut egui::Ui, snap: &RepoSnapshot, tags: &[(&str, Oid)], select
     }
 }
 
-/// Tag sağ tık menüsü (sol panel ve graph ortak kullanır).
+/// Right-click menu of a tag (shared by the left panel and the graph).
 pub fn tag_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, name: &str, target: Oid, actions: &mut Vec<Action>) {
     let remote = crate::hosting::primary(snap).map(|(remote, _)| remote.clone());
     let mut item = |ui: &mut egui::Ui, text: String, a: Action| {
@@ -563,7 +565,7 @@ fn remote_leaf<'a>(name: &'a str, remote: &str) -> &'a str {
     name.strip_prefix(remote).and_then(|s| s.strip_prefix('/')).unwrap_or(name)
 }
 
-/// Adı yalnızca gösterim için böl. Git işlemleri her zaman özgün Branch ile yapılır.
+/// Split the name for display only. Git operations always use the original Branch.
 fn entries<'a>(list: impl Iterator<Item = (&'a str, &'a Branch)>) -> Vec<Entry<'a>> {
     let mut dirs: BTreeMap<&str, Vec<(&str, &Branch)>> = BTreeMap::new();
     let mut entries = Vec::new();
@@ -607,7 +609,8 @@ fn branch_tree<'a>(
                 if r.clicked() && !filtering {
                     st.toggle(&dkey);
                 }
-                // Local klasör: içindeki branch'ler (checkout edilmiş olan hariç) tek onayla silinir.
+                // Local folder: the branches in it (except the checked-out one) are deleted with a single
+                // confirmation.
                 let local: Vec<&Branch> = items.iter().map(|(_, b)| *b).filter(|b| b.remote.is_none() && !b.is_head && cx.snap.worktree_of(&b.name).is_none()).collect();
                 if !local.is_empty() {
                     r.context_menu(|ui| {
@@ -671,7 +674,7 @@ fn branch_row(ui: &mut egui::Ui, name: &str, b: &Branch, depth: usize, cx: &Cx, 
     r.context_menu(|ui| branch_menu(ui, snap, b, actions));
 }
 
-/// Açık PR'lar: tıklayınca branch'i graph'ta gösterir, çift tıklayınca tarayıcıda açar.
+/// Open PRs: a click shows the branch in the graph, a double-click opens the PR in the browser.
 fn pr_list(ui: &mut egui::Ui, cx: &Cx, error: Option<&str>, actions: &mut Vec<Action>) {
     if let Some(e) = error {
         note(ui, &tf!("Couldn't load pull requests: {e}", e = t(e)));
@@ -682,7 +685,7 @@ fn pr_list(ui: &mut egui::Ui, cx: &Cx, error: Option<&str>, actions: &mut Vec<Ac
         return;
     }
     for pr in cx.prs {
-        // Önce local, yoksa remote branch.
+        // The local branch first, otherwise the remote one.
         let branch = cx
             .snap
             .branches
@@ -724,7 +727,7 @@ fn pr_list(ui: &mut egui::Ui, cx: &Cx, error: Option<&str>, actions: &mut Vec<Ac
     }
 }
 
-/// Branch sağ tık menüsü (sol panel ve graph'taki ref etiketleri ortak kullanır).
+/// Right-click menu of a branch (shared by the left panel and the ref labels in the graph).
 pub fn branch_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, b: &Branch, actions: &mut Vec<Action>) {
     let cur = snap.head_branch.as_deref().unwrap_or("HEAD");
     let name = &b.name;
@@ -734,7 +737,7 @@ pub fn branch_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, b: &Branch, actions: 
             ui.close();
         }
     };
-    // En sık kullanılan en üstte; remote branch'te remote adı olmadan (`origin/x` → `x`).
+    // The most used ones at the top; for a remote branch without the remote's name (`origin/x` → `x`).
     let plain = match &b.remote {
         Some(r) => name.strip_prefix(&format!("{r}/")).unwrap_or(name),
         None => name,
@@ -800,7 +803,7 @@ pub fn branch_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, b: &Branch, actions: 
     item(ui, label.into(), Action::FocusBranch(Some(full)));
     ui.separator();
     if is_local {
-        // Yalnız aynı adlı remote branch takip ediliyorsa sorulur.
+        // Asked only if a remote branch of the same name is tracked.
         let upstream = b.upstream.clone().filter(|u| snap.remotes.iter().any(|(r, _)| *u == format!("{r}/{name}")));
         let untrack = upstream.is_some();
         item(ui, t("Rename…").into(), Action::Dialog(Dialog::RenameBranch { from: name.clone(), name: name.clone(), upstream, untrack }));
@@ -850,8 +853,8 @@ fn sync_actions<'a>(remotes: impl Iterator<Item = &'a str>, b: &Branch) -> (bool
     }
 }
 
-/// Remote-tracking branch'i (remote, branch) olarak böler. Remote adında `/` olabildiği için
-/// kayıtlı remote'lardan en uzun eşleşen seçilir.
+/// Splits a remote-tracking branch into (remote, branch). A remote's name may contain `/`, so the longest match among
+/// the configured remotes is chosen.
 pub(crate) fn remote_of<'a>(remotes: impl Iterator<Item = &'a str>, b: &'a Branch) -> Option<(&'a str, &'a str)> {
     b.remote.as_ref()?;
     remotes
@@ -859,7 +862,7 @@ pub(crate) fn remote_of<'a>(remotes: impl Iterator<Item = &'a str>, b: &'a Branc
         .max_by_key(|(r, _)| r.len())
 }
 
-/// Silme onayı; kaybolacak (hiçbir remote'ta olmayan) commit sayısı tıklanınca bir kez hesaplanır.
+/// Delete confirmation; the number of commits that would be lost (those on no remote) is computed once, on the click.
 fn delete_dialog(snap: &RepoSnapshot, branches: &[&Branch]) -> Action {
     let ids: Vec<_> = branches.iter().map(|b| b.target).collect();
     let unpushed = gc_git::unpushed_count(&snap.workdir, &ids).ok();
@@ -1041,7 +1044,8 @@ mod tests {
         assert_eq!(run(right, vec![moved(), moved(), button(right, branch, false)]), (String::new(), false));
     }
 
-    /// Arayüzsüz çizim: TAGS kapalı ve açıkken sol panel sorunsuz çizilir, sıralama yeni commit önce.
+    /// Drawing without a window: the left panel is drawn without problems with TAGS closed and open, and the newest
+    /// commit comes first.
     #[test]
     fn draws_tag_section() {
         use eframe::egui;

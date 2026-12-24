@@ -1,6 +1,6 @@
-//! Repo dosya izleme. Değişiklikten sonra `.git` için 200 ms, çalışma dizini
-//! için 2 sn bekleyip tek bir "değişti" bildirimi verir. `.gitignore`'daki yollar (bin/obj,
-//! node_modules), `.git/objects`, `.git/logs` ve kilit dosyaları yenileme tetiklemez.
+//! Watching a repository's files. After a change it waits 200 ms for `.git` and 2 s for the working directory, then
+//! sends a single "changed" notification. Paths in `.gitignore` (bin/obj, node_modules), `.git/objects`, `.git/logs`
+//! and lock files don't trigger a refresh.
 
 use std::path::Path;
 use std::sync::mpsc::{channel, RecvTimeoutError};
@@ -12,7 +12,7 @@ use notify::{EventKind, RecursiveMode, Watcher};
 const WORKDIR_DELAY: Duration = Duration::from_millis(2000);
 const GIT_DIR_DELAY: Duration = Duration::from_millis(200);
 
-/// Düşürülünce izleme durur; arka plan thread'i de kanal kapandığı için biter.
+/// Watching stops when this is dropped; the background thread ends too, because the channel closes.
 pub struct RepoWatcher {
     _inner: notify::RecommendedWatcher,
 }
@@ -22,7 +22,7 @@ pub fn watch(workdir: &Path, git_dir: &Path, on_change: impl Fn() + Send + 'stat
     let mut inner = notify::recommended_watcher(tx).map_err(|e| e.to_string())?;
     inner.watch(workdir, RecursiveMode::Recursive).map_err(|e| e.to_string())?;
     if !git_dir.starts_with(workdir) {
-        // Worktree veya ayrı git dizini: çalışma dizininin dışında.
+        // A worktree or a separate git directory: outside the working directory.
         inner.watch(git_dir, RecursiveMode::Recursive).map_err(|e| e.to_string())?;
     }
     let (workdir, git_dir) = (workdir.to_path_buf(), git_dir.to_path_buf());
@@ -33,7 +33,7 @@ pub fn watch(workdir: &Path, git_dir: &Path, on_change: impl Fn() + Send + 'stat
         loop {
             let wait = deadline.map_or(Duration::from_secs(3600), |d| d.saturating_duration_since(Instant::now()));
             match rx.recv_timeout(wait) {
-                // Okuma olayları (Linux'ta kendi snapshot okumamız dahil) yenileme döngüsü yaratmasın.
+                // Read events (on Linux including our own snapshot reads) must not cause a refresh loop.
                 Ok(Ok(event)) if !matches!(event.kind, EventKind::Access(_)) => {
                     for path in &event.paths {
                         if let Some(delay) = delay_for(path, &workdir, &git_dir, &ignored) {
@@ -55,7 +55,7 @@ pub fn watch(workdir: &Path, git_dir: &Path, on_change: impl Fn() + Send + 'stat
     Ok(RepoWatcher { _inner: inner })
 }
 
-/// Bu yoldaki değişiklik kaç ms sonra yenilemeye yol açmalı; `None` = yok say.
+/// How many ms after a change to this path a refresh should follow; `None` = ignore.
 fn delay_for(path: &Path, workdir: &Path, git_dir: &Path, ignored: &dyn Fn(&Path) -> bool) -> Option<Duration> {
     if let Ok(rel) = path.strip_prefix(git_dir) {
         let noisy = rel.starts_with("objects") || rel.starts_with("logs") || rel.extension().is_some_and(|e| e == "lock");

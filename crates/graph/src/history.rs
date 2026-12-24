@@ -1,9 +1,9 @@
-//! Commit kimliğiyle izlenen bağlantılar. Kolon numarası bir dal kimliği değildir.
-//! Satırlar, çocukları ebeveynlerinden önce gelecek şekilde sıralanmıştır.
+//! Connections tracked by commit id. A column number is not a branch identity.
+//! The rows are ordered so that children come before their parents.
 
 #[derive(Debug)]
 pub struct History {
-    // Eksik bir ebeveyn diğerlerinin sıra numarasını değiştirmemeli.
+    // A missing parent must not change the position of the others.
     parents: Vec<Vec<Option<usize>>>,
     children: Vec<Vec<(usize, usize)>>,
     pub tips: Vec<Option<usize>>,
@@ -14,7 +14,7 @@ pub struct Trace {
     pub merge: Option<usize>,
     pub tip: usize,
     pub base: Option<usize>,
-    /// (Çocuk, ebeveyn sırası, ebeveyn). Sıra numarası çizimdeki çıkışı seçer.
+    /// (Child, parent position, parent). The position selects the exit in the drawing.
     pub edges: Vec<(usize, usize, usize)>,
 }
 
@@ -30,7 +30,7 @@ impl History {
                 }
             }
         }
-        // Ad yalnızca tek bir ilk-ebeveyn zincirinden taşınır. Çatalda tahmin yapma.
+        // A name is carried only along a single first-parent chain. Don't guess at a fork.
         for i in 0..parents.len() {
             if named(i) {
                 tips[i] = Some(i);
@@ -44,8 +44,8 @@ impl History {
         Self { parents, children, tips }
     }
 
-    /// Dalın gelecek yönünde, ilk kez yan ebeveyn olduğu merge'i bul.
-    /// Tek bir yol kalmadığında ilişkisiz bir merge seçme.
+    /// In the direction of the branch's future, find the merge where it first is a side parent.
+    /// Don't pick an unrelated merge when there is no longer a single path.
     pub fn trace(&self, row: usize, source: Option<usize>) -> Option<Trace> {
         if let Some(slot) = source {
             return self.merged(row, slot);
@@ -83,9 +83,8 @@ impl History {
         let tip = self.parents[merge].get(slot).copied().flatten()?;
         let target = self.parents[merge][0];
         let mut edges = vec![(merge, slot, tip)];
-        // İki ebeveynden geriye doğru aynı geçişte ilerle. Topolojik sırada
-        // her ikisinden de erişilen ilk commit bir ortak atadır. Dal üzerinde
-        // başka merge'ler varsa gerçek ebeveyn kenarlarını geri izle.
+        // Walk back from both parents in the same pass. In topological order the first commit reached from both is a
+        // common ancestor. If the branch has other merges on it, follow the actual parent edges back.
         let mut marks = vec![0u8; self.parents.len()];
         let mut via = vec![None; self.parents.len()];
         marks[tip] = 1;
@@ -119,7 +118,7 @@ impl History {
             }
             edges[1..].reverse();
         } else {
-            // Geçmişin sayfa sınırını ortak ata gibi gösterme.
+            // Don't present the page boundary of the history as a common ancestor.
             let mut i = tip;
             while let Some(&Some(p)) = self.parents[i].first() {
                 edges.push((i, 0, p));
