@@ -113,6 +113,8 @@ pub fn suggestion(ui: &mut egui::Ui, a: &RebaseAdvice, never: &mut bool, wip: bo
 /// The question that `check` raises about `op`. Returns whether it stays open.
 pub fn question(ui: &mut egui::Ui, op: &Op, check: &Check, wip: bool, avatars: &mut Avatars, actions: &mut Vec<Action>) -> bool {
     let go = |actions: &mut Vec<Action>| actions.push(Action::Confirmed(op.clone(), check.clone()));
+    // These rewrite commits without being a rebase.
+    let anyway = if matches!(op, Op::AddToCommit(_) | Op::ChangeAuthor { .. }) { t("Change anyway") } else { t("Rebase anyway") };
     let foot = match check {
         Check::RebaseInstead(a) => {
             dialog::head(ui, icons::GIT_BRANCH, t("Rebase instead of merging?"), Some(&format!("{}  →  {}", a.onto, a.branch)));
@@ -134,12 +136,12 @@ pub fn question(ui: &mut egui::Ui, op: &Op, check: &Check, wip: bool, avatars: &
         }
         Check::Shared(p) => {
             shared(ui, p, avatars);
-            dialog::foot(ui, &[(t("Rebase anyway"), Kind::Danger, true)], false)
+            dialog::foot(ui, &[(anyway, Kind::Danger, true)], false)
         }
         Check::Unknown(why) => {
             dialog::head(ui, icons::WARNING, t("Couldn't check whether others work on this branch"), Some(why));
             dialog::warning(ui, t("If they do, a rebase breaks the history of their copies."));
-            dialog::foot(ui, &[(t("Rebase anyway"), Kind::Danger, true)], false)
+            dialog::foot(ui, &[(anyway, Kind::Danger, true)], false)
         }
         Check::Clear => return false,
     };

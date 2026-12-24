@@ -11,6 +11,7 @@ use std::sync::Arc;
 use eframe::egui::{self, vec2, Align, Color32, Frame, Layout, Margin, RichText, Sense, TextEdit};
 use gc_git::{short, CommitDetails, DiffSource, FileDiff, GitEnv, Oid, Op, OpError, RefKind, RepoOp, RepoSnapshot, ResetMode, TodoAction, TodoItem};
 
+use crate::change_author::ChangeAuthor;
 use crate::commit_search::{self, CommitSearch};
 use crate::compare::{self, Compare};
 use crate::conflict_view::{self, ConflictView};
@@ -74,6 +75,8 @@ pub enum Action {
     Search,
     /// Look up what reverting this merge would undo, then ask.
     StartRevertMerge(Oid),
+    /// Look up who wrote these commits, then ask for the new author.
+    StartChangeAuthor(Vec<Oid>),
     StartInteractive(String),
     /// Open the "Lost commits" dialog and start looking for them.
     FindLostCommits,
@@ -165,6 +168,7 @@ pub enum Dialog {
     LostCommits(LostCommits),
     InteractiveRebase { onto: String, items: Vec<TodoItem> },
     RevertMerge(RevertMerge),
+    ChangeAuthor(ChangeAuthor),
     CreatePr { head: String, base: String, title: String, body: String, sending: bool },
     /// Yeni (`edit: None`) ya da var olan workspace; `all_profiles` değilse yalnız aktif profilde görünür.
     Workspace { edit: Option<usize>, name: String, folder: String, all_profiles: bool },
@@ -327,6 +331,7 @@ enum Msg {
     Details { tab: u64, id: Oid, result: Result<CommitDetails, String> },
     MultiChanges { tab: u64, ids: Vec<Oid>, result: Result<gc_git::Changes, String> },
     MergeSides { tab: u64, id: Oid, result: Result<Vec<gc_git::MergeSide>, String> },
+    AuthorInfo { tab: u64, result: Result<gc_git::AuthorChange, String> },
     Compared { tab: u64, ids: (Oid, Oid), result: Result<gc_git::Comparison, String> },
     Diff { tab: u64, key: (DiffSource, String, bool, bool), result: Result<(FileDiff, crate::highlight::Highlight), String> },
     OpDone { tab: u64, op: Op, result: Result<String, OpError> },
@@ -1302,6 +1307,12 @@ impl GcApp {
                     Ok(sides) => self.dialog = Some((tab, Dialog::RevertMerge(RevertMerge::new(id, sides)))),
                     Err(e) => self.status = Some((tr(&e).into(), true)),
                 },
+                Msg::AuthorInfo { tab, result } => match result {
+                    // Not over another tab or a dialog opened in the meantime: the answer would go to the wrong place.
+                    _ if self.tab_index(tab) != Some(self.active) || self.start_active || self.dialog.is_some() => {}
+                    Ok(info) => self.dialog = Some((tab, Dialog::ChangeAuthor(ChangeAuthor::new(info)))),
+                    Err(e) => self.status = Some((e, true)),
+                },
                 Msg::Details { tab, id, result } => {
                     let Some(i) = self.tab_index(tab) else { continue };
                     match result {
@@ -1766,6 +1777,12 @@ impl GcApp {
             Action::StartRevertMerge(id) => {
                 let (tab, path) = (t.id, t.workdir());
                 self.spawn(ctx, move || Msg::MergeSides { tab, id, result: gc_git::merge_sides(&path, id) });
+            }
+            Action::StartChangeAuthor(ids) => {
+                let env = self.git_env();
+                let t = &self.tabs[i];
+                let (tab, path) = (t.id, t.workdir());
+                self.spawn(ctx, move || Msg::AuthorInfo { tab, result: gc_git::author_change(&path, &env, ids) });
             }
             Action::StartInteractive(onto) => {
                 let (tab, path) = (t.id, t.workdir());
@@ -2765,6 +2782,7 @@ impl GcApp {
                     keep = interactive_rebase_dialog(ui, onto, items, actions);
                 }
                 Dialog::RevertMerge(r) => keep = r.show(ui, actions),
+                Dialog::ChangeAuthor(d) => keep = d.show(ui, actions),
                 Dialog::CreatePr { head, base, title, body, sending } => {
                     dialog::head(ui, icons::GIT_PULL_REQUEST, tr("Create pull request"), Some(&format!("{head}  →  {base}")));
                     let bases: Vec<String> = self
@@ -3386,6 +3404,10 @@ fn op_label(op: &Op) -> String {
         Op::RewordHead(_) => tr("Edit commit message").into(),
         Op::Commit { .. } => tr("Commit").into(),
         Op::AddToCommit(id) => tf!("Add to commit {sha}", sha = short(*id)),
+        Op::ChangeAuthor { ids, .. } => match ids.as_slice() {
+            [one] => tf!("Change the author of {sha}", sha = short(*one)),
+            _ => tf!("Change the author of {n} commits", n = ids.len()),
+        },
         Op::Ignore { pattern, .. } => tf!("Add {pattern} to .gitignore", pattern),
         Op::StashPush(_) | Op::StashFile { .. } => tr("Stash").into(),
         Op::StashApply(i, _) => tf!("Stash apply #{i}", i),
@@ -3433,7 +3455,7 @@ fn overlay_text(op: &Op) -> Option<&'static str> {
         Op::Rebase(_) | Op::RebaseBranch { .. } | Op::InteractiveRebase { .. } | Op::RebaseContinue | Op::RebaseSkip => tr("Rebasing"),
         Op::RebaseAbort | Op::MergeAbort | Op::SequenceAbort { .. } => tr("Aborting"),
         Op::Reset { .. } => tr("Resetting"),
-        Op::AddToCommit(_) => tr("Rewriting commits"),
+        Op::AddToCommit(_) | Op::ChangeAuthor { .. } => tr("Rewriting commits"),
         Op::DeleteRemoteBranch { .. } => tr("Deleting remote branch"),
         Op::Pull { .. } | Op::UpdateBranch(_) => tr("Pulling"),
         Op::FetchRemote(_) => tr("Fetching"),

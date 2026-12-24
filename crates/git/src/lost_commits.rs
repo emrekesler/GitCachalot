@@ -48,10 +48,10 @@ pub fn lost_commits(path: &Path) -> Result<Vec<LostCommit>, git2::Error> {
         return Ok(Vec::new());
     }
 
-    // Amend, rebase and cherry-pick keep the author and the author date. Different commits can share those
-    // too (a script makes several in a second), so a newer version must look like one as well.
-    let oldest = lost.values().map(|(_, (_, time))| *time).min().unwrap_or(i64::MIN);
-    let wanted: HashSet<_> = lost.values().map(|(_, key)| key.clone()).collect();
+    // Amend, rebase and cherry-pick keep the author date. Different commits can share it (a script makes
+    // several in a second), so a newer version must look like one as well.
+    let oldest = lost.values().map(|(_, time)| *time).min().unwrap_or(i64::MIN);
+    let wanted: HashSet<_> = lost.values().map(|(_, key)| *key).collect();
     let mut kept: HashMap<_, Vec<Oid>> = HashMap::new();
     let mut walk = repo.revwalk()?;
     walk.set_sorting(Sort::TIME)?;
@@ -100,16 +100,19 @@ pub fn lost_commits(path: &Path) -> Result<Vec<LostCommit>, git2::Error> {
     Ok(out)
 }
 
-fn version_key(c: &git2::Commit) -> (Vec<u8>, i64) {
-    let author = c.author();
-    (author.email_bytes().to_vec(), author.when().seconds())
+fn version_key(c: &git2::Commit) -> i64 {
+    c.author().when().seconds()
 }
 
-/// Whether two commits with the same `version_key` say the same or change a file in common.
+/// Whether two commits with the same `version_key` say the same or change a file in common. Between different
+/// authors (corrected afterwards) only the message counts.
 fn same_work(repo: &Repository, a: Oid, b: Oid) -> Result<bool, git2::Error> {
     let (a, b) = (repo.find_commit(a)?, repo.find_commit(b)?);
     if a.summary_bytes() == b.summary_bytes() {
         return Ok(true);
+    }
+    if a.author().email_bytes() != b.author().email_bytes() {
+        return Ok(false);
     }
     let paths = |c: &git2::Commit| -> Result<HashSet<Vec<u8>>, git2::Error> {
         // The parent may already have been deleted; then every file counts.

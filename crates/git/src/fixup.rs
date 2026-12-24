@@ -12,21 +12,29 @@ use git2::{Commit, MergeOptions, Oid, Repository, RepositoryState, Tree};
 use crate::cli::{run, GitEnv};
 use crate::ops::{short, OpError};
 
-fn error(message: impl Into<String>) -> OpError {
+pub(crate) fn error(message: impl Into<String>) -> OpError {
     OpError { message: message.into(), rejected: false }
 }
 
-fn lib(e: git2::Error) -> OpError {
+pub(crate) fn lib(e: git2::Error) -> OpError {
     error(e.message())
 }
+
+pub(crate) const BUSY: &str = "Nothing was changed: resolve the conflicts or finish the operation in progress first.";
+
+pub(crate) const SHALLOW: &str = "Nothing was changed: this is the oldest commit of a shallow clone.";
 
 const CONFLICT: &str = "Nothing was changed: later commits changed the same or neighbouring lines as the staged changes. Commit them separately instead.";
 
 const NOT_REWRITABLE: &str = "Only commits in the checked-out branch's history, with no merge commit after them, can be changed.";
 
-pub(crate) fn add_to_commit(workdir: &Path, env: &GitEnv, target: Oid) -> Result<String, OpError> {
-    let git = |args: &[&str], vars: &[(&str, &str)], input: Option<&str>| -> Result<String, OpError> {
-        let mut cmd = env.command(workdir, false);
+/// Git in this folder, with the identity of the profile.
+pub(crate) struct Git<'a>(pub &'a Path, pub &'a GitEnv);
+
+impl Git<'_> {
+    /// Runs git with these extra environment variables and returns what it printed, without the last line ending.
+    pub(crate) fn run(&self, args: &[&str], vars: &[(&str, &str)], input: Option<&str>) -> Result<String, OpError> {
+        let mut cmd = self.1.command(self.0, false);
         cmd.args(args).envs(vars.iter().copied());
         let out = run(cmd, input.map(str::as_bytes)).map_err(|e| error(format!("Couldn't run git: {e}")))?;
         if out.ok {
@@ -34,27 +42,35 @@ pub(crate) fn add_to_commit(workdir: &Path, env: &GitEnv, target: Oid) -> Result
         } else {
             Err(error(format!("{}{}", out.stdout, out.stderr).trim()))
         }
-    };
+    }
+
+    /// Whether new commits are to be signed: `commit-tree` ignores commit.gpgSign.
+    pub(crate) fn signs(&self) -> bool {
+        self.run(&["config", "--type=bool", "--get", "commit.gpgsign"], &[], None).is_ok_and(|v| v == "true")
+    }
+}
+
+pub(crate) fn add_to_commit(workdir: &Path, env: &GitEnv, target: Oid) -> Result<String, OpError> {
+    let git = Git(workdir, env);
     let repo = Repository::open(workdir).map_err(lib)?;
     if repo.state() != RepositoryState::Clean || repo.index().map_err(lib)?.has_conflicts() {
-        return Err(error("Nothing was changed: resolve the conflicts or finish the operation in progress first."));
+        return Err(error(BUSY));
     }
     let head = repo.head().and_then(|h| h.peel_to_commit()).map_err(lib)?;
     let chain = chain(&repo, &head, target)?;
 
     // Same check a normal commit gets. It may also change what is staged, so it runs first.
-    if workdir.join(git(&["rev-parse", "--git-path", "hooks/pre-commit"], &[], None)?).exists() {
-        git(&["hook", "run", "--ignore-missing", "pre-commit"], &[], None)?;
+    if workdir.join(git.run(&["rev-parse", "--git-path", "hooks/pre-commit"], &[], None)?).exists() {
+        git.run(&["hook", "run", "--ignore-missing", "pre-commit"], &[], None)?;
     }
-    let staged = Oid::from_str(&git(&["write-tree"], &[], None)?).map_err(lib)?;
+    let staged = Oid::from_str(&git.run(&["write-tree"], &[], None)?).map_err(lib)?;
     let staged = repo.find_tree(staged).map_err(lib)?;
     let head_tree = head.tree().map_err(lib)?;
     if staged.id() == head_tree.id() {
         return Err(error("There are no staged changes."));
     }
 
-    // `commit-tree` ignores commit.gpgSign.
-    let sign = git(&["config", "--type=bool", "--get", "commit.gpgsign"], &[], None).is_ok_and(|v| v == "true");
+    let sign = git.signs();
     let mut parent: Option<Commit> = None;
     for c in &chain {
         let old = c.tree().map_err(lib)?;
@@ -69,7 +85,7 @@ pub(crate) fn add_to_commit(workdir: &Path, env: &GitEnv, target: Oid) -> Result
             return Err(error("Nothing was changed: a commit would be left empty. To remove it, use an interactive rebase."));
         }
         let new_parent = parent.as_ref().map(Commit::id).or(old_parent.map(|p| p.id()));
-        let id = write_commit(&git, c, &tree, new_parent, sign)?;
+        let id = write_commit(&git, c, tree.id(), new_parent.as_slice(), None, sign)?;
         parent = Some(repo.find_commit(id).map_err(lib)?);
     }
     let new = parent.ok_or_else(|| error(NOT_REWRITABLE))?;
@@ -79,7 +95,7 @@ pub(crate) fn add_to_commit(workdir: &Path, env: &GitEnv, target: Oid) -> Result
     }
     // Refused by git if HEAD moved in the meantime.
     let message = format!("fixup: {}", short(target));
-    git(&["update-ref", "-m", &message, "HEAD", &new.id().to_string(), &head.id().to_string()], &[], None)
+    git.run(&["update-ref", "-m", &message, "HEAD", &new.id().to_string(), &head.id().to_string()], &[], None)
 }
 
 /// Commits from `target` to `head`, oldest first.
@@ -94,7 +110,7 @@ fn chain<'r>(repo: &Repository, head: &Commit<'r>, target: Oid) -> Result<Vec<Co
         if found {
             // At the edge of a shallow clone the parent is hidden; rewriting would cut the history there.
             if c.parent_count() == 0 && repo.is_shallow() {
-                return Err(error("Nothing was changed: this is the oldest commit of a shallow clone."));
+                return Err(error(SHALLOW));
             }
             out.reverse();
             return Ok(out);
@@ -112,34 +128,36 @@ fn merge<'r>(repo: &'r Repository, base: &Tree, ours: &Tree, theirs: &Tree) -> R
     index.write_tree_to(repo).and_then(|id| repo.find_tree(id)).map_err(lib)
 }
 
-/// Copy of `c` (same author, date and message) with another tree and parent.
-fn write_commit(
-    git: &impl Fn(&[&str], &[(&str, &str)], Option<&str>) -> Result<String, OpError>,
+/// Copy of `c` (same author date and message) with this tree and these parents. `author`: another name and email.
+pub(crate) fn write_commit(
+    git: &Git,
     c: &Commit,
-    tree: &Tree,
-    parent: Option<Oid>,
+    tree: Oid,
+    parents: &[Oid],
+    author: Option<(&str, &str)>,
     sign: bool,
 ) -> Result<Oid, OpError> {
-    let author = c.author();
+    let old = c.author();
+    let who = author.map_or_else(|| old.name().and_then(|name| Ok((name, old.email()?))), Ok);
     let utf8 = c.message_encoding().is_ok_and(|e| e.is_none_or(|e| e.eq_ignore_ascii_case("utf-8")));
-    let (true, Ok(message), Ok(name), Ok(email)) = (utf8, c.message_raw(), author.name(), author.email()) else {
+    let (true, Ok(message), Ok((name, email))) = (utf8, c.message_raw(), who) else {
         return Err(error(format!("Nothing was changed: the text of a commit isn't stored as UTF-8.\n{}", short(c.id()))));
     };
-    let when = author.when();
+    let when = old.when();
     let offset = when.offset_minutes().abs();
     let date = format!("@{} {}{:02}{:02}", when.seconds(), when.sign(), offset / 60, offset % 60);
-    let (tree, parent) = (tree.id().to_string(), parent.map(|p| p.to_string()));
+    let (tree, parents) = (tree.to_string(), parents.iter().map(Oid::to_string).collect::<Vec<_>>());
     // The message is passed as UTF-8, whatever encoding the repository is set to write.
     let mut args = vec!["-c", "i18n.commitEncoding=UTF-8", "commit-tree"];
     if sign {
         args.push("-S");
     }
-    if let Some(p) = &parent {
+    for p in &parents {
         args.extend(["-p", p]);
     }
     args.extend(["-F", "-", &tree]);
     let vars = [("GIT_AUTHOR_NAME", name), ("GIT_AUTHOR_EMAIL", email), ("GIT_AUTHOR_DATE", date.as_str())];
-    Oid::from_str(&git(&args, &vars, Some(message))?).map_err(lib)
+    Oid::from_str(&git.run(&args, &vars, Some(message))?).map_err(lib)
 }
 
 #[cfg(test)]

@@ -12,6 +12,7 @@ use gc_graph::Row;
 
 use crate::app::{branch_dnd, Action, Dialog, DragBranch};
 use crate::avatar::{self, Avatars};
+use crate::change_author;
 use crate::commit_search::CommitSearch;
 use crate::hosting;
 use crate::i18n::t;
@@ -771,6 +772,7 @@ fn commit_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, c: &Commit, actions: &mut
             ui.close();
         }
     }
+    change_author::menu_item(ui, snap, &[c.id], actions);
     ui.separator();
 
     let mut item = |ui: &mut egui::Ui, text: String, a: Action| {
@@ -829,6 +831,7 @@ fn multi_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, multi: &[Oid], actions: &m
         actions.push(Action::Op(Op::InteractiveRebase { onto, items }));
         ui.close();
     }
+    change_author::menu_item(ui, snap, multi, actions);
     ui.separator();
     if ui.button(t("Copy SHAs")).clicked() {
         actions.push(Action::Copy(multi.iter().rev().map(Oid::to_string).collect::<Vec<_>>().join("\n")));

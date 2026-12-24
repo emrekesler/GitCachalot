@@ -139,6 +139,8 @@ pub enum Op {
     AddToCommit(Oid),
     /// Undoes merge commit `id` with a new commit; its parent `keep` is the side that stays.
     RevertMerge { id: Oid, keep: Oid },
+    /// Give these commits of HEAD's history another author; dates, messages and files stay the same.
+    ChangeAuthor { ids: Vec<Oid>, name: String, email: String },
     StashPush(Option<String>),
     /// Yalnız bu dosyanın (stage'deki ve edilmemiş) değişikliklerini stash'ler.
     StashFile { path: String, message: Option<String> },
@@ -219,12 +221,14 @@ impl Op {
                 | Op::Reset { .. }
                 | Op::RewordHead(_)
                 | Op::AddToCommit(_)
+                | Op::ChangeAuthor { .. }
         )
     }
 
     /// Undo/redo only moves the branch, so that the committed changes end up staged again.
+    /// After `ChangeAuthor` the files are the same, so uncommitted changes don't have to stand in the way.
     pub fn soft_undo(&self) -> bool {
-        matches!(self, Op::Commit { .. } | Op::AddToCommit(_))
+        matches!(self, Op::Commit { .. } | Op::AddToCommit(_) | Op::ChangeAuthor { .. })
     }
 }
 
@@ -441,6 +445,7 @@ pub fn run_op(repo: &Path, env: &GitEnv, op: &Op) -> Result<String, OpError> {
         }
         Op::RewordHead(message) => self::git(repo, env, false, &["commit", "--amend", "--only", "--allow-empty", "-F", "-"], &[], Some(message.as_bytes())),
         Op::AddToCommit(id) => crate::fixup::add_to_commit(repo, env, *id),
+        Op::ChangeAuthor { ids, name, email } => crate::change_author::change_author(repo, env, ids, name, email),
         Op::StashPush(msg) => match msg {
             Some(m) => git(&["stash", "push", "-u", "-m", m]),
             None => git(&["stash", "push", "-u"]),

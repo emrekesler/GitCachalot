@@ -460,3 +460,37 @@ fn add_co_authors() {
     assert_eq!(trailers("HEAD"), "Ada <ada@example.com>");
     assert_eq!(repo.log("main"), ["Together", "By Ada", "First"]);
 }
+
+#[test]
+fn change_the_author() {
+    let home = Home::new();
+    let repo = Repo::new("author");
+    let by = |name: &str, message: &str| {
+        let (user, email) = (format!("user.name={name}"), format!("user.email={name}@example.com"));
+        repo.git(&["-c", &user, "-c", &email, "commit", "-q", "--allow-empty", "-m", message]);
+    };
+    by("wrong", "Second");
+    by("wrong", "Third");
+    by("Other", "Fourth");
+    repo.write("a.txt", "not committed\n");
+    let authors = || repo.git(&["log", "--format=%an", "main"]).replace('\n', " ");
+    let mut app = home.open(&[&repo]);
+    app.click_at(At::Middle, "Third");
+    app.click_with(At::Middle, "Second", Modifiers::COMMAND);
+    app.menu(At::Middle, "Second", &["Change author…"]);
+    app.wait("the dialog", |a| a.mentions("Change the author of 2 commits"));
+    app.sees("wrong <wrong@example.com>");
+    app.fill(At::Middle, 1, "not an email <");
+    assert!(!app.item(At::Middle, "Change author").enabled);
+    app.fill(At::Middle, 1, "tester@example.com");
+    app.click("Change author");
+    assert_eq!(authors(), "Other Tester Tester Tester");
+    assert_eq!(repo.read("a.txt"), "not committed\n");
+
+    // The versions with the wrong author aren't lost work.
+    app.menu(At::Sidebar, "LOCAL", &["Find lost commits…"]);
+    app.wait("the list", |a| a.mentions("No lost work found"));
+    app.click("Cancel");
+    app.undo();
+    assert_eq!(authors(), "Other wrong wrong Tester");
+}

@@ -308,10 +308,28 @@ fn rebasing_a_shared_branch_names_the_others() {
     app.click("Rebase anyway");
     assert_eq!(repo.log("topic")[..3], ["Their part", "Topic work", "Main 1"]);
 
+    // Changing an author rewrites the pushed commits as well.
+    repo.git(&["reset", "-q", "--hard", "origin/topic"]);
+    app.refresh();
+    app.menu(At::Middle, "Topic work", &["Change author…"]);
+    app.wait("the dialog", |a| a.mentions("New author"));
+    app.fill(At::Middle, 0, "Someone");
+    app.click("Change author");
+    app.sees("Others work on 'topic' too");
+    app.click("Cancel");
+    assert_eq!(repo.sha("topic"), repo.sha("origin/topic"));
+    app.menu(At::Middle, "Topic work", &["Change author…"]);
+    app.wait("the dialog", |a| a.mentions("New author"));
+    app.fill(At::Middle, 0, "Someone");
+    app.click("Change author");
+    app.click("Change anyway");
+    assert_eq!(repo.git(&["log", "-1", "--format=%an", "topic~1"]), "Someone");
+
     // What the copied text says works for the colleague.
     app.click_at(At::Toolbar, "Push");
     app.click("Force push");
     colleague.commit("more.txt", "x\n", "Not pushed yet");
     colleague.git(&["pull", "-q", "--rebase"]);
     assert_eq!(colleague.log("topic")[..3], ["Not pushed yet", "Their part", "Topic work"]);
+    assert_eq!(colleague.git(&["log", "-1", "--format=%an", "topic~2"]), "Someone");
 }

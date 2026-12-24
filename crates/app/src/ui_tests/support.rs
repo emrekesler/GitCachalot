@@ -318,6 +318,7 @@ impl App {
     #[track_caller]
     pub fn item(&mut self, at: At, text: &str) -> Item {
         self.wait(&format!("{text:?} ({at:?})"), |a| a.has(at, text));
+        self.steps(2);
         let mut found = self.found(at, text);
         // A label over its button, or a window over the list behind it: take what is clickable.
         if found.iter().any(|i| i.role != Role::Label) {
@@ -357,7 +358,7 @@ impl App {
     #[track_caller]
     pub fn click_at(&mut self, at: At, text: &str) {
         let item = self.item(at, text);
-        assert!(item.enabled, "{text:?} is disabled");
+        assert!(item.enabled, "{text:?} is disabled; on screen:\n{}", self.dump());
         self.click_pos(item.rect.center());
     }
 
@@ -477,6 +478,8 @@ impl App {
     pub fn fill(&mut self, at: At, n: usize, text: &str) {
         let what = format!("text box {n} ({at:?})");
         self.wait(&what, |a| a.fields(at).len() > n);
+        // A window that just opened still moves to the middle.
+        self.settle();
         let r = self.fields(at)[n];
         self.click_pos(pos2(r.left() + 6.0, r.top() + 10.0));
         self.h.key_press_modifiers(Modifiers::COMMAND, Key::A);
