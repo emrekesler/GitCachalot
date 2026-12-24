@@ -753,7 +753,11 @@ fn commit_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, c: &Commit, actions: &mut
             }
         }
     });
-    enabled_item(ui, t("Revert commit").into(), single, Action::Op(Op::Revert(c.id)), actions);
+    if c.parents.len() > 1 {
+        enabled_item(ui, t("Revert merge…").into(), true, Action::StartRevertMerge(c.id), actions);
+    } else {
+        enabled_item(ui, t("Revert commit").into(), single, Action::Op(Op::Revert(c.id)), actions);
+    }
     if snap.has_wip() {
         let blocked = add_to_commit_blocked(snap, c.id);
         let mut r = ui.add_enabled(blocked.is_none(), egui::Button::new(t("Add staged changes to this commit")));

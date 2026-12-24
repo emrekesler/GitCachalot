@@ -137,6 +137,8 @@ pub enum Op {
     RewordHead(String),
     /// Add the staged changes to this commit of the current branch; later commits are applied on top again.
     AddToCommit(Oid),
+    /// Undoes merge commit `id` with a new commit; its parent `keep` is the side that stays.
+    RevertMerge { id: Oid, keep: Oid },
     StashPush(Option<String>),
     /// Yalnız bu dosyanın (stage'deki ve edilmemiş) değişikliklerini stash'ler.
     StashFile { path: String, message: Option<String> },
@@ -213,6 +215,7 @@ impl Op {
                 | Op::UpdateBranch(_)
                 | Op::CherryPick(_)
                 | Op::Revert(_)
+                | Op::RevertMerge { .. }
                 | Op::Reset { .. }
                 | Op::RewordHead(_)
                 | Op::AddToCommit(_)
@@ -382,6 +385,7 @@ pub fn run_op(repo: &Path, env: &GitEnv, op: &Op) -> Result<String, OpError> {
             git(&with_paths(&["cherry-pick"], &ids))
         }
         Op::Revert(id) => git(&["revert", "--no-edit", &id.to_string()]),
+        Op::RevertMerge { id, keep } => crate::revert_merge::revert_merge(repo, env, *id, *keep),
         Op::SequenceAbort { revert } => git(&[if *revert { "revert" } else { "cherry-pick" }, "--abort"]),
         Op::Reset { to, mode } => {
             let flag = match mode {

@@ -19,6 +19,7 @@ use crate::dialog::{self, Foot, Kind};
 use crate::github::{self, PrRequest};
 use crate::{oauth, bitbucket, hosting::{self, Host}};
 use crate::gk_import::{self, GkProfile};
+use crate::revert_merge::RevertMerge;
 use crate::profile::{self, Config, Profile, UiState, Workspace};
 use crate::remote_status::RemoteStatus;
 use crate::avatar::Avatars;
@@ -71,6 +72,8 @@ pub enum Action {
     LoadOlder,
     /// Open the commit search bar, or focus it if it is already open.
     Search,
+    /// Look up what reverting this merge would undo, then ask.
+    StartRevertMerge(Oid),
     StartInteractive(String),
     /// Open the "Lost commits" dialog and start looking for them.
     FindLostCommits,
@@ -161,6 +164,7 @@ pub enum Dialog {
     CleanupBranches(Result<Vec<(gc_git::StaleBranch, bool)>, String>),
     LostCommits(LostCommits),
     InteractiveRebase { onto: String, items: Vec<TodoItem> },
+    RevertMerge(RevertMerge),
     CreatePr { head: String, base: String, title: String, body: String, sending: bool },
     /// Yeni (`edit: None`) ya da var olan workspace; `all_profiles` değilse yalnız aktif profilde görünür.
     Workspace { edit: Option<usize>, name: String, folder: String, all_profiles: bool },
@@ -320,6 +324,7 @@ enum Msg {
     Loaded { tab: u64, result: Result<Arc<RepoSnapshot>, String> },
     Details { tab: u64, id: Oid, result: Result<CommitDetails, String> },
     MultiChanges { tab: u64, ids: Vec<Oid>, result: Result<gc_git::Changes, String> },
+    MergeSides { tab: u64, id: Oid, result: Result<Vec<gc_git::MergeSide>, String> },
     Compared { tab: u64, ids: (Oid, Oid), result: Result<gc_git::Comparison, String> },
     Diff { tab: u64, key: (DiffSource, String, bool, bool), result: Result<(FileDiff, crate::highlight::Highlight), String> },
     OpDone { tab: u64, op: Op, result: Result<String, OpError> },
@@ -1289,6 +1294,12 @@ impl GcApp {
                         }
                     }
                 }
+                Msg::MergeSides { tab, id, result } => match result {
+                    // Not over another tab or a dialog opened in the meantime: the answer would go to the wrong place.
+                    _ if self.tab_index(tab) != Some(self.active) || self.start_active || self.dialog.is_some() => {}
+                    Ok(sides) => self.dialog = Some((tab, Dialog::RevertMerge(RevertMerge::new(id, sides)))),
+                    Err(e) => self.status = Some((tr(&e).into(), true)),
+                },
                 Msg::Details { tab, id, result } => {
                     let Some(i) = self.tab_index(tab) else { continue };
                     match result {
@@ -1749,6 +1760,10 @@ impl GcApp {
                     t.diff = None;
                     t.search.get_or_insert_default().focus = true;
                 }
+            }
+            Action::StartRevertMerge(id) => {
+                let (tab, path) = (t.id, t.workdir());
+                self.spawn(ctx, move || Msg::MergeSides { tab, id, result: gc_git::merge_sides(&path, id) });
             }
             Action::StartInteractive(onto) => {
                 let (tab, path) = (t.id, t.workdir());
@@ -2747,6 +2762,7 @@ impl GcApp {
                 Dialog::InteractiveRebase { onto, items } => {
                     keep = interactive_rebase_dialog(ui, onto, items, actions);
                 }
+                Dialog::RevertMerge(r) => keep = r.show(ui, actions),
                 Dialog::CreatePr { head, base, title, body, sending } => {
                     dialog::head(ui, icons::GIT_PULL_REQUEST, tr("Create pull request"), Some(&format!("{head}  →  {base}")));
                     let bases: Vec<String> = self
@@ -3348,6 +3364,7 @@ fn op_label(op: &Op) -> String {
             _ => tf!("Cherry-pick {n} commits", n = ids.len()),
         },
         Op::Revert(id) => tf!("Revert {sha}", sha = short(*id)),
+        Op::RevertMerge { id, .. } => tf!("Revert merge {sha}", sha = short(*id)),
         Op::SequenceAbort { .. } => tr("Abort").into(),
         Op::Reset { to, mode } => {
             let mode = match mode {

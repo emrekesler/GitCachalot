@@ -401,3 +401,33 @@ fn bring_lost_commits_back() {
     app.menu(At::Sidebar, "LOCAL", &["Find lost commits…"]);
     app.wait("the list", |a| a.mentions("No lost work found"));
 }
+
+#[test]
+fn revert_a_merge() {
+    let home = Home::new();
+    let repo = Repo::new("revert-merge");
+    repo.git(&["switch", "-qc", "feature"]);
+    repo.commit("feature.txt", "f\n", "Feature work");
+    repo.git(&["switch", "-q", "main"]);
+    repo.commit("b.txt", "b\n", "Main work");
+    repo.git(&["merge", "-q", "--no-ff", "-m", "Merge the feature", "feature"]);
+    let mut app = home.open(&[&repo]);
+    app.menu(At::Middle, "Merge the feature", &["Revert merge…"]);
+    app.wait("the question", |a| a.mentions("Which side should stay?"));
+    app.sees("received the merge · undoes 1 commits, 1 files");
+    app.click("Revert merge");
+    assert_eq!(repo.log("main")[0], "Revert \"Merge the feature\"");
+    assert!(!repo.dir.join("feature.txt").exists() && repo.dir.join("b.txt").exists());
+
+    // Once more: nothing is left to undo on that side.
+    app.menu(At::Middle, "Merge the feature", &["Revert merge…"]);
+    app.wait("the question", |a| a.mentions("received the merge · nothing to undo"));
+    assert!(!app.item(At::Middle, "Revert merge").enabled);
+    app.click("Cancel");
+    app.undo();
+    assert!(repo.dir.join("feature.txt").exists());
+
+    app.double_click(At::Sidebar, "feature");
+    app.menu(At::Middle, "Merge the feature", &["Revert merge…"]);
+    app.wait("the reason", |a| a.mentions("This merge isn't in the history of the checked-out branch"));
+}
