@@ -361,7 +361,7 @@ pub fn run_op(repo: &Path, env: &GitEnv, op: &Op) -> Result<String, OpError> {
         Op::SetUpstream { branch, upstream } => crate::upstream::set_upstream(repo, env, branch, upstream.as_deref()),
         Op::Merge(b) => git(&["merge", "--no-ff", "--no-edit", b]),
         Op::FastForward(b) => git(&["merge", "--ff-only", b]),
-        Op::Rebase(b) => git(&["rebase", b]),
+        Op::Rebase(b) => rebased(git(&["rebase", "--autostash", b])?),
         Op::CheckoutAndMerge { target, source } => {
             switch(repo, env, &[target])?;
             reapplied(
@@ -369,11 +369,12 @@ pub fn run_op(repo: &Path, env: &GitEnv, op: &Op) -> Result<String, OpError> {
                 "Merge finished, but reapplying your local changes caused conflicts.\nResolve the conflicted files; your changes are also kept in the stash list (autostash), you can delete it afterwards.",
             )
         }
-        Op::RebaseBranch { branch, onto } => git(&["rebase", onto, branch]),
+        Op::RebaseBranch { branch, onto } => rebased(git(&["rebase", "--autostash", onto, branch])?),
         Op::InteractiveRebase { onto, items } => interactive_rebase(repo, env, onto, items),
-        Op::RebaseContinue => git(&["rebase", "--continue"]),
-        Op::RebaseSkip => git(&["rebase", "--skip"]),
-        Op::RebaseAbort => git(&["rebase", "--abort"]),
+        // The last step puts the changes back that the rebase had stashed.
+        Op::RebaseContinue => rebased(git(&["rebase", "--continue"])?),
+        Op::RebaseSkip => rebased(git(&["rebase", "--skip"])?),
+        Op::RebaseAbort => rebased(git(&["rebase", "--abort"])?),
         Op::MergeContinue => git(&["commit", "--no-edit"]),
         Op::MergeAbort => git(&["merge", "--abort"]),
         Op::CherryPick(ids) => {
@@ -508,6 +509,13 @@ fn reapplied(out: String, conflict: &str) -> Result<String, OpError> {
         return Err(OpError { message: conflict.into(), rejected: false });
     }
     Ok(out)
+}
+
+fn rebased(out: String) -> Result<String, OpError> {
+    reapplied(
+        out,
+        "Rebase finished, but reapplying your local changes caused conflicts.\nResolve the conflicted files; your changes are also kept in the stash list (autostash), you can delete it afterwards.",
+    )
 }
 
 /// `git switch` has no `--autostash`: when uncommitted changes block it, stash them, switch and put them back.

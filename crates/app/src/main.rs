@@ -14,6 +14,7 @@ mod diff_search;
 mod diff_view;
 mod github;
 mod gk_import;
+mod rebase_guard;
 mod graph_view;
 mod oauth;
 mod panel;

@@ -12,6 +12,8 @@ pub enum Kind {
     Primary,
     /// Kırmızı; kayıp riski olan eylem, Enter ile seçilmez.
     Danger,
+    /// Another way to go on, next to the main one; not picked with Enter.
+    Plain,
 }
 
 pub enum Foot {
@@ -56,6 +58,7 @@ pub fn foot(ui: &mut egui::Ui, buttons: &[(&str, Kind, bool)], enter: bool) -> F
             let (fill, text) = match kind {
                 Kind::Primary => (theme::c().accent, Color32::WHITE),
                 Kind::Danger => (theme::c().red, Color32::WHITE),
+                Kind::Plain => (ui.visuals().widgets.inactive.weak_bg_fill, theme::c().text),
             };
             let button = egui::Button::new(RichText::new(label).color(text)).fill(fill).min_size(vec2(88.0, 30.0)).corner_radius(4);
             if ui.add_enabled(enabled, button).clicked() {

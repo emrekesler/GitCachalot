@@ -31,7 +31,7 @@ use crate::i18n::{self, t as tr, Lang};
 use crate::tf;
 use crate::theme::icons;
 use crate::system;
-use crate::{graph_view, panel, rows, sidebar, theme};
+use crate::{graph_view, panel, rebase_guard, rows, sidebar, theme};
 
 const INITIAL_COMMITS: usize = 2000;
 const PAGE_COMMITS: usize = 200;
@@ -47,6 +47,8 @@ pub enum Action {
     /// Seç ve graph'ı o satıra kaydır (sol panelden).
     Reveal(Oid),
     Op(Op),
+    /// Run an operation although the check raised this question about it.
+    Confirmed(Op, gc_git::Check),
     PushCurrent,
     Undo,
     Redo,
@@ -159,6 +161,10 @@ pub enum Dialog {
     /// Yeni sürümü kurma onayı; güncellemenin kendisi `GcApp::update`'te durur.
     Update { version: String, notes: String },
     Clone { url: String, parent: String, sending: bool },
+    /// The checked-out branch fell behind the one it came from.
+    SuggestRebase { advice: gc_git::RebaseAdvice, never: bool },
+    /// Asked before a rebase of a shared branch, or a merge that should rather be a rebase.
+    CheckedOp { op: Op, check: gc_git::Check },
     ImportGitKraken(Vec<(GkProfile, ImportTarget)>),
 }
 
@@ -257,6 +263,12 @@ pub struct RepoTab {
     remote_status: RemoteStatus,
     /// Held by network operations, so a fetch in the background and the user's pull or push don't collide.
     network: Arc<std::sync::Mutex<()>>,
+    /// The question a check raised, until this tab is on screen and no other dialog is open.
+    question: Option<Dialog>,
+    /// The state (`rebase_guard::state_key`) that `rebase_advice` was worked out for.
+    rebase_key: Option<u64>,
+    /// Waits for a moment when a popup doesn't get in the way.
+    rebase_advice: Option<gc_git::RebaseAdvice>,
     /// Desteklenen remote için açık PR'lar; alınamadıysa sebebi.
     pub prs: Arc<Vec<github::PullRequest>>,
     pub prs_error: Option<String>,
@@ -305,6 +317,9 @@ enum Msg {
     Compared { tab: u64, ids: (Oid, Oid), result: Result<gc_git::Comparison, String> },
     Diff { tab: u64, key: (DiffSource, String, bool, bool), result: Result<(FileDiff, crate::highlight::Highlight), String> },
     OpDone { tab: u64, op: Op, result: Result<String, OpError> },
+    /// `confirmed`: the question the user already said yes to.
+    Checked { tab: u64, op: Op, confirmed: Option<gc_git::Check>, check: gc_git::Check },
+    RebaseAdvice { tab: u64, key: u64, result: Result<Option<gc_git::RebaseAdvice>, String> },
     RebaseList { tab: u64, onto: String, result: Result<Vec<(Oid, String, String)>, String> },
     Pr(Result<String, String>),
     BitbucketAccount { id: String, email: String, token: String, result: Result<String, String> },
@@ -485,6 +500,9 @@ impl GcApp {
             last_fetch: None,
             remote_status: RemoteStatus::default(),
             network: Arc::default(),
+            question: None,
+            rebase_key: None,
+            rebase_advice: None,
             ui: TabUi::default(),
         });
         let i = self.tabs.len() - 1;
@@ -987,6 +1005,66 @@ impl GcApp {
         });
     }
 
+    /// Starts `op`, after looking whether the user should know something first (see `gc_git::check_op`).
+    fn request_op(&mut self, ctx: &egui::Context, i: usize, op: Op, confirmed: Option<gc_git::Check>) {
+        if self.tabs[i].busy.is_some() || !gc_git::needs_check(&op) {
+            return self.start_op(ctx, i, op);
+        }
+        let me = rebase_guard::me(self.config.profile());
+        let t = &mut self.tabs[i];
+        t.busy = Some(op_label(&op));
+        let (tab, path) = (t.id, t.workdir());
+        self.spawn(ctx, move || {
+            let check = gc_git::check_op(&path, &me, &op);
+            Msg::Checked { tab, op, confirmed, check }
+        });
+    }
+
+    /// Works out in the background whether to suggest a rebase, once per state of the branches.
+    fn check_fallen_behind(&mut self, ctx: &egui::Context, i: usize) {
+        let me = rebase_guard::me(self.config.profile());
+        let t = &mut self.tabs[i];
+        let key = t.snap.as_deref().and_then(rebase_guard::state_key);
+        if key == t.rebase_key {
+            return;
+        }
+        (t.rebase_key, t.rebase_advice) = (key, None);
+        let Some(key) = key else { return };
+        let (tab, path) = (t.id, t.workdir());
+        self.spawn(ctx, move || Msg::RebaseAdvice { tab, key, result: gc_git::suggest_rebase(&path, &me).map_err(|e| e.message().to_owned()) });
+    }
+
+    /// Opens what is waiting for the current tab: a question about an operation at once, a suggestion only
+    /// when the user isn't in the middle of something (typing, dragging, a menu, a diff).
+    fn open_waiting_dialog(&mut self, ctx: &egui::Context, focused: bool) {
+        const QUIET: f32 = 1.0;
+        if self.dialog.is_some() {
+            return;
+        }
+        let t = &mut self.tabs[self.active];
+        if let Some(question) = t.question.take() {
+            self.dialog = Some((t.id, question));
+            return;
+        }
+        let (Some(advice), Some(snap)) = (&t.rebase_advice, &t.snap) else { return };
+        let calm = focused && t.busy.is_none() && t.diff.is_none() && t.conflict.is_none() && !egui::Popup::is_any_open(ctx) && ctx.memory(|m| m.focused().is_none());
+        if !calm || ctx.input(|i| i.pointer.any_down()) || !rebase_guard::is_current(snap, advice) {
+            return;
+        }
+        let quiet_for = ctx.input(|i| i.pointer.time_since_last_click());
+        if quiet_for < QUIET {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f32(QUIET - quiet_for));
+            return;
+        }
+        let (snap, repo) = (snap.clone(), t.path.to_string_lossy().into_owned());
+        let Some(advice) = t.rebase_advice.take() else { return };
+        if rebase_guard::should_ask(&self.config.rebase_asked, &repo, &advice) {
+            rebase_guard::remember(&mut self.config.rebase_asked, &repo, &advice, false, &snap);
+            self.dialog = Some((t.id, Dialog::SuggestRebase { advice, never: false }));
+            self.save_config();
+        }
+    }
+
     fn start_op(&mut self, ctx: &egui::Context, i: usize, op: Op) {
         if let Some(b) = &self.tabs[i].busy {
             self.status = Some((tf!("Wait for the running operation to finish: {op}", op = b), true));
@@ -1152,6 +1230,28 @@ impl GcApp {
                     }
                     if pending {
                         self.reload(ctx, i);
+                    }
+                    self.check_fallen_behind(ctx, i);
+                }
+                Msg::RebaseAdvice { tab, key, result } => {
+                    let Some(i) = self.tab_index(tab) else { continue };
+                    if self.tabs[i].rebase_key == Some(key) {
+                        match result {
+                            Ok(advice) => self.tabs[i].rebase_advice = advice,
+                            Err(e) => self.status = Some((format!("{}\n{e}", tr("Couldn't check whether the branch has fallen behind")), true)),
+                        }
+                    }
+                }
+                Msg::Checked { tab, op, confirmed, check } => {
+                    let Some(i) = self.tab_index(tab) else { continue };
+                    self.tabs[i].busy = None;
+                    match confirmed {
+                        // What the user agreed to must still be the case.
+                        Some(confirmed) if confirmed != check => {
+                            self.status = Some((tr("The branch changed in the meantime, so nothing was done. Try again.").into(), true));
+                        }
+                        None if check != gc_git::Check::Clear => self.tabs[i].question = Some(Dialog::CheckedOp { op, check }),
+                        _ => self.start_op(ctx, i, op),
                     }
                 }
                 Msg::MultiChanges { tab, ids, result } => {
@@ -1519,7 +1619,8 @@ impl GcApp {
                     self.open_repo(ctx, path);
                 }
             }
-            Action::Op(op) => self.start_op(ctx, i, op),
+            Action::Op(op) => self.request_op(ctx, i, op, None),
+            Action::Confirmed(op, check) => self.request_op(ctx, i, op, Some(check)),
             Action::OpenWorktree(path) => self.open_repo(ctx, path),
             Action::Undo | Action::Redo => {
                 let undo = matches!(action, Action::Undo);
@@ -2116,6 +2217,7 @@ impl GcApp {
         let mut start_update = false;
         let busy = self.tabs.iter().any(|t| t.busy.is_some());
         let profile_names: Vec<String> = self.config.profiles.iter().map(|p| p.name.clone()).collect();
+        let has_wip = self.tabs.iter().find(|t| t.id == tab_id).and_then(|t| t.snap.as_ref()).is_some_and(|s| s.has_wip());
         let modal = egui::Modal::new(egui::Id::unique("gc_dialog")).show(ctx, |ui| {
             ui.set_width(520.0);
             match &mut dialog {
@@ -2658,6 +2760,12 @@ impl GcApp {
                         Foot::None => {}
                     }
                 }
+                Dialog::SuggestRebase { advice, never } => {
+                    keep = rebase_guard::suggestion(ui, advice, never, has_wip, actions);
+                }
+                Dialog::CheckedOp { op, check } => {
+                    keep = rebase_guard::question(ui, op, check, has_wip, &mut self.avatars, actions);
+                }
                 Dialog::Clone { url, parent, sending } => {
                     dialog::head(ui, icons::CLOUD_ARROW_DOWN, tr("Clone repo"), Some(tr("Private repos use the active profile's token or SSH key.")));
                     egui::Grid::new("clone_dialog").num_columns(2).spacing(vec2(10.0, 8.0)).show(ui, |ui| {
@@ -2812,6 +2920,12 @@ impl GcApp {
         }
         if keep {
             self.dialog = Some((tab_id, dialog));
+        } else if let Dialog::SuggestRebase { advice, never: true } = &dialog
+            && let Some(t) = self.tabs.iter().find(|t| t.id == tab_id)
+            && let Some(snap) = &t.snap
+        {
+            rebase_guard::remember(&mut self.config.rebase_asked, &t.path.to_string_lossy(), advice, true, snap);
+            self.save_config();
         }
         if start_update {
             self.install_update(ctx);
@@ -3089,6 +3203,7 @@ impl eframe::App for GcApp {
             painter.galley(rect.min + vec2(8.0, 4.0), galley, Color32::WHITE);
             ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
         }
+        self.open_waiting_dialog(&ctx, focused);
         self.dialogs(&ctx, &mut actions);
         for a in actions {
             self.apply(&ctx, a);

@@ -226,3 +226,92 @@ fn tags() {
     assert_eq!(repo.git(&["tag"]), "");
     assert_eq!(repo.git(&["ls-remote", "--tags", "origin"]), "");
 }
+
+/// `topic`, checked out and pushed, with one commit of its own; `main` is `behind` commits ahead of it, on `origin` too.
+fn fallen_behind(name: &str, behind: usize) -> Repo {
+    let repo = Repo::new(name).with_origin();
+    repo.git(&["switch", "-qc", "topic"]);
+    repo.commit("topic.txt", "t\n", "Topic work");
+    repo.git(&["push", "-q", "-u", "origin", "topic"]);
+    repo.git(&["switch", "-q", "main"]);
+    for i in 0..behind {
+        repo.commit("main.txt", &format!("{i}\n"), &format!("Main {i}"));
+    }
+    repo.git(&["push", "-q"]);
+    repo.git(&["switch", "-q", "topic"]);
+    repo
+}
+
+#[test]
+fn a_branch_that_fell_behind_is_offered_a_rebase_once() {
+    let home = Home::new();
+    let repo = fallen_behind("behind", 10);
+    repo.write("topic.txt", "not committed\n");
+    let mut app = home.open(&[&repo]);
+    app.wait("the suggestion", |a| a.mentions("This branch has fallen behind"));
+    app.sees("origin/main has 10 commits that 'topic' doesn't have yet.");
+    app.sees("This branch is already pushed to origin/topic.");
+    app.click("Cancel");
+    let mut app = app.restart();
+    app.steps(40);
+    app.sees_not("This branch has fallen behind");
+
+    // Further behind: it asks again, and the uncommitted change survives the rebase.
+    repo.git(&["stash", "-q"]);
+    repo.git(&["switch", "-q", "main"]);
+    for i in 10..20 {
+        repo.commit("main.txt", &format!("{i}\n"), &format!("Main {i}"));
+    }
+    repo.git(&["push", "-q"]);
+    repo.git(&["switch", "-q", "topic"]);
+    repo.git(&["stash", "pop", "-q"]);
+    app.refresh();
+    app.wait("the suggestion", |a| a.mentions("This branch has fallen behind"));
+    app.click("Rebase");
+    assert_eq!(repo.log("topic")[..2], ["Topic work", "Main 19"]);
+    assert_eq!(repo.read("topic.txt"), "not committed\n");
+}
+
+#[test]
+fn merging_the_main_branch_asks_whether_to_rebase() {
+    let home = Home::new();
+    let repo = fallen_behind("merge-question", 2);
+    let mut app = home.open(&[&repo]);
+    app.menu_first(At::Sidebar, "main", &["Merge 'main' into 'topic'"]);
+    app.sees("Rebase instead of merging?");
+    app.click("Continue with merge");
+    assert_eq!(repo.log("topic")[0], "Merge branch 'main' into topic");
+    app.undo();
+    app.menu_first(At::Sidebar, "main", &["Merge 'main' into 'topic'"]);
+    app.click("Rebase");
+    assert_eq!(repo.log("topic"), ["Topic work", "Main 1", "Main 0", "First"]);
+}
+
+#[test]
+fn rebasing_a_shared_branch_names_the_others() {
+    let home = Home::new();
+    let repo = fallen_behind("shared", 2);
+    let colleague = repo.colleague();
+    colleague.git(&["switch", "-q", "topic"]);
+    colleague.commit("theirs.txt", "x\n", "Their part");
+    colleague.git(&["push", "-q"]);
+    repo.git(&["pull", "-q"]);
+    let mut app = home.open(&[&repo]);
+    app.menu_first(At::Sidebar, "main", &["Rebase 'topic' onto 'main'"]);
+    app.sees("Others work on 'topic' too");
+    app.click("Copy");
+    assert!(app.copied().contains("git reset --hard origin/topic"));
+    app.click("Cancel");
+    assert_eq!(repo.log("topic")[0], "Their part");
+    assert_eq!(repo.sha("topic"), repo.sha("origin/topic"), "nothing was rewritten");
+    app.menu_first(At::Sidebar, "main", &["Rebase 'topic' onto 'main'"]);
+    app.click("Rebase anyway");
+    assert_eq!(repo.log("topic")[..3], ["Their part", "Topic work", "Main 1"]);
+
+    // What the copied text says works for the colleague.
+    app.click_at(At::Toolbar, "Push");
+    app.click("Force push");
+    colleague.commit("more.txt", "x\n", "Not pushed yet");
+    colleague.git(&["pull", "-q", "--rebase"]);
+    assert_eq!(colleague.log("topic")[..3], ["Not pushed yet", "Their part", "Topic work"]);
+}
