@@ -654,7 +654,7 @@ pub(crate) fn git(
     let rejected = ["[rejected]", "non-fast-forward", "fetch first", "stale info"]
         .iter()
         .any(|m| out.stderr.contains(m));
-    Err(OpError { message: if text.is_empty() { "git hata verdi".into() } else { text }, rejected })
+    Err(OpError { message: if text.is_empty() { "Git failed without saying why.".into() } else { text }, rejected })
 }
 
 /// We write the todo list ourselves and feed it to `git rebase -i` through GIT_SEQUENCE_EDITOR (GitKraken's

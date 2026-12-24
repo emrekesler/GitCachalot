@@ -28,6 +28,7 @@
 "Description" = "Açıklama"
 "Folder" = "Klasör"
 "URL" = "Adres"
+"Git failed without saying why." = "Git nedenini söylemeden hata verdi."
 "unknown error" = "bilinmeyen hata"
 "(empty)" = "(boş)"
 "(detached)" = "(detached)"
