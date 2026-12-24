@@ -1,7 +1,7 @@
 //! Açılır pencerelerin ortak iskeleti (GitKraken tarzı): ikonlu başlık ve soluk açıklama;
 //! altta sağa yaslı düğmeler, ana eylem vurgulu ve en sağda, İptal solunda.
 
-use eframe::egui::{self, vec2, Align, Color32, Layout, RichText};
+use eframe::egui::{self, vec2, Align, Layout, RichText};
 
 use crate::i18n::t;
 use crate::theme;
@@ -56,8 +56,8 @@ pub fn foot(ui: &mut egui::Ui, buttons: &[(&str, Kind, bool)], enter: bool) -> F
     ui.allocate_ui_with_layout(vec2(ui.available_width(), 30.0), Layout::right_to_left(Align::Center), |ui| {
         for (i, &(label, kind, enabled)) in buttons.iter().enumerate().rev() {
             let (fill, text) = match kind {
-                Kind::Primary => (theme::c().accent, Color32::WHITE),
-                Kind::Danger => (theme::c().red, Color32::WHITE),
+                Kind::Primary => (theme::c().accent, theme::lane_ink(theme::c().accent)),
+                Kind::Danger => (theme::c().red, theme::lane_ink(theme::c().red)),
                 Kind::Plain => (ui.visuals().widgets.inactive.weak_bg_fill, theme::c().text),
             };
             let button = egui::Button::new(RichText::new(label).color(text)).fill(fill).min_size(vec2(88.0, 30.0)).corner_radius(4);
