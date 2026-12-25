@@ -22,6 +22,7 @@ use crate::github::{self, PrRequest};
 use crate::{oauth, bitbucket, hosting::{self, Host}};
 use crate::gk_import::{self, GkProfile};
 use crate::revert_merge::RevertMerge;
+use crate::merge_preview::MergePreview;
 use crate::profile::{self, Config, Profile, UiState, Workspace};
 use crate::remote_status::RemoteStatus;
 use crate::avatar::Avatars;
@@ -102,6 +103,8 @@ pub enum Action {
     /// Show what `tip` adds since it split from `base`.
     Compare { base: compare::Side, tip: compare::Side },
     CloseCompare,
+    /// Try the merge of these two commits, for the open preview.
+    LoadMergePreview { ours: Oid, theirs: Oid },
     Dialog(Dialog),
     Copy(String),
     OpenFile(String),
@@ -204,6 +207,7 @@ pub enum Dialog {
     Clone { url: String, parent: String, sending: bool },
     /// The checked-out branch fell behind the one it came from.
     SuggestRebase { advice: gc_git::RebaseAdvice, never: bool },
+    MergePreview(MergePreview),
     /// Asked before a rebase of a shared branch, or a merge that should rather be a rebase.
     CheckedOp { op: Op, check: gc_git::Check },
     ImportGitKraken(Vec<(GkProfile, ImportTarget)>),
@@ -374,6 +378,7 @@ enum Msg {
     Compared { tab: u64, run: u64, ids: (Oid, Oid), result: Result<gc_git::Comparison, String> },
     Diff { tab: u64, key: (DiffSource, String, bool, bool), result: Result<(FileDiff, crate::highlight::Highlight), String> },
     OpDone { tab: u64, op: Op, result: Result<String, OpError> },
+    MergePreview { tab: u64, ids: (Oid, Oid), result: Result<gc_git::MergePreview, String> },
     /// `confirmed`: the question the user already said yes to.
     Checked { tab: u64, op: Op, confirmed: Option<gc_git::Check>, check: gc_git::Check },
     RebaseAdvice { tab: u64, key: u64, result: Result<Option<gc_git::RebaseAdvice>, String> },
@@ -1323,6 +1328,11 @@ impl GcApp {
                         }
                     }
                 }
+                Msg::MergePreview { tab, ids, result } => {
+                    if let Some((_, Dialog::MergePreview(d))) = self.dialog.as_mut().filter(|(id, _)| *id == tab) {
+                        d.loaded(ids, result);
+                    }
+                }
                 Msg::Checked { tab, op, confirmed, check } => {
                     let Some(i) = self.tab_index(tab) else { continue };
                     self.tabs[i].busy = None;
@@ -1875,6 +1885,12 @@ impl GcApp {
                     t.limit = t.limit.saturating_mul(2);
                     self.reload(ctx, i);
                 }
+            }
+            Action::LoadMergePreview { ours, theirs } => {
+                let env = self.git_env();
+                let t = &self.tabs[i];
+                let (tab, path) = (t.id, t.workdir());
+                self.spawn(ctx, move || Msg::MergePreview { tab, ids: (ours, theirs), result: gc_git::merge_preview(&path, &env, ours, theirs) });
             }
             Action::Search => {
                 if t.conflict.is_none() {
@@ -3036,6 +3052,10 @@ impl GcApp {
                 }
                 Dialog::CheckedOp { op, check } => {
                     keep = rebase_guard::question(ui, op, check, has_wip, &mut self.avatars, actions);
+                }
+                Dialog::MergePreview(d) => {
+                    let snap = self.tabs.iter().find(|t| t.id == tab_id).and_then(|t| t.snap.as_deref());
+                    keep = d.show(ui, snap, actions);
                 }
                 Dialog::Clone { url, parent, sending } => {
                     dialog::head(ui, icons::CLOUD_ARROW_DOWN, tr("Clone repo"), Some(tr("Private repos use the active profile's token or SSH key.")));

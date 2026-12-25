@@ -392,3 +392,84 @@ fn rebasing_a_shared_branch_names_the_others() {
     assert_eq!(colleague.log("topic")[..3], ["Not pushed yet", "Their part", "Topic work"]);
     assert_eq!(colleague.git(&["log", "-1", "--format=%an", "topic~2"]), "Someone");
 }
+
+#[test]
+fn a_merge_can_be_previewed_and_then_done() {
+    let home = Home::new();
+    let repo = two_branches("merge-preview");
+    let (main, login) = (repo.sha("main"), repo.sha("feature/login"));
+    let mut app = home.open(&[&repo]);
+    app.menu(At::Sidebar, "login", &["Preview merge into 'main'…"]);
+    app.wait("the result", |a| a.mentions("No conflicts"));
+    app.sees("The merge brings 1 commits and changes 1 files.");
+    app.click("Cancel");
+    assert_eq!((repo.sha("main"), repo.sha("feature/login"), repo.status()), (main, login.clone(), String::new()));
+
+    // The preview follows the branch while it is open.
+    app.menu(At::Sidebar, "login", &["Preview merge into 'main'…"]);
+    app.wait("the result", |a| a.mentions("No conflicts"));
+    repo.git(&["branch", "-f", "feature/login", "main"]);
+    app.refresh();
+    app.wait("the new result", |a| a.mentions("so there is nothing to merge"));
+    assert!(!app.has(At::Middle, "Merge"));
+    repo.git(&["branch", "-f", "feature/login", &login]);
+    app.refresh();
+    app.wait("the first result", |a| a.mentions("No conflicts"));
+    app.click_at(At::Middle, "Merge");
+    app.done("Merge feature/login done");
+    assert_eq!(repo.log("main")[0], "Merge branch 'feature/login'");
+}
+
+#[test]
+fn a_merge_preview_names_the_conflicts_and_what_is_in_the_way() {
+    let home = Home::new();
+    let repo = two_branches("merge-preview-conflict");
+    repo.git(&["switch", "-q", "feature/login"]);
+    repo.commit("a.txt", "theirs\n", "Their a");
+    repo.git(&["rm", "-q", "a.txt"]);
+    repo.write("docs/api/a.md", "theirs\n");
+    repo.commit("b.txt", "theirs\n", "Their b");
+    repo.git(&["switch", "-q", "main"]);
+    repo.write("docs/api/a.md", "ours\n");
+    repo.commit("a.txt", "ours\n", "Our a");
+    repo.write("b.txt", "not committed\n");
+    let mut app = home.open(&[&repo]);
+    app.menu(At::Sidebar, "login", &["Preview merge into 'main'…"]);
+    app.wait("the result", |a| a.mentions("Files that will conflict: 3"));
+    assert!(app.has(At::Middle, "a.txt") && app.has(At::Middle, "a.md   docs/api"));
+    app.sees("These uncommitted changes are in the way of the merge.");
+    assert!(!app.item(At::Middle, "Merge").enabled);
+
+    // The warning goes away with the changes, and the merge has the conflicts it showed.
+    repo.git(&["checkout", "-q", "b.txt"]);
+    app.refresh();
+    app.sees_not("in the way of the merge");
+    app.click_at(At::Middle, "Merge");
+    app.sees("3 conflicts");
+    assert_eq!(repo.status(), "UD a.txt\nAA b.txt\nAA docs/api/a.md\nA  login.txt");
+
+    app.menu(At::Sidebar, "login", &["Preview merge into 'main'…"]);
+    app.wait("the result", |a| a.mentions("Files that will conflict: 3"));
+    app.sees("Resolve the conflicts or finish the operation in progress first.");
+    assert!(!app.item(At::Middle, "Merge").enabled);
+}
+
+#[test]
+fn a_merge_preview_warns_about_ignored_files_it_writes_over() {
+    let home = Home::new();
+    let repo = Repo::new("merge-preview-ignored");
+    repo.commit(".gitignore", "*.env\n", "Ignore");
+    repo.git(&["switch", "-qc", "side"]);
+    repo.write("local.env", "theirs\n");
+    repo.git(&["add", "-f", "local.env"]);
+    repo.git(&["commit", "-q", "-m", "Track it"]);
+    repo.git(&["switch", "-q", "main"]);
+    repo.write("local.env", "mine\n");
+    let mut app = home.open(&[&repo]);
+    app.menu(At::Sidebar, "side", &["Preview merge into 'main'…"]);
+    app.wait("the result", |a| a.mentions("No conflicts"));
+    app.sees("The merge writes over these ignored files");
+    assert!(app.has(At::Middle, "local.env"));
+    app.click("Cancel");
+    assert_eq!(repo.read("local.env"), "mine\n");
+}

@@ -24,6 +24,7 @@ mod oauth;
 mod panel;
 mod patch;
 mod revert_merge;
+mod merge_preview;
 mod profile;
 mod remote_status;
 mod rows;
