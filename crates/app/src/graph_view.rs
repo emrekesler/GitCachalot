@@ -797,6 +797,7 @@ fn commit_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, c: &Commit, actions: &mut
     item(ui, tf!("Rebase '{cur}' onto this commit", cur), Action::Op(Op::Rebase(sha.clone())));
     item(ui, t("Interactive rebase: commits after this one…").into(), Action::StartInteractive(sha.clone()));
     ui.separator();
+    item(ui, t("Which branches and tags have it?").into(), Action::FindContaining(c.id));
     item(ui, t("Copy SHA").into(), Action::Copy(sha));
     web_items(ui, snap, c.id, actions);
     patch::save_item(ui, t("Save as patch…").into(), vec![c.id], c.parents.len() > 1, actions);

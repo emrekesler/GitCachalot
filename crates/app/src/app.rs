@@ -15,6 +15,7 @@ use crate::change_author::ChangeAuthor;
 use crate::commit_search::{self, CommitSearch};
 use crate::compare::{self, Compare};
 use crate::conflict_view::{self, ConflictView};
+use crate::containing::Containing;
 use crate::diff_view::{self, DiffView};
 use crate::dialog::{self, Foot, Kind};
 use crate::github::{self, PrRequest};
@@ -89,6 +90,8 @@ pub enum Action {
     FindLostCommits,
     /// Load what a lost line of work changes, for that dialog.
     LoadLostChanges { base: Option<Oid>, tip: Oid },
+    /// Look up which branches and tags have this commit, in a dialog.
+    FindContaining(Oid),
     /// Show what `tip` adds since it split from `base`.
     Compare { base: compare::Side, tip: compare::Side },
     CloseCompare,
@@ -174,6 +177,7 @@ pub enum Dialog {
     /// Merged or orphaned local branches (or why they could not be read); the flag is whether the row is ticked.
     CleanupBranches(Result<Vec<(gc_git::StaleBranch, bool)>, String>),
     LostCommits(LostCommits),
+    Containing(Containing),
     InteractiveRebase { onto: String, items: Vec<TodoItem> },
     RevertMerge(RevertMerge),
     ApplyPatch(Arc<gc_git::PatchFile>),
@@ -355,6 +359,7 @@ enum Msg {
     RebaseList { tab: u64, onto: String, result: Result<Vec<(Oid, String, String)>, String> },
     LostCommits { tab: u64, result: Result<Vec<gc_git::LostCommit>, String> },
     LostChanges { tab: u64, tip: Oid, result: Result<gc_git::Changes, String> },
+    Containing { tab: u64, id: Oid, result: Result<gc_git::Holders, String> },
     Pr(Result<String, String>),
     BitbucketAccount { id: String, email: String, token: String, result: Result<String, String> },
     Prs { tab: u64, generation: u64, result: Result<Vec<github::PullRequest>, String> },
@@ -1471,6 +1476,13 @@ impl GcApp {
                         d.changes = Some(result);
                     }
                 }
+                Msg::Containing { tab, id, result } => {
+                    if let Some((_, Dialog::Containing(d))) = self.dialog.as_mut().filter(|(t, _)| *t == tab)
+                        && d.id == id
+                    {
+                        d.found = Some(result.map_err(|e| tr_error(&e)));
+                    }
+                }
                 Msg::RebaseList { tab, onto, result } => match result {
                     Ok(list) if list.is_empty() => self.status = Some((tr("No commits to rebase").into(), true)),
                     Ok(list) => {
@@ -1870,6 +1882,12 @@ impl GcApp {
             Action::LoadLostChanges { base, tip } => {
                 let (tab, path) = (t.id, t.workdir());
                 self.spawn(ctx, move || Msg::LostChanges { tab, tip, result: gc_git::range_changes(&path, base, tip).map_err(|e| e.message().to_owned()) });
+            }
+            Action::FindContaining(id) => {
+                let Some(commit) = t.snap.as_deref().and_then(|s| Some(&s.commits[*s.index_of.get(&id)?])) else { return };
+                let (tab, path) = (t.id, t.workdir());
+                self.dialog = Some((tab, Dialog::Containing(Containing::new(commit))));
+                self.spawn(ctx, move || Msg::Containing { tab, id, result: gc_git::refs_with_commit(&path, id) });
             }
             Action::Compare { base, tip } => {
                 let Some(c) = t.snap.as_deref().and_then(|s| Compare::new(s, base, tip)) else { return };
@@ -2848,6 +2866,10 @@ impl GcApp {
                 Dialog::LostCommits(state) => {
                     let snap = self.tabs.iter().find(|t| t.id == tab_id).and_then(|t| t.snap.as_deref());
                     keep = crate::lost_commits::show(ui, state, snap, actions);
+                }
+                Dialog::Containing(d) => {
+                    let snap = self.tabs.iter().find(|t| t.id == tab_id).and_then(|t| t.snap.as_deref());
+                    keep = d.show(ui, snap, actions);
                 }
                 Dialog::InteractiveRebase { onto, items } => {
                     keep = interactive_rebase_dialog(ui, onto, items, actions);

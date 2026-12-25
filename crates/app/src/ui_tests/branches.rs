@@ -1,5 +1,7 @@
 //! Branches, focus, comparing, dragging, undo and worktrees.
 
+use eframe::egui::{Key, Modifiers};
+
 use super::support::{At, Home, Repo};
 
 /// `main` with two commits and `feature/login` with one of its own.
@@ -174,6 +176,63 @@ fn compare_two_branches() {
     app.wait("the other side", |a| a.has(At::Panel, "b.txt"));
     app.click_at(At::Panel, "Close");
     app.sees_not("Changes since it split");
+}
+
+#[test]
+fn find_the_branches_and_tags_with_a_commit() {
+    const ASK: &str = "Which branches and tags have it?";
+    let home = Home::new();
+    let repo = Repo::new("containing").with_origin();
+    repo.git(&["branch", "old"]);
+    repo.commit("fix.txt", "fix", "Fix");
+    repo.git(&["tag", "v1"]);
+    repo.git(&["branch", "release/2"]);
+    repo.commit("b.txt", "b", "Later");
+    let mut app = home.open(&[&repo]);
+
+    app.menu(At::Middle, "Fix", &[ASK]);
+    app.wait("the list", |a| a.mentions("'main', the checked-out branch, has this commit."));
+    for name in ["main", "release/2", "v1", "Local branches", "Tags, oldest first"] {
+        assert!(app.has(At::Middle, name), "{name}");
+    }
+    // Neither the branch from before the fix nor the remote, where it wasn't pushed.
+    assert!(!app.has(At::Middle, "old") && !app.has(At::Middle, "origin/main") && !app.has(At::Middle, "Remote branches"));
+
+    app.fill(At::Middle, 0, "REL");
+    assert!(app.has(At::Middle, "release/2") && !app.has(At::Middle, "v1"));
+    app.fill(At::Middle, 0, "old");
+    app.sees("None of the branches and tags with this commit has such a name.");
+    app.click_at(At::Middle, "Close");
+    app.sees_not("Branches and tags with this commit");
+
+    // A name leads to its commit.
+    app.menu(At::Middle, "First", &[ASK]);
+    app.wait("the list", |a| a.has(At::Middle, "origin/main"));
+    app.click_at(At::Middle, "release/2");
+    app.sees_not("Branches and tags with this commit");
+    assert!(app.has(At::Panel, "fix.txt"), "its commit is selected");
+    assert_eq!(repo.head(), "main");
+}
+
+#[test]
+fn a_commit_missing_from_the_branch_or_from_all_of_them() {
+    const ASK: &str = "Which branches and tags have it?";
+    let home = Home::new();
+    let repo = two_branches("nowhere");
+    let mut app = home.open(&[&repo]);
+    app.menu(At::Middle, "Add login", &[ASK]);
+    app.wait("the list", |a| a.mentions("'main', the checked-out branch, doesn't have this commit."));
+    assert!(app.has(At::Middle, "feature/login"));
+    app.click_at(At::Middle, "Close");
+
+    repo.git(&["checkout", "-q", "--detach"]);
+    repo.commit("loose.txt", "x", "Loose");
+    app.refresh();
+    app.menu(At::Middle, "Loose", &[ASK]);
+    app.wait("the answer", |a| a.mentions("No branch or tag has this commit."));
+    app.sees_not("the checked-out branch");
+    app.key(Modifiers::NONE, Key::Escape);
+    app.sees_not("No branch or tag has this commit.");
 }
 
 #[test]

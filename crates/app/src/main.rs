@@ -8,6 +8,7 @@ mod change_author;
 mod commit_search;
 mod compare;
 mod conflict_view;
+mod containing;
 mod dialog;
 mod highlight;
 mod i18n;
