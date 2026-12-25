@@ -13,6 +13,7 @@ use crate::profile::Profile;
 use crate::rows::{name, Row};
 use crate::i18n::t;
 use crate::tf;
+use crate::untrack;
 use crate::theme::{self, icons};
 
 // All source files sit directly in src/; the translation test reads only that folder.
@@ -612,6 +613,9 @@ fn file_row(
             item(ui, &tf!("Restore the version in {sha}", sha = short(from)), Action::Op(op));
         }
         item(ui, t("Copy path"), Action::Copy(f.path.clone()));
+        if untrack::offered(f, stage) {
+            item(ui, t("Stop tracking file…"), Action::StartUntrack(f.path.clone()));
+        }
         // Untracked files only: `.gitignore` doesn't affect tracked ones.
         if stage == Some(true) && f.change == Change::Added {
             let patterns = ignore_patterns(&f.path);
@@ -685,6 +689,9 @@ fn folder_menu(ui: &mut egui::Ui, path: &str, files: &[&FileChange], stage: Opti
         _ => {}
     }
     item(ui, t("Copy path"), Action::Copy(path.to_owned()));
+    if files.iter().any(|f| untrack::offered(f, stage)) {
+        item(ui, t("Stop tracking folder…"), Action::StartUntrack(path.to_owned()));
+    }
 }
 
 /// Asks before discarding the unstaged changes of exactly these files.

@@ -137,6 +137,8 @@ pub enum Op {
     DiscardAll { backup: Option<String> },
     /// Adds the rule to `.gitignore`; `path` is the file expected to be ignored by it.
     Ignore { pattern: String, path: String },
+    /// Git stops tracking this file or folder, which stays on disk. `ignore`: a rule to add to `.gitignore` as well.
+    Untrack { path: String, ignore: Option<String> },
     /// Put the version of `path` found in commit `from` (`before`: in its first parent) into the working directory.
     RestoreFile { path: String, from: Oid, before: bool },
     /// `all`: stage all changes first (GitKraken's "Stage Changes to Commit").
@@ -451,6 +453,7 @@ pub fn run_op(repo: &Path, env: &GitEnv, op: &Op) -> Result<String, OpError> {
                 fail("The rule was added to .gitignore, but the file is still not ignored: another ignore rule overrides it.".into())
             })
         }
+        Op::Untrack { path, ignore } => crate::untrack::untrack(repo, env, path, ignore.as_deref()),
         Op::RestoreFile { path, from, before } => restore_file(repo, env, path, *from, *before),
         Op::Commit { message, amend, all } => {
             if *all {

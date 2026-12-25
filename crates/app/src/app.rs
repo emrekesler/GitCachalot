@@ -27,6 +27,7 @@ use crate::remote_status::RemoteStatus;
 use crate::avatar::Avatars;
 use crate::settings::{self, Section, SettingsAction, SettingsPage};
 use crate::start_page::{self, StartAction, StartCtx, WsView};
+use crate::untrack::Untrack;
 use crate::update;
 use crate::upstream::{self, UpstreamDialog};
 use crate::workspace::{self, RepoInfo};
@@ -104,6 +105,8 @@ pub enum Action {
     Dialog(Dialog),
     Copy(String),
     OpenFile(String),
+    /// Look up what git tracks at this path, then ask before it stops tracking it.
+    StartUntrack(String),
     /// Open another worktree of this repository in its own tab.
     OpenWorktree(PathBuf),
     /// Load the tab's repository again, after it couldn't be opened.
@@ -171,6 +174,7 @@ pub enum Dialog {
     StashFile { path: String, message: String },
     /// A discard that can't be undone; `what` is shown to the user.
     ConfirmDiscard { what: String, op: Op },
+    Untrack(Untrack),
     /// Abort the merge, rebase… in progress, or skip the commit a rebase stopped at.
     ConfirmStop(Op),
     /// Leaving the conflict view would lose what was chosen or typed; `next` is what the user asked for.
@@ -385,6 +389,7 @@ enum Msg {
     Prs { tab: u64, generation: u64, result: Result<Vec<github::PullRequest>, String> },
     History { tab: u64, file: String, result: Result<Vec<gc_git::HistoryEntry>, String> },
     Blame { tab: u64, file: String, result: Result<(Vec<gc_git::BlameLine>, Vec<crate::highlight::Spans>), String> },
+    UntrackInfo { tab: u64, result: Result<gc_git::UntrackInfo, OpError> },
     /// A clone or init finished; if it succeeded, the repository opens in a tab.
     RepoReady { path: PathBuf, result: Result<(), String> },
     AutoFetched { tab: u64, remotes: Vec<String>, error: Option<String> },
@@ -1538,6 +1543,12 @@ impl GcApp {
                         self.tabs[i].stale = true;
                     }
                 }
+                Msg::UntrackInfo { tab, result } => match result {
+                    // Not over another tab or a dialog opened in the meantime: the answer would go to the wrong place.
+                    _ if self.tab_index(tab) != Some(self.active) || self.start_active || self.dialog.is_some() => {}
+                    Ok(info) => self.dialog = Some((tab, Dialog::Untrack(Untrack::new(info)))),
+                    Err(e) => self.status = Some((tr_error(&e.message), true)),
+                },
                 Msg::RepoReady { path, result } => match result {
                     Ok(()) => {
                         if matches!(self.dialog, Some((_, Dialog::Clone { .. }))) {
@@ -1946,6 +1957,12 @@ impl GcApp {
             Action::CloseCompare => t.close_compare(),
             Action::Dialog(d) => self.dialog = Some((t.id, d)),
             Action::Copy(text) => ctx.copy_text(text),
+            Action::StartUntrack(file) => {
+                let env = self.git_env();
+                let t = &self.tabs[i];
+                let (tab, path) = (t.id, t.workdir());
+                self.spawn(ctx, move || Msg::UntrackInfo { tab, result: gc_git::untrack_info(&path, &env, &file) });
+            }
             Action::OpenFile(rel) => {
                 let path = t.workdir().join(rel);
                 self.open_external(&path.to_string_lossy());
@@ -2858,6 +2875,7 @@ impl GcApp {
                         Foot::None => {}
                     }
                 }
+                Dialog::Untrack(d) => keep = d.show(ui, actions),
                 Dialog::ConfirmStop(op) => {
                     let skip = matches!(op, Op::RebaseSkip);
                     let (title, what) = if skip {
@@ -3595,6 +3613,7 @@ fn op_label(op: &Op) -> String {
         },
         Op::MoveToNewBranch { name, .. } => tf!("Move commits to {name}", name),
         Op::Ignore { pattern, .. } => tf!("Add {pattern} to .gitignore", pattern),
+        Op::Untrack { path, .. } => tf!("Stop tracking {path}", path),
         Op::StashPush(_) | Op::StashFile { .. } => tr("Stash").into(),
         Op::StashApply(i, _) => tf!("Stash apply #{i}", i),
         Op::StashPop(i, _) => tf!("Stash pop #{i}", i),

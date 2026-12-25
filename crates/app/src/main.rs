@@ -34,6 +34,7 @@ mod system;
 mod theme;
 #[cfg(test)]
 mod ui_tests;
+mod untrack;
 mod update;
 mod upstream;
 mod workspace;

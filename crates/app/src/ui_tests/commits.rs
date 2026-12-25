@@ -196,6 +196,59 @@ fn ignore_a_file() {
 }
 
 #[test]
+fn stop_tracking_a_file_or_a_folder() {
+    let home = Home::new();
+    let repo = Repo::new("untrack");
+    repo.write("bin/a.dll", "a");
+    repo.commit("bin/b.dll", "b", "Build");
+    repo.write("a.txt", "mine\n");
+    let mut app = home.open(&[&repo]);
+    app.menu(At::Panel, "a.txt", &["Stop tracking file…"]);
+    app.wait("the question", |a| a.mentions("overwrites your copy"));
+    app.click("Cancel");
+    assert_eq!(repo.status(), " M a.txt");
+    app.menu(At::Panel, "a.txt", &["Stop tracking file…"]);
+    app.click("Stop tracking");
+    app.done("Stop tracking a.txt done");
+    assert_eq!(repo.status(), "A  .gitignore\nD  a.txt");
+    assert_eq!((repo.read("a.txt"), repo.read(".gitignore")), ("mine\n".into(), "/a.txt\n".into()));
+
+    // From the files of a commit, this time without a rule.
+    app.click_at(At::Middle, "Build");
+    app.menu(At::Panel, "bin", &["Stop tracking folder…"]);
+    app.wait("the question", |a| a.mentions("tracked files: 2"));
+    app.click("Also add /bin/ to .gitignore, so it isn't added again by mistake");
+    app.sees_not("overwrites your copy");
+    app.click("Stop tracking");
+    assert_eq!(repo.status(), "A  .gitignore\nD  a.txt\nD  bin/a.dll\nD  bin/b.dll\n?? bin/");
+
+    // The commit still lists it, but there is nothing left to do.
+    app.menu(At::Panel, "bin", &["Stop tracking folder…"]);
+    app.wait("the refusal", |a| a.mentions("Git doesn't track this path"));
+    app.failed("Git doesn't track this path");
+}
+
+#[test]
+fn stop_tracking_refuses_to_lose_staged_changes() {
+    let home = Home::new();
+    let repo = Repo::new("untrack-staged");
+    repo.write("a.txt", "staged\n");
+    repo.git(&["add", "a.txt"]);
+    repo.write("a.txt", "later\n");
+    repo.write("new.txt", "new\n");
+    let mut app = home.open(&[&repo]);
+    app.wait("both lists", |a| a.has(At::Panel, "new.txt"));
+    // An untracked file has nothing to stop.
+    app.menu(At::Panel, "new.txt", &[]);
+    app.sees_not("Stop tracking file…");
+    app.key(Modifiers::NONE, Key::Escape);
+    app.menu_first(At::Panel, "a.txt", &["Stop tracking file…"]);
+    app.wait("the refusal", |a| a.mentions("Some staged changes would be lost"));
+    app.failed("Some staged changes would be lost");
+    assert_eq!(repo.status(), "MM a.txt\n?? new.txt");
+}
+
+#[test]
 fn stage_a_hunk_and_a_line() {
     let home = Home::new();
     let repo = Repo::new("hunks");

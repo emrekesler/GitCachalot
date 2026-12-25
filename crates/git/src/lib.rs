@@ -31,6 +31,7 @@ mod stash_branch;
 mod sync;
 mod text_search;
 mod upstream;
+mod untrack;
 mod watch;
 mod worktree;
 
@@ -57,5 +58,6 @@ pub use since::{changes_since, history_start};
 pub use snapshot::*;
 pub use text_search::*;
 pub use upstream::{configured_upstream, Upstream};
+pub use untrack::{untrack_info, UntrackInfo};
 pub use watch::*;
 pub use worktree::*;

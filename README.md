@@ -70,6 +70,7 @@ Open a file from the selected commit to compare both versions side by side. Here
 - **Co-authors** — credit the people you worked with: pick them from the repository's authors and they are added to the commit message.
 - **Reuse a commit message** — pick one of your recent messages below the commit box, even one that an undo or an amend took out of the history.
 - **Partial staging** — stage, unstage or discard single hunks or selected lines.
+- **Stop tracking** — committed a config file or a build folder by mistake? Take it out of git and add it to `.gitignore`; it stays on your disk.
 - **Fix an earlier commit** — add the staged changes to an older commit from its menu; your files stay as they are.
 - **Move commits to a new branch** — committed on `main` by mistake? Move your latest commits to a new branch from the commit menu; your files stay as they are.
 - **Revert a merge** — undo a merged branch with a new commit; see what each side would lose and choose which one stays.
