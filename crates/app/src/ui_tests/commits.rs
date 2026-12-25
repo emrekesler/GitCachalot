@@ -673,6 +673,83 @@ fn an_unsaved_resolution_is_not_lost_without_asking() {
     assert!(repo.read("a.txt").contains("<<<<<<<"), "the file is as git left it");
 }
 
+/// Leaves the app with `a.txt` resolved but not saved.
+fn resolving(app: &mut super::support::App) {
+    app.menu(At::Sidebar, "other", &["Merge 'other' into 'main'"]);
+    app.click_at(At::Panel, "a.txt");
+    app.click("All theirs");
+    app.sees("1/1 conflicts chosen");
+}
+
+#[test]
+fn closing_a_tab_asks_about_an_unsaved_resolution() {
+    let home = Home::new();
+    let (repo, second) = (conflicting("tab-conflict"), Repo::new("second"));
+    let mut app = home.open(&[&repo, &second]);
+    resolving(&mut app);
+    // From the other tab: the one that would lose something comes to the front.
+    app.click_at(At::Toolbar, "second");
+    app.hover(At::Toolbar, "tab-conflict");
+    app.click("Close: tab-conflict");
+    app.sees("Close without saving?");
+    app.click("Cancel");
+    app.sees("1/1 conflicts chosen");
+    assert!(app.has(At::Toolbar, "tab-conflict"));
+
+    app.click("Close: tab-conflict");
+    app.click("Close without saving");
+    assert!(!app.has(At::Toolbar, "tab-conflict") && app.has(At::Toolbar, "second"));
+    assert!(repo.read("a.txt").contains("<<<<<<<"), "the file is as git left it");
+}
+
+#[test]
+fn switching_the_profile_asks_about_every_unsaved_resolution() {
+    let home = Home::new();
+    let (one, two) = (conflicting("one"), conflicting("two"));
+    let mut app = home.open(&[&one, &two]);
+    resolving(&mut app);
+    app.click_at(At::Toolbar, "two");
+    resolving(&mut app);
+    let switch = |app: &mut super::support::App| {
+        app.click_at(At::Toolbar, "Work");
+        app.click("Personal");
+    };
+    switch(&mut app);
+    app.click("Cancel");
+    app.sees("1/1 conflicts chosen");
+    assert_eq!(app.state().config().active, 0);
+
+    // The same from the settings, which make way for the question.
+    app.click_at(At::Toolbar, "Work");
+    app.click("Manage profiles…");
+    app.click("Make active");
+    app.sees("Close without saving?");
+    app.click("Close without saving");
+    app.sees("Close without saving?");
+    assert_eq!(app.state().config().active, 0, "the second one is still open");
+    app.click("Close without saving");
+    assert_eq!(app.state().config().active, 1);
+    assert!(!app.has(At::Toolbar, "one") && !app.has(At::Toolbar, "two"));
+}
+
+#[test]
+fn closing_the_window_asks_about_an_unsaved_resolution() {
+    let home = Home::new();
+    let repo = conflicting("quit-conflict");
+    let mut app = home.open(&[&repo]);
+    assert!(app.close_window(), "nothing to lose");
+    resolving(&mut app);
+    app.click_at(At::Toolbar, "New tab");
+    assert!(!app.close_window());
+    app.click("Cancel");
+    app.sees("1/1 conflicts chosen");
+
+    assert!(!app.close_window());
+    app.click_only("Close without saving");
+    app.wait("the window to close", |a| a.sent(&eframe::egui::ViewportCommand::Close));
+    assert!(app.close_window());
+}
+
 #[test]
 fn stashes() {
     let home = Home::new();

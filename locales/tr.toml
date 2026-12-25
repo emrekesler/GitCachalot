@@ -969,6 +969,7 @@
 "Close without saving?" = "Kaydetmeden kapatılsın mı?"
 "Close without saving" = "Kaydetmeden kapat"
 "What you chose and typed for the conflicts in this file will be lost." = "Bu dosyadaki conflict'ler için seçtiklerin ve yazdıkların kaybolacak."
+"Your commit message is kept; it comes back when you open this repo again." = "Commit mesajın saklandı; bu repo'yu yeniden açınca geri gelir."
 "Not available for merge commits and the first commit." = "Merge commit'lerinde ve ilk commit'te kullanılamaz."
 "These files were changed again after the merge. Git will stop there and you resolve them next, or abort:" = "Bu dosyalar merge'den sonra yeniden değişmiş. Git orada duracak; ardından onları sen çözersin ya da işlemi abort edersin:"
 "Merge over ignored files?" = "Merge, ignore edilen dosyaların üzerine yazsın mı?"

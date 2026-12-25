@@ -18,6 +18,7 @@ use crate::conflict_view::{self, ConflictView};
 use crate::containing::Containing;
 use crate::diff_view::{self, DiffView};
 use crate::dialog::{self, Foot, Kind};
+use crate::draft::Draft;
 use crate::github::{self, PrRequest};
 use crate::{oauth, bitbucket, hosting::{self, Host}};
 use crate::gk_import::{self, GkProfile};
@@ -69,6 +70,12 @@ pub enum Action {
     /// Write the resolved content and stage it.
     SaveResolved { path: String, content: String },
     ReloadDiff,
+    SwitchProfile(usize),
+    FinishImport(Vec<(GkProfile, ImportTarget)>),
+    InstallUpdate,
+    /// Restart into the installed update.
+    Relaunch,
+    Quit,
     CloseDiff,
     /// Load the history / blame of the open diff's file.
     LoadHistory,
@@ -722,7 +729,14 @@ impl GcApp {
         }
     }
 
-    fn finish_gitkraken_import(&mut self, items: Vec<(GkProfile, ImportTarget)>) {
+    fn finish_gitkraken_import(&mut self, ctx: &egui::Context, items: Vec<(GkProfile, ImportTarget)>) {
+        if items.iter().all(|(_, target)| *target == ImportTarget::Skip) {
+            return;
+        }
+        if let Some(i) = self.unsaved_conflict() {
+            return self.ask_about_conflict(ctx, i, Action::FinishImport(items));
+        }
+        self.keep_drafts();
         let mut names = Vec::new();
         for (gk, target) in items {
             let i = match target {
@@ -736,9 +750,6 @@ impl GcApp {
             };
             gk_import::apply(&gk, &mut self.config.profiles[i]);
             names.push(self.config.profiles[i].name.clone());
-        }
-        if names.is_empty() {
-            return;
         }
         (self.start_open, self.start_active) = (false, false);
         self.open_profile_tabs();
@@ -957,7 +968,7 @@ impl GcApp {
                 self.status = Some((tf!("Deleted the '{name}' profile", name = p.name), false));
                 self.save_config();
             }
-            SettingsAction::Activate(i) => self.switch_profile(i),
+            SettingsAction::Activate(i) => self.switch_profile(ctx, i),
             SettingsAction::CheckUpdates => self.check_updates(ctx, true),
             SettingsAction::Failed(msg) => self.status = Some((msg, true)),
             SettingsAction::OpenThemesFolder => {
@@ -1038,8 +1049,15 @@ impl GcApp {
         }
     }
 
-    fn close_tab(&mut self, i: usize) {
-        self.tabs.remove(i);
+    fn close_tab(&mut self, ctx: &egui::Context, i: usize) {
+        if self.tabs[i].conflict.as_ref().is_some_and(ConflictView::unsaved) {
+            return self.ask_about_conflict(ctx, i, Action::CloseTab);
+        }
+        self.keep_drafts();
+        let t = self.tabs.remove(i);
+        if t.snap.as_ref().is_some_and(|s| Draft::of(&t.ui, s.head_id).is_some()) {
+            self.status = Some((tr("Your commit message is kept; it comes back when you open this repo again.").into(), false));
+        }
         if self.active >= i && self.active > 0 {
             self.active -= 1;
         }
@@ -1051,16 +1069,56 @@ impl GcApp {
         self.config.profile_mut().recent_repos.retain(|p| p != path);
         let active = self.tabs.get(self.active).map(|t| t.id);
         self.tabs.retain(|t| t.workdir() != path);
+        // As paths: the same folder can be written with other slashes on Windows.
+        self.config.drafts.retain(|dir, _| Path::new(dir) != path);
         self.active = active.and_then(|id| self.tab_index(id)).unwrap_or(0);
         self.save_tabs();
     }
 
-    fn switch_profile(&mut self, i: usize) {
+    fn switch_profile(&mut self, ctx: &egui::Context, i: usize) {
+        if i == self.config.active {
+            return;
+        }
+        if let Some(tab) = self.unsaved_conflict() {
+            return self.ask_about_conflict(ctx, tab, Action::SwitchProfile(i));
+        }
+        self.keep_drafts();
         self.save_tabs();
         self.config.active = i;
         self.dialog = None;
         self.open_profile_tabs();
         self.save_tabs();
+    }
+
+    /// A tab with a conflict resolution that would be lost with it.
+    fn unsaved_conflict(&self) -> Option<usize> {
+        self.tabs.iter().position(|t| t.conflict.as_ref().is_some_and(ConflictView::unsaved))
+    }
+
+    /// Shows the tab's unsaved conflict and asks before `next`, which would lose it.
+    fn ask_about_conflict(&mut self, ctx: &egui::Context, i: usize, next: Action) {
+        let Some(path) = self.tabs[i].conflict.as_ref().map(|c| c.path.clone()) else { return };
+        (self.settings, self.start_active, self.active) = (None, false, i);
+        if self.tabs[i].stale {
+            self.reload(ctx, i);
+        }
+        self.dialog = Some((self.tabs[i].id, Dialog::LeaveConflict { path, next: Some(Box::new(next)) }));
+    }
+
+    /// Saves the commit messages being written in the open tabs.
+    fn keep_drafts(&mut self) {
+        let mut drafts = self.config.drafts.clone();
+        // A repository that isn't loaded yet still has its message only here.
+        let loaded = || self.tabs.iter().filter_map(|t| Some((t, t.snap.as_deref()?)));
+        let key = |s: &RepoSnapshot| s.workdir.to_string_lossy().into_owned();
+        for (_, s) in loaded() {
+            drafts.remove(&key(s));
+        }
+        drafts.extend(loaded().filter_map(|(t, s)| Some((key(s), Draft::of(&t.ui, s.head_id)?))));
+        if drafts != self.config.drafts {
+            self.config.drafts = drafts;
+            self.save_config();
+        }
     }
 
     fn has_token(&mut self, id: &str) -> bool {
@@ -1347,6 +1405,11 @@ impl GcApp {
                             if t.conflict.as_ref().is_some_and(|c| !c.unsaved() && !is_conflicted(&s, &c.path)) {
                                 t.conflict = None;
                             }
+                            if t.snap.is_none()
+                                && let Some(draft) = self.config.drafts.get(&*s.workdir.to_string_lossy())
+                            {
+                                draft.clone().restore(&mut t.ui, s.head_id, &s.head_message);
+                            }
                             t.snap = Some(s);
                             // It was only a passing failure: take back the warning about it.
                             if t.error.take().is_some_and(|e| self.status.as_ref().is_some_and(|(why, _)| *why == refresh_failed(&e))) {
@@ -1554,6 +1617,7 @@ impl GcApp {
                             }
                             if matches!(op.asked(), Op::Commit { .. }) {
                                 self.tabs[i].ui.after_commit();
+                                self.keep_drafts();
                             }
                             // The refusal had put the new text back into its box.
                             if matches!(&op, Op::WithoutHooks { op, .. } if matches!(**op, Op::RewordHead(_))) {
@@ -1965,7 +2029,12 @@ impl GcApp {
             },
             Action::CloseConflict | Action::DropConflict => t.conflict = None,
             Action::Reload => self.reload(ctx, i),
-            Action::CloseTab => self.close_tab(i),
+            Action::CloseTab => self.close_tab(ctx, i),
+            Action::SwitchProfile(profile) => self.switch_profile(ctx, profile),
+            Action::FinishImport(items) => self.finish_gitkraken_import(ctx, items),
+            Action::InstallUpdate => self.install_update(ctx),
+            Action::Relaunch => self.relaunch(ctx),
+            Action::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Action::Failed(why) => self.status = Some((why, true)),
             Action::SaveResolved { path, content } => match std::fs::write(t.workdir().join(&path), content) {
                 Ok(()) => {
@@ -2205,10 +2274,10 @@ impl GcApp {
             self.start_gitkraken_import();
         }
         if let Some(i) = close {
-            self.close_tab(i);
+            self.close_tab(ctx, i);
         }
         if let Some(i) = switch {
-            self.switch_profile(i);
+            self.switch_profile(ctx, i);
         }
         if open {
             self.open_repo_dialog(ctx);
@@ -2396,7 +2465,7 @@ impl GcApp {
                     let (version, notes) = (a.version().to_owned(), a.notes().unwrap_or_default().to_owned());
                     self.dialog = Some((0, Dialog::Update { version, notes }));
                 }
-                UpdateState::Restart => update::relaunch(),
+                UpdateState::Restart => self.relaunch(ui.ctx()),
                 _ => {}
             }
         }
@@ -2417,6 +2486,13 @@ impl GcApp {
         if !matches!(self.update, UpdateState::Available(update::Available::Install(_))) {
             return;
         }
+        // On Windows the installer closes the app.
+        if cfg!(windows)
+            && let Some(i) = self.unsaved_conflict()
+        {
+            return self.ask_about_conflict(ctx, i, Action::InstallUpdate);
+        }
+        self.keep_drafts();
         let initial = update::Progress::Downloading { received: 0, total: None };
         let UpdateState::Available(update::Available::Install(u)) = std::mem::replace(&mut self.update, UpdateState::Installing(initial)) else { unreachable!() };
         let tx = self.tx.clone();
@@ -2426,6 +2502,14 @@ impl GcApp {
             let _ = tx.send(Msg::UpdateProgress(step));
             repaint.request_repaint();
         })));
+    }
+
+    fn relaunch(&mut self, ctx: &egui::Context) {
+        if let Some(i) = self.unsaved_conflict() {
+            return self.ask_about_conflict(ctx, i, Action::Relaunch);
+        }
+        self.keep_drafts();
+        update::relaunch();
     }
 
     /// Notification at the bottom left, like GitKraken: success is green and closes after 4 s; an error is red and
@@ -3023,6 +3107,10 @@ impl GcApp {
                     dialog::warning(ui, tr("What you chose and typed for the conflicts in this file will be lost."));
                     match dialog::foot(ui, &[(tr("Close without saving"), Kind::Danger, true)], false) {
                         Foot::Pick(_) => {
+                            // A finished clone may have opened its tab meanwhile.
+                            if let Some(i) = self.tabs.iter().position(|t| t.id == tab_id) {
+                                self.active = i;
+                            }
                             actions.push(Action::DropConflict);
                             actions.extend(next.take().map(|a| *a));
                             keep = false;
@@ -3334,7 +3422,7 @@ impl GcApp {
             self.install_update(ctx);
         }
         if let Some(items) = finish_import {
-            self.finish_gitkraken_import(items);
+            self.finish_gitkraken_import(ctx, items);
         }
         if let Some((parent, url, name)) = submit_clone {
             // For these the app has its own sign-in; the window of git's credential manager would bypass the profile.
@@ -3419,6 +3507,18 @@ impl eframe::App for GcApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.handle_messages(ctx);
         self.auto_fetch(ctx);
+        if ctx.input(|i| i.viewport().close_requested())
+            && let Some(i) = self.unsaved_conflict()
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            self.ask_about_conflict(ctx, i, Action::Quit);
+        }
+    }
+
+    fn on_exit(&mut self) {
+        self.keep_drafts();
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -3427,6 +3527,10 @@ impl eframe::App for GcApp {
         // The actual refresh comes from the file watcher; returning to the window and F5 remain as a fallback.
         let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
         let refresh = (focused && !self.was_focused) || ctx.input(|i| i.key_pressed(egui::Key::F5));
+        if self.was_focused && !focused {
+            // In case the app doesn't get to close normally.
+            self.keep_drafts();
+        }
         self.was_focused = focused;
         // Skipped while loading: at startup the window gaining focus made the repository load twice.
         if refresh && !self.tabs.is_empty() && !self.start_active && !self.tabs[self.active].loading {
@@ -3464,6 +3568,10 @@ impl eframe::App for GcApp {
                 self.settings_action(&ctx, a);
             }
             self.dialogs(&ctx, &mut actions);
+            // The restart button below asks about an unsaved conflict here too.
+            for a in actions {
+                self.apply(&ctx, a);
+            }
             return;
         }
         if self.tabs.is_empty() || self.start_active {

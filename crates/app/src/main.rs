@@ -10,6 +10,7 @@ mod compare;
 mod conflict_view;
 mod containing;
 mod dialog;
+mod draft;
 mod highlight;
 mod hook_rejected;
 mod i18n;

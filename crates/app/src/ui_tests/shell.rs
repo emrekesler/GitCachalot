@@ -258,3 +258,47 @@ fn the_filter_shortcut() {
     app.sees("Filtering 1/2");
     assert!(app.has(At::Sidebar, "topic") && !app.has(At::Sidebar, "main"));
 }
+
+#[test]
+fn a_commit_message_is_kept_until_the_repository_opens_again() {
+    let home = Home::new();
+    let (repo, other) = (Repo::new("draft"), Repo::new("other"));
+    for r in [&repo, &other] {
+        r.write("a.txt", "two\n");
+    }
+    let mut app = home.open(&[&repo, &other]);
+    app.fill(At::Panel, 0, "Half a thought");
+    app.fill(At::Panel, 1, "because");
+
+    app.click("Close: draft");
+    app.done("Your commit message is kept");
+    app.sees_not("Half a thought");
+    system::state().picks.push_back(repo.dir.clone());
+    app.click_at(At::Toolbar, "Open repo");
+    assert!(app.has(At::Panel, "Half a thought") && app.has(At::Panel, "because"));
+
+    // The profile that is already active leaves everything as it is.
+    app.click_at(At::Toolbar, "Work");
+    app.click_nth(At::Any, "Work", 1);
+    assert!(app.has(At::Panel, "Half a thought"));
+    app.click_at(At::Toolbar, "Work");
+    app.click("Personal");
+    app.sees_not("Half a thought");
+    app.click_at(At::Toolbar, "Personal");
+    app.click("Work");
+    assert!(app.has(At::Panel, "Half a thought"));
+
+    let mut app = app.restart();
+    assert!(app.has(At::Panel, "Half a thought") && app.has(At::Panel, "because"));
+    // The other tab was not even opened; a tab without a message says nothing.
+    app.hover(At::Toolbar, "other");
+    app.click("Close: other");
+    app.sees_not("Your commit message is kept");
+
+    app.click_at(At::Panel, "Stage Changes to Commit");
+    assert_eq!(repo.git(&["log", "-1", "--format=%B"]), "Half a thought\n\nbecause");
+    repo.write("a.txt", "three\n");
+    let app = app.restart();
+    assert!(app.has(At::Panel, "Stage Changes to Commit"));
+    assert!(!app.has(At::Panel, "Half a thought"), "only the commit has it now");
+}

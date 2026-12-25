@@ -6,6 +6,7 @@ use std::process::Command;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use eframe::App as _;
 use eframe::egui::{self, accesskit::Role, pos2, vec2, Key, Modifiers, Pos2, Rect};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -240,9 +241,24 @@ fn plain(text: &str) -> String {
 impl App {
     /// Closes the app and starts it again with what it saved.
     pub fn restart(self) -> App {
-        let App { h, home, .. } = self;
+        let App { mut h, home, .. } = self;
+        h.state_mut().on_exit();
         drop(h);
         home.start()
+    }
+
+    /// Clicks the window's close button. Returns whether the app lets it close.
+    pub fn close_window(&mut self) -> bool {
+        self.h.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+        self.step();
+        let stays = self.sent(&egui::ViewportCommand::CancelClose);
+        self.settle();
+        !stays
+    }
+
+    /// Whether the app asked this of its window in the last frame.
+    pub fn sent(&self, command: &egui::ViewportCommand) -> bool {
+        self.h.output().viewport_output[&egui::ViewportId::ROOT].commands.contains(command)
     }
 
     pub fn state(&self) -> &GcApp {

@@ -73,6 +73,7 @@ Open a file from the selected commit to compare both versions side by side. Here
 - **Co-authors** — credit the people you worked with: pick them from the repository's authors and they are added to the commit message.
 - **Commit from the keyboard** — `Ctrl+Enter` (`⌘Enter` on macOS) commits while you are writing the message.
 - **Reuse a commit message** — pick one of your recent messages below the commit box, even one that an undo or an amend took out of the history.
+- **Commit message drafts** — close the tab, switch the profile or quit halfway through a commit message; it is there again when you open the repository.
 - **Partial staging** — stage, unstage or discard single hunks or selected lines.
 - **Stop tracking** — committed a config file or a build folder by mistake? Take it out of git and add it to `.gitignore`; it stays on your disk.
 - **Fix an earlier commit** — add the staged changes to an older commit from its menu; your files stay as they are.

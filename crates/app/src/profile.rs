@@ -139,6 +139,9 @@ pub struct Config {
     /// Rebase suggestions already made.
     #[serde(default)]
     pub rebase_asked: crate::rebase_guard::AskedMap,
+    /// Commit messages being written, per repository folder.
+    #[serde(default)]
+    pub drafts: std::collections::BTreeMap<String, crate::draft::Draft>,
 }
 
 fn auto_fetch_default() -> u32 {
@@ -148,7 +151,7 @@ fn auto_fetch_default() -> u32 {
 impl Default for Config {
     fn default() -> Self {
         let p = |id: &str, name: &str| Profile { id: id.into(), name: name.into(), ..Default::default() };
-        Self { active: 0, profiles: vec![p("work", t("Work")), p("personal", t("Personal"))], workspaces: Vec::new(), ui: UiState::default(), language: None, theme: None, auto_fetch_minutes: auto_fetch_default(), rebase_asked: Default::default() }
+        Self { active: 0, profiles: vec![p("work", t("Work")), p("personal", t("Personal"))], workspaces: Vec::new(), ui: UiState::default(), language: None, theme: None, auto_fetch_minutes: auto_fetch_default(), rebase_asked: Default::default(), drafts: Default::default() }
     }
 }
 

@@ -3,6 +3,7 @@
 
 use eframe::egui::{self, pos2, vec2, Button, FontId, Key, Popup, PopupCloseBehavior, RichText, Sense, TextEdit};
 use gc_git::RecentMessage;
+use serde::{Deserialize, Serialize};
 
 use super::split_message;
 use crate::app::Action;
@@ -16,8 +17,10 @@ const ROW_H: f32 = 40.0;
 /// Summary and description.
 type Message = (String, String);
 
-#[derive(Default)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Reuse {
+    #[serde(skip)]
     picker: Option<Picker>,
     /// The message put in the box from the list; as long as it is unchanged there is nothing of the user's to keep.
     picked: Option<Message>,
@@ -27,7 +30,7 @@ pub struct Reuse {
     before_amend: Option<Box<Reuse>>,
 }
 
-#[derive(Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 struct Picker {
     filter: String,
     /// `None` while loading.
@@ -54,6 +57,29 @@ impl Reuse {
         *self = self.before_amend.take().map(|r| *r).unwrap_or_default();
     }
 
+    /// The amended message can't be used any more; it waits with the other replaced texts.
+    pub fn amend_dropped(&mut self, text: Message) {
+        let kept = self.worth_keeping(&text).then_some(text);
+        let replaced = std::mem::take(&mut self.replaced);
+        self.amend_off();
+        self.replaced.extend(replaced.into_iter().chain(kept));
+    }
+
+    /// Whether this is the message put in the box, unchanged.
+    pub fn is_picked(&self, summary: &str, body: &str) -> bool {
+        self.picked.as_ref().is_some_and(|(s, b)| s == summary && b == body)
+    }
+
+    /// Whether there are texts to bring back, now or after amending.
+    pub fn keeps_texts(&self) -> bool {
+        !self.replaced.is_empty() || self.before_amend.as_ref().is_some_and(|r| r.keeps_texts())
+    }
+
+    /// A copy without the open list, which is read again anyway.
+    pub fn without_list(&self) -> Self {
+        Self { picker: None, picked: self.picked.clone(), replaced: self.replaced.clone(), before_amend: self.before_amend.as_ref().map(|r| Box::new(r.without_list())) }
+    }
+
     /// Whether the box holds something that was typed and isn't kept yet.
     fn worth_keeping(&self, text: &Message) -> bool {
         !(text.0.trim().is_empty() && text.1.trim().is_empty()) && self.picked.as_ref() != Some(text) && !self.replaced.contains(text)
@@ -70,7 +96,7 @@ impl Reuse {
     }
 
     /// Swaps in the text replaced last. What is in the box goes to the end of the line, so pressing on goes round.
-    fn bring_back(&mut self, summary: &mut String, body: &mut String) {
+    pub fn bring_back(&mut self, summary: &mut String, body: &mut String) {
         let Some(text) = self.replaced.pop() else { return };
         let old = (std::mem::replace(summary, text.0), std::mem::replace(body, text.1));
         if self.worth_keeping(&old) {
