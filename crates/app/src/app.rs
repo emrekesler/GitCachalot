@@ -75,6 +75,10 @@ pub enum Action {
     LoadOlder,
     /// Open the commit search bar, or focus it if it is already open.
     Search,
+    /// Commit search: look for a text in what the commits change.
+    SearchChanges(commit_search::Job),
+    /// Find this text in the diff that was just opened.
+    FindInDiff(String),
     /// Look up what reverting this merge would undo, then ask.
     StartRevertMerge(Oid),
     /// Look up who wrote these commits, then ask for the new author.
@@ -366,6 +370,7 @@ enum Msg {
     MoveInfo { tab: u64, result: Result<gc_git::CommitMove, OpError> },
     RebaseList { tab: u64, onto: String, result: Result<Vec<(Oid, String, String)>, String> },
     LostCommits { tab: u64, result: Result<Vec<gc_git::LostCommit>, String> },
+    ChangesSearched { tab: u64, batch: commit_search::Batch },
     LostChanges { tab: u64, tip: Oid, result: Result<gc_git::Changes, String> },
     Containing { tab: u64, id: Oid, result: Result<gc_git::Holders, String> },
     Pr(Result<String, String>),
@@ -488,7 +493,8 @@ impl GcApp {
         !sending && !settings && self.ws_scanning.is_empty() && tab.is_none_or(|t| {
             let details = t.multi.is_empty() && t.compare.is_none() && t.details.is_none() && t.selected.is_some_and(|id| !id.is_zero());
             let comparing = t.compare.as_ref().is_some_and(|c| c.running.is_some());
-            t.busy.is_none() && !comparing && !t.loading && (t.snap.is_some() || t.error.is_some()) && !details && t.diff.as_ref().is_none_or(|d| !d.loading)
+            let searching = t.search.as_ref().is_some_and(CommitSearch::running);
+            t.busy.is_none() && !comparing && !searching && !t.loading && (t.snap.is_some() || t.error.is_some()) && !details && t.diff.as_ref().is_none_or(|d| !d.loading)
         })
     }
 
@@ -1477,6 +1483,11 @@ impl GcApp {
                         d.list = Some(result);
                     }
                 }
+                Msg::ChangesSearched { tab, batch } => {
+                    if let Some(search) = self.tab_index(tab).and_then(|i| self.tabs[i].search.as_mut()) {
+                        search.add(batch);
+                    }
+                }
                 Msg::LostChanges { tab, tip, result } => {
                     if let Some((_, Dialog::LostCommits(d))) = self.dialog.as_mut().filter(|(id, _)| *id == tab)
                         && d.selected == Some(tip)
@@ -1846,6 +1857,20 @@ impl GcApp {
                 if t.conflict.is_none() {
                     t.diff = None;
                     t.search.get_or_insert_default().focus = true;
+                }
+            }
+            Action::SearchChanges(job) => {
+                let (tab, path, tx, ctx) = (t.id, t.workdir(), self.tx.clone(), ctx.clone());
+                std::thread::spawn(move || {
+                    job.work(&path, |batch| {
+                        let _ = tx.send(Msg::ChangesSearched { tab, batch });
+                        ctx.request_repaint();
+                    });
+                });
+            }
+            Action::FindInDiff(text) => {
+                if let Some(dv) = t.diff.as_mut() {
+                    dv.find(text);
                 }
             }
             Action::StartRevertMerge(id) => {
@@ -3436,7 +3461,7 @@ fn has_local_branch(snap: &RepoSnapshot, name: &str) -> bool {
 }
 
 /// Translates the whole message, or only its first line when the rest is data (a path).
-fn tr_error(message: &str) -> String {
+pub fn tr_error(message: &str) -> String {
     let whole = tr(message);
     match message.split_once('\n') {
         Some((head, rest)) if whole == message => format!("{}\n{rest}", tr(head)),

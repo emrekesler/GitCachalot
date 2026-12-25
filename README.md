@@ -63,6 +63,7 @@ Open a file from the selected commit to compare both versions side by side. Here
 - **Remotes** — add, edit, rename, fetch and remove remotes from the sidebar.
 - **Commit search** — `Ctrl+F` (`⌘F` on macOS) finds commits by message, author, SHA, branch or tag and jumps between the matches.
 - **Where is this commit?** — see which branches and tags already have a commit, and the first release it was in, from the commit menu.
+- **Search in changes** — find the commits that added or removed a text, such as a function name, and open the file at that spot.
 - **Rebase suggestions** — a branch that fell behind the one it came from gets a rebase offered, also when you are about to merge that branch into it; before a rebase rewrites a branch others work on, you see who they are and what they should do.
 - **Interactive rebase** — reorder, pick, reword, edit, squash, fixup and drop commits visually.
 - **Merge conflict resolution** — side-by-side ours / theirs view with line numbers, per-conflict choices and an editable result; conflicted files are grouped at the top of the changes panel.

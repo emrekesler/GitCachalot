@@ -212,6 +212,11 @@ impl DiffView {
         self.search.get_or_insert_default().focus = true;
     }
 
+    /// Opens the find bar with `text` in it, and goes to the first match once the lines are there.
+    pub fn find(&mut self, text: String) {
+        self.search = Some(DiffSearch::new(text));
+    }
+
     /// Whether lines are on screen (not loading, failed, binary or waiting for a commit to be picked).
     fn has_lines(&self) -> bool {
         match self.mode {

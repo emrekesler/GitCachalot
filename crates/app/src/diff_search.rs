@@ -81,6 +81,10 @@ fn prefix_len(text: &str, needle: &[char]) -> Option<usize> {
 }
 
 impl DiffSearch {
+    pub fn new(query: String) -> Self {
+        Self { query, focus: true, ..Self::default() }
+    }
+
     /// Recomputes the matches when the query or the content changed. `top`: first visible row.
     /// Typing moves on to the nearest match; new content never scrolls the view by itself.
     pub fn refresh<'a, I: Iterator<Item = (usize, bool, &'a str)>>(&mut self, layout: (bool, bool), version: Option<u64>, top: usize, rows: impl FnOnce() -> I) {
@@ -93,14 +97,19 @@ impl DiffSearch {
         self.hits.clear();
         self.reveal = false;
         let needle: Vec<char> = self.query.chars().flat_map(fold_char).collect();
+        let typed = old.as_ref().map_or("", |k| &k.query) != self.query;
         if version.is_none() || needle.is_empty() {
+            if typed && version.is_none() {
+                // Still to be searched for, once the lines arrive.
+                self.key = None;
+            }
             return;
         }
         for (row, right, text) in rows() {
             self.hits.extend(find(text, &needle).into_iter().map(|r| Hit { row, right, start: r.start, end: r.end }));
         }
         let was = was.filter(|_| old.as_ref().is_some_and(|k| k.layout == layout));
-        if old.map_or(String::new(), |k| k.query) != self.query {
+        if typed {
             let from = was.map_or((top, false, 0), |h| (h.row, h.right, h.start));
             let next = self.hits.partition_point(|h| (h.row, h.right, h.start) < from);
             self.current = (!self.hits.is_empty()).then_some(if next < self.hits.len() { next } else { 0 });

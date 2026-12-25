@@ -522,6 +522,100 @@ fn find_commits() {
 }
 
 #[test]
+fn find_commits_by_a_changed_text() {
+    let home = Home::new();
+    let repo = Repo::new("changed-text");
+    repo.commit("src/calc.rs", &format!("{}fn total() {{}}\n", "// filler\n".repeat(200)), "Add the sum");
+    repo.commit("src/calc.rs", &format!("{}pub fn total() {{}}\n", "// filler\n".repeat(200)), "Make it public");
+    repo.commit("src/calc.rs", "// nothing\n", "Remove the sum");
+    repo.commit("a.txt", "two\n", "Unrelated");
+    let mut app = home.open(&[&repo]);
+    app.key(Modifiers::COMMAND, Key::F);
+    app.click("Changed text");
+    app.type_text("TOTAL()");
+    app.settle();
+    app.sees("Press Enter to search");
+    app.key(Modifiers::NONE, Key::Enter);
+    app.sees("1 / 2");
+    assert!(app.has(At::Panel, "Remove the sum"), "selected the newest match");
+    app.key(Modifiers::NONE, Key::Enter);
+    app.sees("2 / 2");
+    assert!(app.has(At::Panel, "Add the sum"));
+
+    // The file opens at the text, and the search is still there afterwards.
+    app.click_at(At::Middle, "calc.rs");
+    app.sees("1 / 1");
+    assert!(app.mentions("fn total() {}"), "scrolled to it");
+    app.click("Close diff");
+    app.sees("2 / 2");
+}
+
+#[test]
+fn a_changed_text_search_can_be_changed_or_closed() {
+    let home = Home::new();
+    let repo = Repo::new("changed-text-close");
+    repo.commit("b.txt", "needle\n", "Second");
+    repo.commit("c.txt", "needle\n", "Third");
+    std::fs::remove_file(repo.dir.join("b.txt")).unwrap();
+    std::fs::remove_file(repo.dir.join("c.txt")).unwrap();
+    repo.commit("n.txt", "", "Both gone");
+    let mut app = home.open(&[&repo]);
+    app.key(Modifiers::COMMAND, Key::F);
+    app.click("Changed text");
+    app.type_text("needle");
+    app.key(Modifiers::NONE, Key::Enter);
+    app.sees("1 / 3");
+    // Several files: they are listed.
+    app.click_at(At::Middle, "2 files");
+    assert!(app.has(At::Middle, "b.txt") && app.has(At::Middle, "c.txt"));
+    app.key(Modifiers::NONE, Key::Escape);
+
+    // A commit made meanwhile is searched too.
+    repo.commit("d.txt", "needle\n", "Fourth");
+    app.refresh();
+    app.sees("1 / 4");
+
+    app.fill(At::Middle, 0, "nowhere");
+    app.settle();
+    app.sees_not("1 / 4");
+    app.sees("Press Enter to search");
+    app.key(Modifiers::NONE, Key::Enter);
+    app.sees("No matches");
+    // The same words, looked up in the commits' own details.
+    app.click("Commit info");
+    app.fill(At::Middle, 0, "third");
+    app.settle();
+    app.sees("1 / 1");
+    app.key(Modifiers::NONE, Key::Escape);
+    app.sees_not("Changed text");
+}
+
+#[test]
+fn a_changed_text_search_reports_what_git_cant_read() {
+    let home = Home::new();
+    let repo = Repo::new("changed-text-broken");
+    repo.commit("b.txt", "needle\n", "Second");
+    let blob = repo.sha("HEAD:b.txt");
+    repo.commit("b.txt", "other\n", "Third");
+    repo.commit("a.txt", "two\n", "Fourth");
+    let object = repo.dir.join(".git/objects").join(&blob[..2]).join(&blob[2..]);
+    let hidden = repo.dir.join(".git/hidden");
+    std::fs::rename(&object, &hidden).unwrap();
+    let mut app = home.open(&[&repo]);
+    app.key(Modifiers::COMMAND, Key::F);
+    app.click("Changed text");
+    app.type_text("needle");
+    app.key(Modifiers::NONE, Key::Enter);
+    app.sees("The search stopped: ");
+    app.sees_not("No matches");
+    // Enter tries again.
+    std::fs::rename(&hidden, &object).unwrap();
+    app.key(Modifiers::NONE, Key::Enter);
+    app.sees_not("The search stopped: ");
+    app.sees("1 / 2");
+}
+
+#[test]
 fn the_classic_graph_has_the_same_menus() {
     let home = Home::new();
     let repo = Repo::new("classic");
