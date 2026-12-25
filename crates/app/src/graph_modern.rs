@@ -200,7 +200,11 @@ pub(crate) fn show(
         (i, (snap.commits[i].parents.len() > 1).then_some(slot))
     });
     let mut route = None;
+    let keep_in_view = tab.keep_in_view.take();
     area.show_rows(ui, ROW_H, n, |ui, range| {
+        if let Some(row) = keep_in_view {
+            crate::arrow_keys::keep_in_view(ui, row, range.start, ROW_H);
+        }
         let cols = Cols::new(ui.available_rect_before_wrap(), graph.max_cols, widths);
         let pointer = ui.input(|i| i.pointer.hover_pos()).filter(|p| ui.clip_rect().contains(*p));
         let mut hovered_row = None;

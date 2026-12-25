@@ -1,5 +1,6 @@
 //! Tests of the app as the user sees it; `support` has the tools.
 
+mod arrow_keys;
 mod branches;
 mod commits;
 mod online;

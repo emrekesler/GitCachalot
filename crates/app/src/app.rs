@@ -41,7 +41,7 @@ use crate::move_commits::MoveCommits;
 use crate::tf;
 use crate::theme::icons;
 use crate::system;
-use crate::{graph_view, panel, rebase_guard, rows, sidebar, theme};
+use crate::{arrow_keys, graph_view, panel, rebase_guard, rows, sidebar, theme};
 
 const INITIAL_COMMITS: usize = 2000;
 const PAGE_COMMITS: usize = 200;
@@ -254,6 +254,7 @@ pub struct TabUi {
     /// Shows only the changed files whose path contains this, in the list `file_filter_list` stands for.
     pub file_filter: String,
     pub file_filter_list: u64,
+    pub file_rows: arrow_keys::FileRows,
     /// Keys of the closed sections and folders; everything is open by default (except TAGS, see `is_open`).
     pub collapsed: HashSet<String>,
     /// Content height of the left panel's sections in the previous frame (for sharing out the space).
@@ -316,6 +317,8 @@ pub struct RepoTab {
     pub diff: Option<DiffView>,
     pub conflict: Option<ConflictView>,
     pub scroll_to: Option<usize>,
+    /// Scroll the graph only as far as it takes to show this row.
+    pub keep_in_view: Option<usize>,
     pub merge_parent: Option<(Oid, usize)>,
     /// The commit search bar, while it is open.
     pub search: Option<CommitSearch>,
@@ -608,6 +611,7 @@ impl GcApp {
             diff: None,
             conflict: None,
             scroll_to: None,
+            keep_in_view: None,
             merge_parent: None,
             search: None,
             watcher: None,
@@ -2008,6 +2012,7 @@ impl GcApp {
                 let (full, split) = (self.config.ui.diff_full_file, self.config.ui.diff_split);
                 let mut dv = DiffView::new(source, path, full, split);
                 dv.ignore_ws = self.config.ui.diff_ignore_ws;
+                dv.expanded = t.diff.as_ref().is_some_and(|d| d.expanded);
                 (t.diff, t.conflict) = (Some(dv), None);
                 self.load_diff(ctx, i);
             }
@@ -3730,7 +3735,7 @@ impl eframe::App for GcApp {
                         let before = self.config.ui.graph_columns;
                         let widths = &mut self.config.ui.graph_columns;
                         if self.config.ui.classic_graph {
-                            graph_view::show(ui, &snap, tab.selected, &tab.multi, &tab.ui.summary, &mut tab.scroll_to, tab.search.as_ref(), widths, &mut self.avatars, &mut actions);
+                            graph_view::show(ui, &snap, tab.selected, &tab.multi, &tab.ui.summary, &mut tab.scroll_to, tab.keep_in_view.take(), tab.search.as_ref(), widths, &mut self.avatars, &mut actions);
                         } else {
                             graph_view::modern::show(ui, &snap, tab, widths, &mut self.avatars, &mut actions);
                         }
@@ -3756,6 +3761,9 @@ impl eframe::App for GcApp {
             painter.rect_filled(rect, 4.0, theme::c().accent.gamma_multiply(0.9));
             painter.galley(rect.min + vec2(8.0, 4.0), galley, Color32::WHITE);
             ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+        }
+        if self.dialog.is_none() {
+            actions.extend(arrow_keys::action(&ctx, &mut self.tabs[i]));
         }
         self.open_waiting_dialog(&ctx, focused);
         self.dialogs(&ctx, &mut actions);

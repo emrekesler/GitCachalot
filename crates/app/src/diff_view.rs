@@ -576,7 +576,9 @@ fn header(ui: &mut egui::Ui, dv: &mut DiffView, actions: &mut Vec<Action>) {
             } else {
                 (theme::icons::CORNERS_OUT, t("Expand diff"))
             };
-            if ui.button(icon).on_hover_text(label).clicked() {
+            let expand = ui.button(icon).on_hover_text(label);
+            crate::rows::name(&expand, label);
+            if expand.clicked() {
                 dv.expanded = !dv.expanded;
             }
             let find = tf!("Find in the lines shown ({shortcut})", shortcut = commit_search::SHORTCUT);

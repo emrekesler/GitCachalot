@@ -8,6 +8,7 @@ use eframe::egui::{self, vec2, Align, Button, Color32, Frame, Layout, Margin, Re
 use gc_git::{ignore_patterns, short, Change, Commit, CommitDetails, DiffSource, FileChange, Op, RepoSnapshot};
 
 use crate::app::{Action, Dialog, RepoTab, TabUi};
+use crate::arrow_keys::FileRows;
 use crate::avatar::{self, Avatars};
 use crate::profile::Profile;
 use crate::rows::{name, Row};
@@ -28,6 +29,7 @@ const COMMIT_SHORTCUT: &str = if cfg!(target_os = "macos") { "⌘Enter" } else {
 
 pub fn show(ui: &mut egui::Ui, tab: &mut RepoTab, snap: &RepoSnapshot, profile: &Profile, avatars: &mut Avatars, actions: &mut Vec<Action>) {
     let open = tab.diff.as_ref().map(|d| (d.source, d.path.clone()));
+    tab.ui.file_rows.clear();
     // A filter typed for one list must not quietly hide files of the next one.
     let list = list_key(tab);
     if tab.ui.file_filter_list != list {
@@ -214,11 +216,13 @@ fn wip(ui: &mut egui::Ui, st: &mut TabUi, snap: &RepoSnapshot, open: Open, profi
             }
             if open_section {
                 let source = if unstaged { DiffSource::WorkTree } else { DiffSource::Index };
+                let mut rows = std::mem::take(&mut st.file_rows);
                 let mut row = |ui: &mut egui::Ui, f: &FileChange, name: &str, depth: usize, actions: &mut Vec<Action>| {
                     let selected = open.as_ref().is_some_and(|(s, p)| *s == source && *p == f.path);
-                    file_row(ui, f, name, depth, selected, Some(unstaged), source, actions);
+                    file_row(ui, f, name, depth, selected, Some(unstaged), source, &mut rows, actions);
                 };
                 files_view(ui, files, st, key, 1, Some(unstaged), actions, &mut row);
+                st.file_rows = rows;
             }
             ui.add_space(10.0);
         }
@@ -554,11 +558,13 @@ pub fn changes(ui: &mut egui::Ui, st: &mut TabUi, files: &[FileChange], (additio
     egui::ScrollArea::vertical().id_salt("commit_files").auto_shrink(false).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         toolbar_row(ui, st, &[files], |_| {});
+        let mut rows = std::mem::take(&mut st.file_rows);
         let mut row = |ui: &mut egui::Ui, f: &FileChange, name: &str, depth: usize, actions: &mut Vec<Action>| {
             let selected = open.as_ref().is_some_and(|(s, p)| *s == source && *p == f.path);
-            file_row(ui, f, name, depth, selected, None, source, actions);
+            file_row(ui, f, name, depth, selected, None, source, &mut rows, actions);
         };
         files_view(ui, files, st, "c", 0, None, actions, &mut row);
+        st.file_rows = rows;
     });
 }
 
@@ -582,6 +588,7 @@ fn file_row(
     selected: bool,
     stage: Option<bool>,
     source: DiffSource,
+    rows: &mut FileRows,
     actions: &mut Vec<Action>,
 ) {
     let (icon, color) = change_icon(f.change);
@@ -595,6 +602,7 @@ fn file_row(
         row.text_color = theme::c().selected_text;
     }
     let r = row.show(ui).on_hover_text(&f.path);
+    rows.drawn(f, source, selected, &r);
     if r.clicked() {
         // A conflicted file opens in the resolution screen, the others in the diff.
         actions.push(if f.change == Change::Conflicted {

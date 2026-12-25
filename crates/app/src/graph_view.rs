@@ -12,6 +12,7 @@ use gc_git::{short, Commit, Oid, Op, PartialPush, RefKind, RefLabel, RepoOp, Rep
 use gc_graph::Row;
 
 use crate::app::{branch_dnd, Action, Dialog, DragBranch};
+use crate::arrow_keys;
 use crate::avatar::{self, Avatars};
 use crate::change_author;
 use crate::commit_search::CommitSearch;
@@ -188,6 +189,7 @@ pub fn show(
     // The commit summary being written in the right panel; shown in the WIP row.
     wip_summary: &str,
     scroll_to: &mut Option<usize>,
+    keep_in_view: Option<usize>,
     search: Option<&CommitSearch>,
     widths: &mut ColWidths,
     avatars: &mut Avatars,
@@ -202,6 +204,9 @@ pub fn show(
         area = area.vertical_scroll_offset(scroll_offset(row, n, ROW_H, ui.available_height()));
     }
     area.show_rows(ui, ROW_H, n, |ui, range| {
+        if let Some(row) = keep_in_view {
+            arrow_keys::keep_in_view(ui, row, range.start, ROW_H);
+        }
         for i in range.clone() {
             row(ui, snap, i, widths, selected, multi, search.is_some_and(|s| s.fades(i)), wip_summary, avatars, actions);
         }
