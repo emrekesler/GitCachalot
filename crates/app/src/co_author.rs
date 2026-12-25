@@ -207,7 +207,7 @@ fn trailers_start(lines: &[&str]) -> usize {
 
 /// Git and the hosting sites only read trailers from the last paragraph, so the line joins the trailers there or
 /// starts a paragraph of its own.
-fn add(body: &str, name: &str, email: &str) -> String {
+pub fn add(body: &str, name: &str, email: &str) -> String {
     if has(body, email) {
         return body.to_owned();
     }

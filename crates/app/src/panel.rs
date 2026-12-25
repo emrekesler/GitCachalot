@@ -796,7 +796,7 @@ fn render_dir(
 
 /// Separates the `Co-authored-by: Name <email>` lines (a git trailer, case-insensitive) from the body: (remaining
 /// body, [(name, email)]).
-fn co_authors(body: &str) -> (String, Vec<(String, String)>) {
+pub fn co_authors(body: &str) -> (String, Vec<(String, String)>) {
     const KEY: &str = "co-authored-by:";
     let (mut rest, mut found) = (Vec::new(), Vec::new());
     for line in body.lines() {
@@ -816,13 +816,13 @@ fn co_authors(body: &str) -> (String, Vec<(String, String)>) {
 /// The first line is the summary, what follows the blank line is the body.
 /// Commit message from summary and description, with a blank line between them; only the summary if the description
 /// is empty.
-fn join_message(summary: &str, body: &str) -> String {
+pub fn join_message(summary: &str, body: &str) -> String {
     if body.trim().is_empty() { summary.trim().to_owned() } else { format!("{}\n\n{}", summary.trim(), body.trim_end()) }
 }
 
 /// Boxes for editing the message of an existing commit: summary and a scrollable description.
 /// Returns whether Escape was pressed in one of them; pressed elsewhere (a search bar), it must not discard the text.
-fn edit_message(ui: &mut egui::Ui, summary: &mut String, body: &mut String) -> bool {
+pub fn edit_message(ui: &mut egui::Ui, summary: &mut String, body: &mut String) -> bool {
     let mut left = false;
     Frame::NONE.fill(theme::c().input).stroke(Stroke::new(1.0, theme::c().accent)).corner_radius(4).inner_margin(Margin::same(8)).show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -842,7 +842,7 @@ fn edit_message(ui: &mut egui::Ui, summary: &mut String, body: &mut String) -> b
     left && !egui::Popup::is_any_open(ui.ctx()) && ui.input(|i| i.key_pressed(egui::Key::Escape))
 }
 
-fn split_message(msg: &str) -> (&str, &str) {
+pub fn split_message(msg: &str) -> (&str, &str) {
     let msg = msg.trim();
     match msg.split_once('\n') {
         Some((s, b)) => (s.trim(), b.trim()),

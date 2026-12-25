@@ -24,6 +24,7 @@ use crate::gk_import::{self, GkProfile};
 use crate::revert_merge::RevertMerge;
 use crate::merge_preview::MergePreview;
 use crate::profile::{self, Config, Profile, UiState, Workspace};
+use crate::squash_merge::SquashMerge;
 use crate::remote_status::RemoteStatus;
 use crate::avatar::Avatars;
 use crate::settings::{self, Section, SettingsAction, SettingsPage};
@@ -85,6 +86,8 @@ pub enum Action {
     FindInDiff(String),
     /// Look up what reverting this merge would undo, then ask.
     StartRevertMerge(Oid),
+    /// Look up what the branch would bring into the checked-out one as a single commit, then ask for the message.
+    StartSquashMerge { name: String, remote: bool },
     /// Look up who wrote these commits, then ask for the new author.
     StartChangeAuthor(Vec<Oid>),
     /// Look up what would leave the checked-out branch from this commit on, then ask for the new branch's name.
@@ -194,6 +197,7 @@ pub enum Dialog {
     LostCommits(LostCommits),
     Containing(Containing),
     InteractiveRebase { onto: String, items: Vec<TodoItem> },
+    SquashMerge(SquashMerge),
     RevertMerge(RevertMerge),
     ApplyPatch(Arc<gc_git::PatchFile>),
     ChangeAuthor(ChangeAuthor),
@@ -372,6 +376,7 @@ enum Msg {
     Loaded { tab: u64, result: Result<Arc<RepoSnapshot>, String> },
     Details { tab: u64, id: Oid, result: Result<CommitDetails, String> },
     MultiChanges { tab: u64, ids: Vec<Oid>, result: Result<gc_git::Changes, String> },
+    SquashInfo { tab: u64, name: String, result: Result<gc_git::SquashInfo, String> },
     MergeSides { tab: u64, id: Oid, result: Result<Vec<gc_git::MergeSide>, String> },
     PatchRead { tab: u64, result: Result<gc_git::PatchFile, String> },
     AuthorInfo { tab: u64, result: Result<gc_git::AuthorChange, String> },
@@ -1414,6 +1419,15 @@ impl GcApp {
                         Err(e) => self.status = Some((e, true)),
                     }
                 }
+                Msg::SquashInfo { tab, name, result } => match result {
+                    // Not over another tab or a dialog opened in the meantime: the answer would go to the wrong place.
+                    _ if self.tab_index(tab) != Some(self.active) || self.start_active || self.dialog.is_some() => {}
+                    Ok(info) => {
+                        let me = self.tabs[self.active].snap.as_deref().map(|s| panel::co_author::my_email(self.config.profile(), s)).unwrap_or_default();
+                        self.dialog = Some((tab, Dialog::SquashMerge(SquashMerge::new(name, info, &me))));
+                    }
+                    Err(e) => self.status = Some((tr(&e).into(), true)),
+                },
                 Msg::Diff { tab, key, result } => {
                     let Some(i) = self.tab_index(tab) else { continue };
                     if let Some(dv) = self.tabs[i].diff.as_mut()
@@ -1434,6 +1448,10 @@ impl GcApp {
                     };
                     let error = result.as_ref().err().map(|e| e.message.as_str());
                     self.tabs[i].remote_status.record(&fetched, error, chrono::Utc::now().timestamp());
+                    // It stays open while git works, and after a failure, so that the message isn't lost.
+                    if matches!(op, Op::SquashMerge { .. }) && result.is_ok() && matches!(&self.dialog, Some((id, Dialog::SquashMerge(_))) if *id == tab) {
+                        self.dialog = None;
+                    }
                     match result {
                         Ok(_) => {
                             let t = &mut self.tabs[i];
@@ -1879,6 +1897,11 @@ impl GcApp {
                     t.limit += PAGE_COMMITS;
                     self.reload(ctx, i);
                 }
+            }
+            Action::StartSquashMerge { name, remote } => {
+                let (tab, path) = (t.id, t.workdir());
+                let source = format!("refs/{}/{name}", if remote { "remotes" } else { "heads" });
+                self.spawn(ctx, move || Msg::SquashInfo { tab, name, result: gc_git::squash_info(&path, &source) });
             }
             Action::LoadOlder => {
                 if !t.loading {
@@ -2825,6 +2848,7 @@ impl GcApp {
                     if is_cur(target) {
                         options.push((icons::GIT_MERGE, tf!("Merge {from} into {into}", from = s, into = t), Action::Op(Op::Merge(s.clone()))));
                         options.push((icons::ARROW_UP, tf!("Fast-forward '{cur}' to '{name}'", cur = t, name = s), Action::Op(Op::FastForward(s.clone()))));
+                        options.push((icons::GIT_MERGE, tf!("Squash merge '{name}' into '{cur}'…", name = s, cur = t), Action::StartSquashMerge { name: s.clone(), remote: source.remote }));
                         options.push((icons::GIT_BRANCH, tf!("Rebase {branch} onto {onto}", branch = t, onto = s), Action::Op(Op::Rebase(s.clone()))));
                         options.push((icons::LIST, tf!("Interactive rebase {branch} onto {onto}…", branch = t, onto = s), Action::StartInteractive(s.clone())));
                     } else if is_cur(source) {
@@ -2832,6 +2856,7 @@ impl GcApp {
                         options.push((icons::LIST, tf!("Interactive rebase {branch} onto {onto}…", branch = s, onto = t), Action::StartInteractive(t.clone())));
                         options.push((icons::GIT_MERGE, tf!("Merge {from} into {into}", from = t, into = s), Action::Op(Op::Merge(t.clone()))));
                         options.push((icons::ARROW_UP, tf!("Fast-forward '{cur}' to '{name}'", cur = s, name = t), Action::Op(Op::FastForward(t.clone()))));
+                        options.push((icons::GIT_MERGE, tf!("Squash merge '{name}' into '{cur}'…", name = t, cur = s), Action::StartSquashMerge { name: t.clone(), remote: target.remote }));
                     } else {
                         if !target.remote {
                             let op = Op::CheckoutAndMerge { target: t.clone(), source: s.clone() };
@@ -2989,6 +3014,10 @@ impl GcApp {
                 }
                 Dialog::InteractiveRebase { onto, items } => {
                     keep = interactive_rebase_dialog(ui, onto, items, actions);
+                }
+                Dialog::SquashMerge(d) => {
+                    let snap = self.tabs.iter().find(|t| t.id == tab_id).and_then(|t| t.snap.as_deref());
+                    keep = d.show(ui, snap, busy, actions);
                 }
                 Dialog::RevertMerge(r) => keep = r.show(ui, actions),
                 Dialog::ApplyPatch(patch) => {
@@ -3590,6 +3619,7 @@ fn op_label(op: &Op) -> String {
         Op::SetUpstream { branch, upstream: None } => tf!("Stop tracking: {branch}", branch),
         Op::Merge(b) => tf!("Merge {branch}", branch = b),
         Op::FastForward(b) => tf!("Fast-forward to {branch}", branch = b),
+        Op::SquashMerge { name, .. } => tf!("Squash merge {branch}", branch = name),
         Op::Rebase(b) => tf!("Rebase onto {branch}", branch = short_sha(b)),
         Op::CheckoutAndMerge { target, source } => tf!("Merge {from} into {into}", from = source, into = target),
         Op::RebaseBranch { branch, onto } => tf!("Rebase {branch} onto {onto}", branch, onto),
@@ -3679,6 +3709,7 @@ fn overlay_text(op: &Op) -> Option<&'static str> {
         Op::Checkout(_) | Op::CheckoutRemote(_) | Op::CheckoutDetached(_) | Op::CreateBranch { checkout: true, .. } | Op::StashBranch { .. } => tr("Checking out branch"),
         Op::CheckoutAndMerge { .. } | Op::Merge(_) | Op::FastForward(_) | Op::MergeContinue => tr("Merging"),
         Op::Rebase(_) | Op::RebaseBranch { .. } | Op::InteractiveRebase { .. } | Op::RebaseContinue | Op::RebaseSkip => tr("Rebasing"),
+        Op::SquashMerge { .. } => tr("Merging"),
         Op::RebaseAbort | Op::MergeAbort | Op::SequenceAbort { .. } => tr("Aborting"),
         Op::Reset { .. } => tr("Resetting"),
         Op::AddToCommit(_) | Op::ChangeAuthor { .. } => tr("Rewriting commits"),

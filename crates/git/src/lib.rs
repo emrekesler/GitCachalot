@@ -35,8 +35,10 @@ mod upstream;
 mod untrack;
 mod watch;
 mod worktree;
+mod squash_merge;
 
 pub use change_author::*;
+pub use squash_merge::{squash_info, SquashCommit, SquashInfo};
 pub use cleanup::*;
 pub use cli::*;
 pub use compare::*;

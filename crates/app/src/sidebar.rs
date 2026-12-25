@@ -781,6 +781,9 @@ pub fn branch_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, b: &Branch, actions: 
             item(ui, tf!("Preview merge into '{cur}'…", cur), Action::Dialog(Dialog::MergePreview(preview)));
         }
         item(ui, tf!("Fast-forward '{cur}' to '{name}'", cur, name), Action::Op(Op::FastForward(name.clone())));
+        if snap.head_branch.is_some() && snap.head_id.is_some() {
+            item(ui, tf!("Squash merge '{name}' into '{cur}'…", name, cur), Action::StartSquashMerge { name: name.clone(), remote: !is_local });
+        }
         item(ui, tf!("Rebase '{cur}' onto '{name}'", cur, name), Action::Op(Op::Rebase(name.clone())));
         item(ui, tf!("Interactive rebase '{cur}' onto '{name}'…", cur, name), Action::StartInteractive(name.clone()));
     } else {

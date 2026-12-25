@@ -99,6 +99,9 @@ pub enum Op {
     Merge(String),
     /// Moves forward without creating a commit; git refuses if the branches have diverged.
     FastForward(String),
+    /// Commits everything commit `source` (branch `name`) adds as one new commit on `into`, which must still be
+    /// checked out at `onto`. A conflict or a refused commit leaves everything as it was.
+    SquashMerge { source: Oid, name: String, into: String, onto: Oid, message: String },
     Rebase(String),
     /// Switches to `target` and merges `source` (drag and drop while the target isn't checked out).
     CheckoutAndMerge { target: String, source: String },
@@ -227,6 +230,7 @@ impl Op {
                 | Op::RenameBranch(_)
                 | Op::Merge(_)
                 | Op::FastForward(_)
+                | Op::SquashMerge { .. }
                 | Op::Rebase(_)
                 | Op::CheckoutAndMerge { .. }
                 | Op::RebaseBranch { .. }
@@ -387,6 +391,7 @@ pub fn run_op(repo: &Path, env: &GitEnv, op: &Op) -> Result<String, OpError> {
         Op::SetUpstream { branch, upstream } => crate::upstream::set_upstream(repo, env, branch, upstream.as_deref()),
         Op::Merge(b) => git(&["merge", "--no-ff", "--no-edit", b]),
         Op::FastForward(b) => git(&["merge", "--ff-only", b]),
+        Op::SquashMerge { source, name: _, into, onto, message } => crate::squash_merge::squash_merge(repo, env, *source, into, *onto, message),
         Op::Rebase(b) => rebased(git(&["rebase", "--autostash", b])?),
         Op::CheckoutAndMerge { target, source } => {
             switch(repo, env, &[target])?;

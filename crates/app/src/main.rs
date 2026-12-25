@@ -30,6 +30,7 @@ mod remote_status;
 mod rows;
 mod settings;
 mod sidebar;
+mod squash_merge;
 mod start_page;
 mod system;
 mod theme;

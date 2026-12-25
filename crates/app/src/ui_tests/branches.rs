@@ -120,6 +120,109 @@ fn drop_a_branch_on_another() {
 }
 
 #[test]
+fn a_branch_can_be_squash_merged() {
+    let home = Home::new();
+    let repo = two_branches("squash-merge");
+    repo.git(&["switch", "-q", "feature/login"]);
+    repo.write("form.txt", "form\n");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-q", "--author=Ada <ada@example.com>", "-m", "Add form"]);
+    repo.git(&["switch", "-q", "main"]);
+    let (main, login) = (repo.sha("main"), repo.sha("feature/login"));
+    let mut app = home.open(&[&repo]);
+
+    app.menu(At::Sidebar, "login", &["Squash merge 'feature/login' into 'main'…"]);
+    app.sees("Commits: 2, changed files: 2");
+    app.click("Cancel");
+    assert_eq!((repo.sha("main"), repo.status()), (main.clone(), String::new()));
+
+    app.menu(At::Sidebar, "login", &["Squash merge 'feature/login' into 'main'…"]);
+    app.fill(At::Middle, 0, " ");
+    assert!(!app.item(At::Middle, "Squash and commit").enabled);
+    app.fill(At::Middle, 0, "Login page");
+    app.click("Squash and commit");
+    app.done("Squash merge feature/login done");
+    app.sees_not("Message of the new commit");
+    assert_eq!(repo.git(&["log", "-1", "--format=%P %B"]), format!("{main} Login page\n\n- Add login\n- Add form\n\nCo-authored-by: Ada <ada@example.com>"));
+    assert_eq!((repo.sha("feature/login"), repo.status()), (login, String::new()));
+    app.undo();
+    assert_eq!(repo.sha("main"), main);
+    app.redo();
+    assert_eq!(repo.log("main")[0], "Login page");
+
+    // Git doesn't know the branch is merged; there is only nothing left to commit.
+    app.menu(At::Sidebar, "login", &["Squash merge 'feature/login' into 'main'…"]);
+    app.click("Squash and commit");
+    app.failed("Nothing to merge");
+}
+
+#[test]
+fn a_failed_squash_merge_changes_nothing_and_keeps_the_message() {
+    let home = Home::new();
+    let repo = two_branches("squash-merge-conflict");
+    repo.commit("login.txt", "ours\n", "Our login");
+    repo.write("b.txt", "staged\n");
+    repo.git(&["add", "b.txt"]);
+    let main = repo.sha("main");
+    let mut app = home.open(&[&repo]);
+    app.menu(At::Sidebar, "login", &["Squash merge 'feature/login' into 'main'…"]);
+    app.sees("Your staged changes would end up in the new commit.");
+    assert!(!app.item(At::Middle, "Squash and commit").enabled);
+
+    // The warning goes away with the staged change.
+    repo.git(&["reset", "-q", "--hard"]);
+    app.refresh();
+    app.sees_not("Your staged changes would end up");
+    app.fill(At::Middle, 0, "Written with care");
+    app.click("Squash and commit");
+    app.failed("these files conflict");
+    app.sees("login.txt");
+    assert!(app.has(At::Middle, "Written with care"));
+    assert_eq!((repo.sha("main"), repo.status(), repo.read("login.txt")), (main, String::new(), "ours\n".into()));
+
+    // The checked-out branch moves while the dialog is open.
+    repo.git(&["switch", "-qc", "other"]);
+    app.refresh();
+    app.sees("The checked-out branch has changed since this window was opened.");
+    assert!(!app.item(At::Middle, "Squash and commit").enabled);
+}
+
+#[test]
+fn a_merged_branch_or_a_merge_in_progress_opens_no_squash_dialog() {
+    let home = Home::new();
+    let repo = two_branches("squash-merge-refused");
+    repo.git(&["branch", "old", "main~1"]);
+    let mut app = home.open(&[&repo]);
+    app.menu(At::Sidebar, "old", &["Squash merge 'old' into 'main'…"]);
+    app.failed("Nothing to merge");
+    app.sees_not("Message of the new commit");
+    repo.commit("login.txt", "ours\n", "Our login");
+    repo.try_git(&["merge", "feature/login"]).unwrap_err();
+    app.refresh();
+    app.menu(At::Sidebar, "login", &["Squash merge 'feature/login' into 'main'…"]);
+    app.failed("Resolve the conflicts or finish the operation in progress first.");
+    app.sees_not("Message of the new commit");
+}
+
+#[test]
+fn a_dropped_branch_can_be_squash_merged() {
+    let home = Home::new();
+    let repo = two_branches("squash-merge-drag");
+    let mut app = home.open(&[&repo]);
+    let (login, main) = (app.item(At::Sidebar, "login").rect.center(), app.item(At::Sidebar, "main").rect.center());
+    // The checked-out branch receives the changes, whichever of the two is dragged.
+    app.drag(main, login);
+    app.click("Squash merge 'feature/login' into 'main'…");
+    app.sees("Message of the new commit");
+    app.click("Cancel");
+    app.drag(login, main);
+    app.click("Squash merge 'feature/login' into 'main'…");
+    app.click("Squash and commit");
+    // The only commit keeps its message.
+    assert_eq!(repo.log("main"), ["Add login", "Second", "First"]);
+}
+
+#[test]
 fn undo_refuses_after_a_change_from_outside() {
     let home = Home::new();
     let repo = two_branches("undo");

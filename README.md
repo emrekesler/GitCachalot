@@ -67,6 +67,7 @@ Open a file from the selected commit to compare both versions side by side. Here
 - **Rebase suggestions** — a branch that fell behind the one it came from gets a rebase offered, also when you are about to merge that branch into it; before a rebase rewrites a branch others work on, you see who they are and what they should do.
 - **Merge preview** — see which files would conflict, and which uncommitted changes are in the way, before you merge a branch.
 - **Interactive rebase** — reorder, pick, reword, edit, squash, fixup and drop commits visually.
+- **Squash merge** — bring a branch in as one new commit; its commits are listed in the message and their authors stay credited.
 - **Merge conflict resolution** — side-by-side ours / theirs view with line numbers, per-conflict choices and an editable result; conflicted files are grouped at the top of the changes panel.
 - **Co-authors** — credit the people you worked with: pick them from the repository's authors and they are added to the commit message.
 - **Reuse a commit message** — pick one of your recent messages below the commit box, even one that an undo or an amend took out of the history.
