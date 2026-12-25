@@ -17,6 +17,7 @@ use crate::change_author;
 use crate::commit_search::CommitSearch;
 use crate::hosting;
 use crate::i18n::t;
+use crate::patch;
 use crate::tf;
 use crate::theme::{self, icons};
 use crate::sidebar;
@@ -794,6 +795,7 @@ fn commit_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, c: &Commit, actions: &mut
     ui.separator();
     item(ui, t("Copy SHA").into(), Action::Copy(sha));
     web_items(ui, snap, c.id, actions);
+    patch::save_item(ui, t("Save as patch…").into(), vec![c.id], c.parents.len() > 1, actions);
 }
 
 /// The commit's page on GitHub or Bitbucket; nothing when no remote is hosted there.
@@ -845,6 +847,8 @@ fn multi_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, multi: &[Oid], actions: &m
         actions.push(Action::Copy(multi.iter().rev().map(Oid::to_string).collect::<Vec<_>>().join("\n")));
         ui.close();
     }
+    let ids = commits.iter().rev().map(|c| c.id).collect();
+    patch::save_item(ui, tf!("Save {n} commits as patch…", n), ids, commits.iter().any(|c| c.parents.len() > 1), actions);
 }
 
 /// The shortest first-parent chain back from HEAD that contains all of `set` (HEAD first). `set` must be consecutive

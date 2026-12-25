@@ -8,6 +8,7 @@ use gc_git::{Branch, Oid, Op, RefKind, RepoSnapshot};
 
 use crate::app::{branch_dnd, Action, Dialog, DragBranch, DragSection, TabUi, TAGS_SECTION};
 use crate::compare;
+use crate::patch;
 use crate::remote_status::Failing;
 use crate::rows::Row;
 use crate::theme::{self, icons};
@@ -169,6 +170,7 @@ pub fn show(ui: &mut egui::Ui, snap: &RepoSnapshot, prs: &[PullRequest], prs_err
             header.context_menu(|ui| {
                 cleanup_item(ui, snap, actions);
                 lost_commits_item(ui, actions);
+                patch::open_item(ui, actions);
             });
         }
         if let Some(n) = open.iter().position(|&o| o == i) {
@@ -823,6 +825,9 @@ pub fn branch_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, b: &Branch, actions: 
     if is_local {
         cleanup_item(ui, snap, actions);
         lost_commits_item(ui, actions);
+    }
+    if b.is_head {
+        patch::open_item(ui, actions);
     }
     if let Some((remote, branch)) = remote_of(snap.remotes.iter().map(|(n, _)| n.as_str()), b)
         && ui.button(tf!("Delete from '{remote}'…", remote)).clicked()

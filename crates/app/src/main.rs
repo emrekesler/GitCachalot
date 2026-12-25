@@ -20,6 +20,7 @@ mod rebase_guard;
 mod graph_view;
 mod oauth;
 mod panel;
+mod patch;
 mod revert_merge;
 mod profile;
 mod remote_status;

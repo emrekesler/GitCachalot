@@ -71,6 +71,7 @@ Open a file from the selected commit to compare both versions side by side. Here
 - **Change the author** — committed with the wrong profile? Give one or several commits the right name and email; your files stay as they are.
 - **Restore a file** — bring back a single file as it was in any commit, or just before it.
 - **Discard all changes** — from the WIP row or the changes panel, with an optional backup in the stash list.
+- **Patch files** — save one or several commits as a patch, and see what is in a patch or diff file before you apply it.
 - **Ignore files** — add an untracked file, its extension or its folder to `.gitignore` from the file menu.
 - **Stage by folder** — stage, unstage or discard everything in a folder from the file tree.
 - **Diff viewer** — split and inline views, syntax highlighting, full-file view, an ignore-whitespace toggle, blame and file history.

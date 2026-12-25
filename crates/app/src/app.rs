@@ -78,6 +78,10 @@ pub enum Action {
     /// Look up who wrote these commits, then ask for the new author.
     StartChangeAuthor(Vec<Oid>),
     StartInteractive(String),
+    /// Ask where to save these commits (oldest first) as a patch file.
+    SavePatch(Vec<Oid>),
+    /// Ask for a patch file, then show what is in it.
+    OpenPatch,
     /// Open the "Lost commits" dialog and start looking for them.
     FindLostCommits,
     /// Load what a lost line of work changes, for that dialog.
@@ -169,6 +173,7 @@ pub enum Dialog {
     LostCommits(LostCommits),
     InteractiveRebase { onto: String, items: Vec<TodoItem> },
     RevertMerge(RevertMerge),
+    ApplyPatch(Arc<gc_git::PatchFile>),
     ChangeAuthor(ChangeAuthor),
     CreatePr { head: String, base: String, title: String, body: String, sending: bool },
     /// A new (`edit: None`) or an existing workspace; unless `all_profiles`, it is visible only in the active
@@ -334,6 +339,7 @@ enum Msg {
     Details { tab: u64, id: Oid, result: Result<CommitDetails, String> },
     MultiChanges { tab: u64, ids: Vec<Oid>, result: Result<gc_git::Changes, String> },
     MergeSides { tab: u64, id: Oid, result: Result<Vec<gc_git::MergeSide>, String> },
+    PatchRead { tab: u64, result: Result<gc_git::PatchFile, String> },
     AuthorInfo { tab: u64, result: Result<gc_git::AuthorChange, String> },
     Compared { tab: u64, ids: (Oid, Oid), result: Result<gc_git::Comparison, String> },
     Diff { tab: u64, key: (DiffSource, String, bool, bool), result: Result<(FileDiff, crate::highlight::Highlight), String> },
@@ -1317,6 +1323,15 @@ impl GcApp {
                     Ok(sides) => self.dialog = Some((tab, Dialog::RevertMerge(RevertMerge::new(id, sides)))),
                     Err(e) => self.status = Some((tr(&e).into(), true)),
                 },
+                Msg::PatchRead { tab, result } => match result {
+                    // Waits until its tab is on screen and no other dialog is open.
+                    Ok(patch) => {
+                        if let Some(i) = self.tab_index(tab) {
+                            self.tabs[i].question = Some(Dialog::ApplyPatch(Arc::new(patch)));
+                        }
+                    }
+                    Err(e) => self.status = Some((tr_error(&e), true)),
+                },
                 Msg::AuthorInfo { tab, result } => match result {
                     // Not over another tab or a dialog opened in the meantime: the answer would go to the wrong place.
                     _ if self.tab_index(tab) != Some(self.active) || self.start_active || self.dialog.is_some() => {}
@@ -1788,6 +1803,18 @@ impl GcApp {
             Action::StartRevertMerge(id) => {
                 let (tab, path) = (t.id, t.workdir());
                 self.spawn(ctx, move || Msg::MergeSides { tab, id, result: gc_git::merge_sides(&path, id) });
+            }
+            Action::SavePatch(ids) => {
+                let summary = t.snap.as_deref().and_then(|s| Some(s.commits[*s.index_of.get(ids.first()?)?].summary.as_str())).unwrap_or_default();
+                if let Some(to) = system::save_patch(tr("Save as patch"), &crate::patch::file_name(&ids, summary)) {
+                    self.start_op(ctx, i, Op::SavePatch { ids, to });
+                }
+            }
+            Action::OpenPatch => {
+                let Some(file) = system::pick_patch(tr("Choose a patch file")) else { return };
+                let env = self.git_env();
+                let (tab, path) = (self.tabs[i].id, self.tabs[i].workdir());
+                self.spawn(ctx, move || Msg::PatchRead { tab, result: gc_git::read_patch(&path, &env, &file) });
             }
             Action::StartChangeAuthor(ids) => {
                 let env = self.git_env();
@@ -2794,6 +2821,10 @@ impl GcApp {
                     keep = interactive_rebase_dialog(ui, onto, items, actions);
                 }
                 Dialog::RevertMerge(r) => keep = r.show(ui, actions),
+                Dialog::ApplyPatch(patch) => {
+                    let snap = self.tabs.iter().find(|t| t.id == tab_id).and_then(|t| t.snap.as_deref());
+                    keep = crate::patch::show(ui, patch, snap, actions);
+                }
                 Dialog::ChangeAuthor(d) => keep = d.show(ui, actions),
                 Dialog::CreatePr { head, base, title, body, sending } => {
                     dialog::head(ui, icons::GIT_PULL_REQUEST, tr("Create pull request"), Some(&format!("{head}  →  {base}")));
@@ -3408,6 +3439,8 @@ fn op_label(op: &Op) -> String {
         }
         Op::Stage(_) | Op::StageAll | Op::ApplyPatch { cached: true, reverse: false, .. } => tr("Stage").into(),
         Op::Unstage(_) | Op::UnstageAll | Op::ApplyPatch { cached: true, .. } => tr("Unstage").into(),
+        Op::SavePatch { to, .. } => tf!("Save patch: {name}", name = to.file_name().unwrap_or_default().to_string_lossy()),
+        Op::ApplyPatchFile(patch) => tf!("Apply patch: {name}", name = patch.name),
         Op::TakeSide { ours: true, .. } => tr("Took ours").into(),
         Op::TakeSide { .. } => tr("Took theirs").into(),
         Op::ApplyPatch { .. } | Op::Discard { .. } | Op::DiscardFiles { .. } => tr("Discard").into(),
@@ -3478,6 +3511,7 @@ fn overlay_text(op: &Op) -> Option<&'static str> {
         Op::Restore { undo: true, .. } | Op::RestoreRename { undo: true, .. } => tr("Undoing"),
         Op::Restore { undo: false, .. } | Op::RestoreRename { undo: false, .. } => tr("Redoing"),
         Op::StashPop(..) | Op::StashApply(..) => tr("Applying stash"),
+        Op::ApplyPatchFile(_) => tr("Applying patch"),
         Op::AddWorktree { .. } => tr("Creating worktree"),
         Op::RemoveWorktree { .. } => tr("Removing worktree"),
         _ => return None,

@@ -72,21 +72,27 @@ impl GitEnv {
 }
 
 /// Runs it while reading stdout and stderr together (so a full pipe can't cause a deadlock).
-pub fn run(mut cmd: Command, input: Option<&[u8]>) -> std::io::Result<Output> {
-    cmd.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = cmd.spawn()?;
-    if let (Some(data), Some(mut stdin)) = (input, child.stdin.take()) {
-        // For small inputs (a commit message); git stops reading when stdin is closed.
-        stdin.write_all(data)?;
-    }
-    let out = child.wait_with_output()?;
+pub fn run(cmd: Command, input: Option<&[u8]>) -> std::io::Result<Output> {
+    let out = run_raw(cmd, input)?;
     Ok(Output {
         ok: out.status.success(),
         stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
         stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
     })
+}
+
+/// As `run`, with the output as git wrote it.
+pub(crate) fn run_raw(mut cmd: Command, input: Option<&[u8]>) -> std::io::Result<std::process::Output> {
+    cmd.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn()?;
+    if let (Some(data), Some(mut stdin)) = (input, child.stdin.take()) {
+        // For small inputs (a commit message) and commands that read everything first (a patch); git stops reading
+        // when stdin is closed.
+        stdin.write_all(data)?;
+    }
+    child.wait_with_output()
 }
 
 pub fn slash(p: &Path) -> String {

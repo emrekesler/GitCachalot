@@ -39,6 +39,16 @@ mod real {
         rfd::FileDialog::new().set_title(title).set_directory(start).pick_file()
     }
 
+    /// Starts in the folder the system remembers from last time.
+    pub fn pick_patch(title: &str) -> Option<PathBuf> {
+        rfd::FileDialog::new().set_title(title).pick_file()
+    }
+
+    /// Where to save a patch; the system asks before a file is replaced.
+    pub fn save_patch(title: &str, name: &str) -> Option<PathBuf> {
+        rfd::FileDialog::new().set_title(title).set_file_name(name).add_filter("Patch", &["patch"]).save_file()
+    }
+
     /// Opens an address, file or folder with the system's default app, without a shell parsing it.
     pub fn open(target: &str) -> Result<(), String> {
         #[cfg(windows)]
@@ -133,6 +143,16 @@ mod fake {
 
     pub fn pick_file(_title: &str, _start: &Path) -> Option<PathBuf> {
         state().picks.pop_front()
+    }
+
+    pub fn pick_patch(_title: &str) -> Option<PathBuf> {
+        state().picks.pop_front()
+    }
+
+    /// A folder as the answer keeps the suggested name.
+    pub fn save_patch(_title: &str, name: &str) -> Option<PathBuf> {
+        let to = state().picks.pop_front()?;
+        Some(if to.is_dir() { to.join(name) } else { to })
     }
 
     pub fn open(target: &str) -> Result<(), String> {

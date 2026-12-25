@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use git2::{BranchType, Oid, Repository, RepositoryState};
 
@@ -124,6 +125,10 @@ pub enum Op {
     TakeSide { path: String, ours: bool },
     /// Apply a partial patch: `cached` to the index, `reverse` to take it back (unstage/discard).
     ApplyPatch { patch: String, cached: bool, reverse: bool },
+    /// Writes these commits (oldest first) to the file `to`; the repository stays as it is.
+    SavePatch { ids: Vec<Oid>, to: PathBuf },
+    /// Adds the commits of a patch file to the checked-out branch; a plain diff only changes the files.
+    ApplyPatchFile(Arc<crate::PatchFile>),
     /// Discard the unstaged changes in the file; an untracked file is deleted.
     Discard { path: String, untracked: bool },
     /// Same as `Discard` for exactly these files (a folder): `tracked` go back to their staged or committed version.
@@ -201,6 +206,9 @@ pub fn ref_state(path: &Path) -> Option<RefState> {
 impl Op {
     /// Operations that can go into the Undo list (those that only change refs).
     pub fn undoable(&self) -> bool {
+        if let Op::ApplyPatchFile(patch) = self {
+            return !patch.commits.is_empty();
+        }
         matches!(
             self,
             Op::Commit { .. }
@@ -421,6 +429,8 @@ pub fn run_op(repo: &Path, env: &GitEnv, op: &Op) -> Result<String, OpError> {
             }
             self::git(repo, env, false, &args, &[], Some(patch.as_bytes()))
         }
+        Op::SavePatch { ids, to } => crate::patch_file::save_patch(repo, env, ids, to),
+        Op::ApplyPatchFile(patch) => crate::patch_file::apply_patch(repo, env, patch),
         Op::Discard { path, untracked } => {
             let file = std::slice::from_ref(path);
             let (tracked, untracked): (&[String], &[String]) = if *untracked { (&[], file) } else { (file, &[]) };

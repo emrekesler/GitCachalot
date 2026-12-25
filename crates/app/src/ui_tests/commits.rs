@@ -494,3 +494,106 @@ fn change_the_author() {
     app.undo();
     assert_eq!(authors(), "Other wrong wrong Tester");
 }
+
+#[test]
+fn commits_travel_as_a_patch_file() {
+    let home = Home::new();
+    let folder = home.path();
+    let repo = Repo::new("patch");
+    repo.commit("b.txt", "b\n", "Add b");
+    repo.commit("a.txt", "two\n", "Change a");
+    repo.git(&["switch", "-qc", "side", "HEAD~2"]);
+    repo.commit("s.txt", "s\n", "Side work");
+    repo.git(&["switch", "-q", "main"]);
+    repo.git(&["merge", "-q", "--no-ff", "-m", "Merge side", "side"]);
+    let other = Repo::new("patch-other");
+    let mut app = home.open(&[&repo, &other]);
+    let answer = |path: &std::path::Path| crate::system::state().picks.push_back(path.to_owned());
+
+    // No answer is a cancelled file picker.
+    app.menu(At::Middle, "Change a", &["Save as patch…"]);
+    assert!(!std::fs::read_dir(&folder).unwrap().flatten().any(|e| e.path().extension().is_some_and(|x| x == "patch")));
+    let sha = repo.sha("main~1");
+    answer(&folder);
+    app.menu(At::Middle, "Change a", &["Save as patch…"]);
+    app.done(&format!("Save patch: {}-Change-a.patch done", &sha[..7]));
+    assert!(folder.join(format!("{}-Change-a.patch", &sha[..7])).exists());
+
+    let file = folder.join("two.patch");
+    answer(&file);
+    app.click_at(At::Middle, "Change a");
+    app.click_with(At::Middle, "Add b", Modifiers::COMMAND);
+    app.menu(At::Middle, "Add b", &["Save 2 commits as patch…"]);
+    app.done("Save patch: two.patch done");
+
+    app.click_at(At::Middle, "Merge side");
+    let row = app.item(At::Middle, "Merge side").rect.center();
+    app.menu_pos(row, &[]);
+    assert!(!app.item(At::Any, "Save as patch…").enabled, "a merge can't be a patch");
+    app.key(Modifiers::NONE, Key::Escape);
+
+    app.click("patch-other");
+    answer(&file);
+    app.menu(At::Sidebar, "LOCAL", &["Apply patch file…"]);
+    app.wait("the preview", |a| a.has(At::Middle, "Apply two.patch?"));
+    app.sees("These commits are added to 'main'");
+    assert!(app.has(At::Middle, "Add b  ·  Tester") && app.has(At::Middle, "Change a  ·  Tester"));
+    app.sees("Changed files: 2");
+    app.click("Cancel");
+    assert_eq!(other.log("main"), ["First"]);
+
+    answer(&file);
+    app.menu(At::Sidebar, "main", &["Apply patch file…"]);
+    app.wait("the preview", |a| a.has(At::Middle, "Apply two.patch?"));
+    app.click("Apply patch");
+    app.done("Apply patch: two.patch done");
+    assert_eq!(other.log("main"), ["Change a", "Add b", "First"]);
+    app.undo();
+    assert_eq!((other.log("main"), other.status()), (vec!["First".to_owned()], String::new()));
+}
+
+#[test]
+fn a_patch_that_cannot_be_applied_says_why() {
+    let home = Home::new();
+    let folder = home.path();
+    let repo = Repo::new("patch-refused");
+    repo.commit("a.txt", "two\n", "Change a");
+    let mail = repo.git(&["format-patch", "--stdout", "-1"]) + "\n";
+    let diff = repo.git(&["diff", "HEAD~1"]) + "\n";
+    repo.git(&["reset", "-q", "--hard", "HEAD~1"]);
+    for (name, text) in [("mail.patch", mail.as_str()), ("plain.diff", &diff), ("notes.txt", "hello\n")] {
+        std::fs::write(folder.join(name), text).unwrap();
+    }
+    let mut app = home.open(&[&repo]);
+    let pick = |app: &mut super::support::App, name: &str| {
+        crate::system::state().picks.push_back(folder.join(name));
+        app.menu(At::Sidebar, "LOCAL", &["Apply patch file…"]);
+    };
+    pick(&mut app, "notes.txt");
+    app.wait("the error", |a| a.state().status().is_some_and(|s| s.1));
+    app.failed("Git can't read a patch from this file.");
+    app.wait_out_notification();
+
+    // A plain diff goes to the working directory.
+    pick(&mut app, "plain.diff");
+    app.wait("the preview", |a| a.has(At::Middle, "Apply plain.diff?"));
+    app.sees("nothing is committed");
+    app.click("Apply patch");
+    app.done("Apply patch: plain.diff done");
+    assert_eq!((repo.read("a.txt").as_str(), repo.log("main").len()), ("two\n", 1));
+
+    // Commits need a clean working directory.
+    pick(&mut app, "mail.patch");
+    app.wait("the preview", |a| a.has(At::Middle, "Apply mail.patch?"));
+    app.sees("commit or stash them first");
+    assert!(!app.item(At::Middle, "Apply patch").enabled);
+    app.click("Cancel");
+
+    repo.commit("a.txt", "something else\n", "Ours");
+    app.refresh();
+    pick(&mut app, "mail.patch");
+    app.wait("the preview", |a| a.has(At::Middle, "Apply mail.patch?"));
+    app.click("Apply patch");
+    app.failed("git couldn't apply the patch");
+    assert_eq!((repo.log("main").as_slice(), repo.status().as_str()), (["Ours".to_owned(), "First".to_owned()].as_slice(), ""));
+}
