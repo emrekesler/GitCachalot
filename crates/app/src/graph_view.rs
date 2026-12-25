@@ -8,7 +8,7 @@ pub(crate) mod modern;
 
 use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Painter, Pos2, Rect, Sense, Stroke, StrokeKind};
 use eframe::epaint::text::{LayoutJob, TextWrapping};
-use gc_git::{short, Commit, Oid, Op, RefKind, RefLabel, RepoOp, RepoSnapshot, ResetMode, TodoAction, TodoItem};
+use gc_git::{short, Commit, Oid, Op, PartialPush, RefKind, RefLabel, RepoOp, RepoSnapshot, ResetMode, TodoAction, TodoItem};
 use gc_graph::Row;
 
 use crate::app::{branch_dnd, Action, Dialog, DragBranch};
@@ -787,6 +787,7 @@ fn commit_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, c: &Commit, actions: &mut
     change_author::menu_item(ui, snap, &[c.id], actions);
     move_commits::menu_item(ui, snap, c.id, actions);
     ui.separator();
+    push_item(ui, snap, c.id, actions);
 
     let mut item = |ui: &mut egui::Ui, text: String, a: Action| {
         if ui.button(text).clicked() {
@@ -801,6 +802,27 @@ fn commit_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, c: &Commit, actions: &mut
     item(ui, t("Copy SHA").into(), Action::Copy(sha));
     web_items(ui, snap, c.id, actions);
     patch::save_item(ui, t("Save as patch…").into(), vec![c.id], c.parents.len() > 1, actions);
+}
+
+/// Pushes the checked-out branch only up to this commit; nothing when there is nothing to push that way.
+fn push_item(ui: &mut egui::Ui, snap: &RepoSnapshot, id: Oid, actions: &mut Vec<Action>) {
+    let Some(b) = snap.current_branch() else { return };
+    // Reads the history, so it is worked out once per menu and not on every frame.
+    let tips: Vec<_> = snap.branches.iter().filter(|b| b.remote.is_some()).map(|b| b.target).collect();
+    let key = egui::Id::unique(("push up to", id, &b.name, b.target, &b.upstream, &snap.remotes, tips));
+    let plan = ui.data_mut(|d| d.get_temp_mut_or_insert_with(key, || gc_git::partial_push(&snap.workdir, &b.name, id).map_err(|e| e.message().to_owned())).clone());
+    let Some(plan) = plan.transpose() else { return };
+    let ready = matches!(plan, Ok(PartialPush::Ready { .. }));
+    let r = ui.add_enabled(ready, egui::Button::new(t("Push up to this commit")));
+    let r = match plan {
+        Ok(PartialPush::Ready { to, commits }) => r.on_hover_text(tf!("Commits that go to {to}: {n}. The later ones stay on this computer.", n = commits, to)),
+        Ok(PartialPush::Blocked(why)) => r.on_disabled_hover_text(t(why)),
+        Err(e) => r.on_disabled_hover_text(e),
+    };
+    if r.clicked() {
+        actions.push(Action::Op(Op::PushUpTo { branch: b.name.clone(), id }));
+        ui.close();
+    }
 }
 
 /// The commit's page on GitHub or Bitbucket; nothing when no remote is hosted there.

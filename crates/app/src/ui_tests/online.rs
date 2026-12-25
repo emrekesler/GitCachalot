@@ -1,6 +1,6 @@
 //! Remotes, and GitHub and Bitbucket Cloud against the stand-in server: no account or network needed.
 
-use eframe::egui;
+use eframe::egui::{Key, Modifiers};
 
 use super::server::{Server, BITBUCKET_TOKEN, GITHUB_TOKEN, OAUTH_TOKENS};
 use super::support::{At, App, Home, Repo};
@@ -369,7 +369,7 @@ fn check_out_pull_requests() {
     // On the branch there is nothing to check out any more; Pull brings what is new.
     app.menu(At::Sidebar, "#8 Fix a typo", &[]);
     assert!(!app.has(At::Any, "Checkout pr/8"));
-    app.key(egui::Modifiers::NONE, egui::Key::Escape);
+    app.key(Modifiers::NONE, Key::Escape);
     colleague.commit("f.txt", "g\n", "Follow-up");
     publish();
     app.click_at(At::Toolbar, "Pull");
@@ -411,4 +411,51 @@ fn a_bitbucket_pull_request_from_a_deleted_fork() {
     app.wait("the list", |a| a.has(At::Sidebar, "#4 Lost"));
     app.menu(At::Sidebar, "#4 Lost", &[]);
     assert!(!app.item(At::Any, "Checkout pr/4").enabled);
+}
+
+#[test]
+fn push_a_branch_only_up_to_a_commit() {
+    let home = Home::new();
+    let repo = Repo::new("upto").with_origin();
+    let colleague = repo.colleague();
+    repo.commit("b.txt", "b\n", "Finished");
+    repo.commit("c.txt", "c\n", "Half done");
+    repo.commit("d.txt", "d\n", "Just started");
+    let on_server = || repo.git(&["ls-remote", "origin", "main"])[..40].to_owned();
+    let mut app = home.open(&[&repo]);
+
+    // Already pushed, and the tip of the branch: nothing to offer.
+    for commit in ["First", "Just started"] {
+        app.menu(At::Middle, commit, &[]);
+        app.sees("Copy SHA");
+        app.sees_not("Push up to this commit");
+        app.key(Modifiers::NONE, Key::Escape);
+    }
+
+    // Leaving the menu pushes nothing.
+    app.menu(At::Middle, "Finished", &[]);
+    app.hover(At::Any, "Push up to this commit");
+    app.wait("the hint", |a| a.mentions("Commits that go to origin/main: 1."));
+    app.key(Modifiers::NONE, Key::Escape);
+    assert_eq!(on_server(), repo.sha("main~3"));
+
+    app.menu(At::Middle, "Finished", &["Push up to this commit"]);
+    app.done("Push up to");
+    assert_eq!(on_server(), repo.sha("main~2"));
+    assert_eq!(repo.log("main"), ["Just started", "Half done", "Finished", "First"]);
+
+    // Someone else pushed: refused, first by the server and after a fetch already in the menu.
+    colleague.git(&["pull", "-q"]);
+    colleague.commit("e.txt", "e\n", "Theirs");
+    colleague.git(&["push", "-q"]);
+    app.menu(At::Middle, "Half done", &["Push up to this commit"]);
+    app.failed("aren't in this commit's history");
+    app.sees_not("Push rejected");
+    repo.git(&["fetch", "-q"]);
+    app.refresh();
+    app.menu(At::Middle, "Half done", &[]);
+    assert!(!app.item(At::Any, "Push up to this commit").enabled);
+    app.hover(At::Any, "Push up to this commit");
+    app.wait("the reason", |a| a.mentions("Pull first, or pick a later commit."));
+    assert_eq!(on_server(), colleague.sha("main"));
 }

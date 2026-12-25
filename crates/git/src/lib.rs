@@ -62,6 +62,7 @@ pub use revert_merge::{merge_sides, MergeSide};
 pub use since::{changes_since, history_start};
 pub use snapshot::*;
 pub use text_search::*;
+pub use sync::{partial_push, PartialPush};
 pub use upstream::{configured_upstream, Upstream};
 pub use untrack::{untrack_info, UntrackInfo};
 pub use watch::*;

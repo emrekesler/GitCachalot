@@ -78,6 +78,8 @@ pub enum Op {
     UpdateBranch(String),
     /// Pushes a local branch that isn't checked out; never forces.
     PushBranch(String),
+    /// Pushes a local branch only up to its commit `id`; never forces.
+    PushUpTo { branch: String, id: Oid },
     Checkout(String),
     CheckoutRemote(String),
     /// Fetches `head` (a full ref) from `source` (a remote or a URL) and switches to it as the local `branch`, which
@@ -297,7 +299,7 @@ fn restore(repo: &Path, env: &GitEnv, to: &RefState, soft: bool) -> Result<Strin
 
 impl Op {
     pub fn network(&self) -> bool {
-        matches!(self, Op::CheckoutPullRequest { .. } | Op::Fetch | Op::FetchRemote(_) | Op::Pull { .. } | Op::Push { .. } | Op::UpdateBranch(_) | Op::PushBranch(_) | Op::PushTag { .. } | Op::DeleteTag { remote: Some(_), .. } | Op::DeleteRemoteBranch { .. })
+        matches!(self, Op::CheckoutPullRequest { .. } | Op::Fetch | Op::FetchRemote(_) | Op::Pull { .. } | Op::Push { .. } | Op::UpdateBranch(_) | Op::PushBranch(_) | Op::PushUpTo { .. } | Op::PushTag { .. } | Op::DeleteTag { remote: Some(_), .. } | Op::DeleteRemoteBranch { .. })
     }
 }
 
@@ -355,6 +357,7 @@ pub fn run_op(repo: &Path, env: &GitEnv, op: &Op) -> Result<String, OpError> {
         }
         Op::UpdateBranch(b) => crate::sync::update_branch(repo, env, b),
         Op::PushBranch(b) => crate::sync::push_branch(repo, env, b),
+        Op::PushUpTo { branch, id } => crate::sync::push_up_to(repo, env, branch, *id),
         Op::Checkout(b) => switch(repo, env, &[b]),
         Op::CheckoutRemote(b) => switch(repo, env, &["--track", b]),
         Op::CheckoutPullRequest { branch, source, head } => crate::checkout_pr::checkout(repo, env, branch, source, head),
