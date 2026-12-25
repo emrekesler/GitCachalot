@@ -78,6 +78,7 @@ Open a file from the selected commit to compare both versions side by side. Here
 - **Fix an earlier commit** — add the staged changes to an older commit from its menu; your files stay as they are.
 - **Move commits to a new branch** — committed on `main` by mistake? Move your latest commits to a new branch from the commit menu; your files stay as they are.
 - **Revert a merge** — undo a merged branch with a new commit; see what each side would lose and choose which one stays.
+- **Commit hooks** — when a hook refuses a commit, read what it wrote and commit without the hooks if you need to.
 - **Change the author** — committed with the wrong profile? Give one or several commits the right name and email; your files stay as they are.
 - **Restore a file** — bring back a single file as it was in any commit, or just before it.
 - **Discard all changes** — from the WIP row or the changes panel, with an optional backup in the stash list.

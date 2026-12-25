@@ -11,6 +11,7 @@ mod conflict_view;
 mod containing;
 mod dialog;
 mod highlight;
+mod hook_rejected;
 mod i18n;
 mod image_diff;
 mod lost_commits;

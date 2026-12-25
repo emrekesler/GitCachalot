@@ -33,6 +33,7 @@ use crate::untrack::Untrack;
 use crate::update;
 use crate::upstream::{self, UpstreamDialog};
 use crate::workspace::{self, RepoInfo};
+use crate::hook_rejected::HookRejected;
 use crate::i18n::{self, t as tr, Lang};
 use crate::lost_commits::LostCommits;
 use crate::move_commits::MoveCommits;
@@ -165,6 +166,7 @@ pub enum Dialog {
     RenameBranch { from: String, name: String, upstream: Option<String>, untrack: bool },
     Upstream(UpstreamDialog),
     ForcePush { set_upstream: Option<(String, String)> },
+    HookRejected(HookRejected),
     /// Add a remote (`edit: None`) or edit one (`edit`: its current name and URL).
     Remote { edit: Option<(String, String)>, name: String, url: String },
     ConfirmRemoveRemote { name: String, url: String, usage: gc_git::RemoteUsage },
@@ -1550,15 +1552,34 @@ impl GcApp {
                                 }
                                 _ => {}
                             }
-                            if matches!(op, Op::Commit { .. }) {
+                            if matches!(op.asked(), Op::Commit { .. }) {
                                 self.tabs[i].ui.after_commit();
+                            }
+                            // The refusal had put the new text back into its box.
+                            if matches!(&op, Op::WithoutHooks { op, .. } if matches!(**op, Op::RewordHead(_))) {
+                                self.tabs[i].ui.edit_msg = None;
                             }
                         }
                         Err(e) => {
                             if let (true, Op::Push { force: false, set_upstream }) = (e.rejected, &op) {
                                 self.dialog = Some((tab, Dialog::ForcePush { set_upstream: set_upstream.clone() }));
                             }
-                            self.status = Some((format!("{}\n{}", tf!("{op} failed", op = op_label(&op)), tr_error(&e.message)), true));
+                            let mut why = tr_error(&e.message);
+                            let t = &mut self.tabs[i];
+                            if e.rejected
+                                && matches!(op, Op::Commit { .. } | Op::RewordHead(_) | Op::MergeContinue)
+                                && let Some(head) = gc_git::head_state(&t.workdir())
+                            {
+                                // The new text was typed over the old one; it isn't lost, so it can be corrected.
+                                if let (Op::RewordHead(message), None, Some(id)) = (&op, &t.ui.edit_msg, head.id) {
+                                    let (summary, body) = panel::split_message(message);
+                                    t.ui.edit_msg = Some((id, summary.to_owned(), body.to_owned()));
+                                }
+                                // The dialog shows the rest. A hook can take long: it waits until nothing else is open.
+                                t.question = Some(Dialog::HookRejected(HookRejected::new(op.clone(), head, &e.message)));
+                                why = why.lines().next().unwrap_or_default().to_owned();
+                            }
+                            self.status = Some((format!("{}\n{why}", tf!("{op} failed", op = op_label(&op))), true));
                         }
                     }
                     if matches!(op, Op::Fetch | Op::FetchRemote(_) | Op::Pull { .. } | Op::Push { .. } | Op::UpdateBranch(_) | Op::PushBranch(_) | Op::PushUpTo { .. } | Op::DeleteRemoteBranch { .. }) {
@@ -2644,6 +2665,7 @@ impl GcApp {
                         Foot::None => {}
                     }
                 }
+                Dialog::HookRejected(d) => keep = d.show(ui, busy, actions),
                 Dialog::Upstream(d) => {
                     let snap = self.tabs.iter().find(|t| t.id == tab_id).and_then(|t| t.snap.as_deref());
                     keep = d.show(ui, snap, actions);
@@ -3667,6 +3689,7 @@ fn short_sha(name: &str) -> &str {
 /// Name of the operation as shown in the interface (status bar, notification, Undo list).
 fn op_label(op: &Op) -> String {
     match op {
+        Op::WithoutHooks { op, .. } => op_label(op),
         Op::Fetch => tr("Fetch").into(),
         Op::FetchRemote(name) => tf!("Fetch {remote}", remote = name),
         Op::AddRemote { name, .. } => tf!("Add remote: {name}", name),
@@ -3796,6 +3819,7 @@ fn overlay_text(op: &Op) -> Option<&'static str> {
         Op::PushTag { .. } | Op::PushBranch(_) | Op::PushUpTo { .. } => tr("Pushing"),
         Op::CheckoutPullRequest { .. } => tr("Checking out branch"),
         Op::DeleteTag { remote: Some(_), .. } => tr("Deleting tag"),
+        Op::WithoutHooks { op, .. } => return overlay_text(op),
         Op::Restore { undo: true, .. } | Op::RestoreRename { undo: true, .. } => tr("Undoing"),
         Op::Restore { undo: false, .. } | Op::RestoreRename { undo: false, .. } => tr("Redoing"),
         Op::StashPop(..) | Op::StashApply(..) => tr("Applying stash"),

@@ -6,6 +6,7 @@ use std::sync::Arc;
 use git2::{BranchType, Oid, Repository, RepositoryState};
 
 use crate::cli::{run, slash, GitEnv, SEQ_EDITOR_ARG, TODO_ENV};
+use crate::commit_hooks::{commit, commit_without_hooks, HeadState, NO_REASON};
 use crate::discard::stdout;
 use crate::restore_file::restore_file;
 
@@ -153,6 +154,9 @@ pub enum Op {
     Commit { message: String, amend: bool, all: bool },
     /// Changes only the message of the last commit; staged changes don't go into the commit.
     RewordHead(String),
+    /// `Commit`, `RewordHead` or `MergeContinue` again after a hook refused it, this time without the hooks. `head`:
+    /// where HEAD was then.
+    WithoutHooks { op: Box<Op>, head: HeadState },
     /// Add the staged changes to this commit of the current branch; later commits are applied on top again.
     AddToCommit(Oid),
     /// Undoes merge commit `id` with a new commit; its parent `keep` is the side that stays.
@@ -225,7 +229,7 @@ impl Op {
             return !patch.commits.is_empty();
         }
         matches!(
-            self,
+            self.asked(),
             Op::Commit { .. }
                 | Op::Checkout(_)
                 | Op::CheckoutRemote(_)
@@ -257,7 +261,12 @@ impl Op {
     /// Undo/redo only moves the branch, so that the committed changes end up staged again.
     /// After `ChangeAuthor` the files are the same, so uncommitted changes don't have to stand in the way.
     pub fn soft_undo(&self) -> bool {
-        matches!(self, Op::Commit { .. } | Op::AddToCommit(_) | Op::ChangeAuthor { .. })
+        matches!(self.asked(), Op::Commit { .. } | Op::AddToCommit(_) | Op::ChangeAuthor { .. })
+    }
+
+    /// What the user asked for, with or without hooks.
+    pub fn asked(&self) -> &Op {
+        if let Op::WithoutHooks { op, .. } = self { op } else { self }
     }
 }
 
@@ -306,7 +315,8 @@ impl Op {
 #[derive(Debug, Clone)]
 pub struct OpError {
     pub message: String,
-    /// The push was rejected as non-fast-forward (a force push is offered after a rebase).
+    /// The push was rejected as non-fast-forward (a force push is offered after a rebase), or a hook refused the
+    /// commit (skipping it is offered).
     pub rejected: bool,
 }
 
@@ -415,7 +425,8 @@ pub fn run_op(repo: &Path, env: &GitEnv, op: &Op) -> Result<String, OpError> {
         Op::RebaseContinue => rebased(git(&["rebase", "--continue"])?),
         Op::RebaseSkip => rebased(git(&["rebase", "--skip"])?),
         Op::RebaseAbort => rebased(git(&["rebase", "--abort"])?),
-        Op::MergeContinue => git(&["commit", "--no-edit"]),
+        Op::MergeContinue | Op::RewordHead(_) => commit(repo, env, op),
+        Op::WithoutHooks { op, head } => commit_without_hooks(repo, env, op, head),
         Op::MergeAbort => git(&["merge", "--abort"]),
         Op::CherryPick(ids) => {
             let ids: Vec<String> = ids.iter().map(Oid::to_string).collect();
@@ -469,17 +480,12 @@ pub fn run_op(repo: &Path, env: &GitEnv, op: &Op) -> Result<String, OpError> {
         }
         Op::Untrack { path, ignore } => crate::untrack::untrack(repo, env, path, ignore.as_deref()),
         Op::RestoreFile { path, from, before } => restore_file(repo, env, path, *from, *before),
-        Op::Commit { message, amend, all } => {
+        Op::Commit { all, .. } => {
             if *all {
                 stage_all(repo, env)?;
             }
-            let mut args = vec!["commit", "-F", "-"];
-            if *amend {
-                args.push("--amend");
-            }
-            self::git(repo, env, false, &args, &[], Some(message.as_bytes()))
+            commit(repo, env, op)
         }
-        Op::RewordHead(message) => self::git(repo, env, false, &["commit", "--amend", "--only", "--allow-empty", "-F", "-"], &[], Some(message.as_bytes())),
         Op::AddToCommit(id) => crate::fixup::add_to_commit(repo, env, *id),
         Op::ChangeAuthor { ids, name, email } => crate::change_author::change_author(repo, env, ids, name, email),
         Op::MoveToNewBranch { name, branch, head, base } => crate::move_commits::move_commits(repo, env, name, branch, *head, *base),
@@ -697,7 +703,7 @@ pub(crate) fn git(
         .iter()
         .any(|m| out.stderr.contains(m));
     let text = without_hints(&text);
-    Err(OpError { message: if text.is_empty() { "Git failed without saying why.".into() } else { text }, rejected })
+    Err(OpError { message: if text.is_empty() { NO_REASON.into() } else { text }, rejected })
 }
 
 /// Drops git's `hint:` lines, which say what to type in a terminal; the app has buttons for that. If there is nothing

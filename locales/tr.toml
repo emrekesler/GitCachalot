@@ -631,6 +631,17 @@
 "Open folder" = "Klasörü aç"
 "Remove workspace" = "Çalışma alanını kaldır"
 
+# ---- Commit hooks ----
+"The pre-commit hook rejected the commit." = "pre-commit hook'u commit'i reddetti."
+"The commit-msg hook rejected the commit." = "commit-msg hook'u commit'i reddetti."
+"Nothing was committed, and your message is kept." = "Commit atılmadı, mesajın duruyor."
+"The hook didn't say why." = "Hook nedenini yazmadı."
+"Copy the whole output" = "Çıktının tamamını kopyala"
+"Only the end is shown." = "Yalnızca sonu gösteriliyor."
+"Committing without hooks skips this repository's own checks, for this commit only." = "Hook'suz commit, bu repo'nun kendi kontrollerini yalnızca bu commit için atlar."
+"Commit without hooks" = "Hook'suz commit at"
+"The branch changed after the hook rejected the commit, so nothing was committed. Try the commit again." = "Hook commit'i reddettikten sonra branch değişti, bu yüzden commit atılmadı. Yeniden commit atmayı dene."
+
 # ---- Bitbucket Cloud ----
 "Atlassian account email" = "Atlassian hesabının e-postası"
 "Bitbucket API token" = "Bitbucket API token'ı"

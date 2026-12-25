@@ -47,6 +47,83 @@ fn commit_everything_at_once() {
     assert_eq!(repo.status(), "");
 }
 
+/// Installs a hook; git for Windows runs it with its own `sh`.
+fn hook(repo: &Repo, name: &str, script: &str) {
+    // A hooks folder set for the whole computer would be used instead.
+    repo.git(&["config", "core.hooksPath", ".git/hooks"]);
+    let path = format!(".git/hooks/{name}");
+    repo.write(&path, &format!("#!/bin/sh\n{script}\n"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(repo.dir.join(path), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+#[test]
+fn a_commit_refused_by_a_hook_can_be_made_without_it() {
+    let home = Home::new();
+    let repo = Repo::new("hook");
+    hook(&repo, "pre-commit", "printf '\\033[31mlint: a.txt is bad\\033[0m\\n'; exit 1");
+    repo.write("a.txt", "two\n");
+    let mut app = home.open(&[&repo]);
+    app.commit("Second", "Stage Changes to Commit");
+    app.failed("The pre-commit hook rejected the commit.");
+    app.wait("the output", |a| a.has(At::Middle, "lint: a.txt is bad"));
+
+    // Cancelled: nothing is committed and the message is still in its box.
+    app.click_at(At::Middle, "Cancel");
+    app.sees_not("lint: a.txt is bad");
+    assert_eq!((repo.log("main").len(), repo.status().as_str()), (1, "M  a.txt"));
+    app.click_at(At::Panel, "Commit changes to 1 files");
+    app.key(Modifiers::NONE, Key::Enter);
+    assert_eq!(repo.log("main").len(), 1, "Enter must not skip the checks");
+    app.click("Commit without hooks");
+    app.done("Commit done");
+    assert_eq!((repo.log("main"), repo.status()), (vec!["Second".into(), "First".into()], String::new()));
+    app.undo();
+    assert_eq!((repo.log("main").len(), repo.status().as_str()), (1, "M  a.txt"));
+
+    // The branch moves while the dialog is open.
+    app.commit("Third", "Commit changes to 1 files");
+    app.wait("the dialog", |a| a.has(At::Middle, "Commit without hooks"));
+    repo.git(&["commit", "-q", "--no-verify", "--allow-empty", "--only", "-m", "From outside"]);
+    app.click("Commit without hooks");
+    app.failed("The branch changed after the hook rejected the commit");
+    assert_eq!(repo.log("main"), ["From outside", "First"]);
+}
+
+#[test]
+fn a_message_refused_by_a_hook_can_be_corrected() {
+    let home = Home::new();
+    let repo = Repo::new("hook-message");
+    hook(&repo, "commit-msg", "grep -q '#[0-9]' \"$1\"");
+    let mut app = home.open(&[&repo]);
+    app.click_at(At::Middle, "First");
+    app.click_at(At::Panel, "Click to edit the commit message");
+    app.fill(At::Panel, 0, "First, better");
+    app.click_at(At::Panel, "Update message");
+    app.failed("The commit-msg hook rejected the commit.");
+    app.wait("the dialog", |a| a.mentions("The hook didn't say why."));
+    app.click_at(At::Middle, "Cancel");
+    assert_eq!(repo.log("main"), ["First"]);
+
+    // The text is still there to be corrected.
+    app.sees("First, better");
+    app.fill(At::Panel, 0, "First, better #7");
+    app.click_at(At::Panel, "Update message");
+    app.done("Edit commit message done");
+    assert_eq!(repo.log("main"), ["First, better #7"]);
+
+    app.click_at(At::Panel, "Click to edit the commit message");
+    app.fill(At::Panel, 0, "No number");
+    app.click_at(At::Panel, "Update message");
+    app.click("Commit without hooks");
+    app.done("Edit commit message done");
+    assert_eq!(repo.log("main"), ["No number"]);
+    app.sees_not("Update message");
+}
+
 #[test]
 fn unstage_and_discard() {
     let home = Home::new();
