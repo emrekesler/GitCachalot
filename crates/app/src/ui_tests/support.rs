@@ -265,6 +265,10 @@ impl App {
         self.h.state()
     }
 
+    pub fn state_mut(&mut self) -> &mut GcApp {
+        self.h.state_mut()
+    }
+
     pub fn items(&self) -> Vec<Item> {
         let screen = Rect::from_min_size(Pos2::ZERO, SIZE);
         let all = self.h.query_all_by(|n| n.role() != Role::TextRun && (n.label().is_some() || n.value().is_some()));
@@ -405,10 +409,17 @@ impl App {
     /// The first of several, from the top.
     #[track_caller]
     pub fn click_nth(&mut self, at: At, text: &str, n: usize) {
+        self.click_nth_only(at, text, n);
+        self.settle();
+    }
+
+    /// As `click_nth`, without waiting for what it starts.
+    #[track_caller]
+    pub fn click_nth_only(&mut self, at: At, text: &str, n: usize) {
         self.wait(text, |a| a.found(at, text).len() > n);
         let mut found = self.found(at, text);
         found.sort_by(|a, b| a.rect.top().total_cmp(&b.rect.top()));
-        self.click_pos(found[n].rect.center());
+        self.button(found[n].rect.center(), egui::PointerButton::Primary, Modifiers::NONE);
     }
 
     #[track_caller]
@@ -486,6 +497,12 @@ impl App {
         self.settle();
     }
 
+    /// Presses a key without waiting for what it starts.
+    pub fn press_only(&mut self, key: Key) {
+        self.h.key_press_modifiers(Modifiers::NONE, key);
+        self.step();
+    }
+
     /// Text boxes, from the top.
     pub fn fields(&self, at: At) -> Vec<Rect> {
         let inputs = self.h.query_all_by(|n| matches!(n.role(), Role::TextInput | Role::MultilineTextInput | Role::PasswordInput));
@@ -525,6 +542,13 @@ impl App {
     /// The notification covers the bottom of the sidebar until it closes by itself.
     pub fn wait_out_notification(&mut self) {
         self.steps(50);
+    }
+
+    /// Closes the app; what it still had to end is done afterwards.
+    pub fn quit(self) -> Home {
+        let App { h, home, .. } = self;
+        drop(h);
+        home
     }
 
     /// The last thing the app reported, which must have worked.

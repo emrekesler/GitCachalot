@@ -6,6 +6,7 @@
 mod change_author;
 mod checkout_pr;
 mod cleanup;
+mod clone;
 mod cli;
 mod commit_hooks;
 mod compare;
@@ -42,6 +43,7 @@ mod squash_merge;
 pub use change_author::*;
 pub use squash_merge::{squash_info, SquashCommit, SquashInfo};
 pub use cleanup::*;
+pub use clone::*;
 pub use cli::*;
 pub use commit_hooks::{head_state, HeadState};
 pub use compare::*;

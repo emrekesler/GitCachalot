@@ -217,7 +217,7 @@ pub enum Dialog {
     Workspace { edit: Option<usize>, name: String, folder: String, all_profiles: bool },
     /// Confirmation for installing a new version; the update itself is kept in `GcApp::update`.
     Update { version: String, notes: String },
-    Clone { url: String, parent: String, sending: bool },
+    Clone { url: String, parent: String },
     /// The checked-out branch fell behind the one it came from.
     SuggestRebase { advice: gc_git::RebaseAdvice, never: bool },
     MergePreview(MergePreview),
@@ -409,8 +409,9 @@ enum Msg {
     History { tab: u64, file: String, result: Result<Vec<gc_git::HistoryEntry>, String> },
     Blame { tab: u64, file: String, result: Result<(Vec<gc_git::BlameLine>, Vec<crate::highlight::Spans>), String> },
     UntrackInfo { tab: u64, result: Result<gc_git::UntrackInfo, OpError> },
-    /// A clone or init finished; if it succeeded, the repository opens in a tab.
+    /// An init finished; if it succeeded, the repository opens in a tab.
     RepoReady { path: PathBuf, result: Result<(), String> },
+    Cloned(Result<gc_git::CloneEnd, String>),
     AutoFetched { tab: u64, remotes: Vec<String>, error: Option<String> },
     /// File watcher: something changed in the repository.
     Changed { tab: u64 },
@@ -425,6 +426,14 @@ enum Msg {
     UpdateInstalled(Result<(), String>),
 }
 
+/// A clone in progress. Its window stays on top until it ends; `url` and `parent` go back into the form if it fails.
+struct Cloning {
+    run: Arc<gc_git::CloneRun>,
+    url: String,
+    parent: String,
+    dest: PathBuf,
+}
+
 pub struct GcApp {
     config: Config,
     tabs: Vec<RepoTab>,
@@ -433,6 +442,7 @@ pub struct GcApp {
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
     dialog: Option<(u64, Dialog)>,
+    cloning: Option<Cloning>,
     status: Option<(String, bool)>,
     /// Text of the notification on screen and when it was first seen (success notifications close by themselves).
     status_seen: Option<(String, f64)>,
@@ -463,6 +473,15 @@ struct CloneWaiting {
     host: Host,
     url: String,
     parent: String,
+}
+
+impl Drop for GcApp {
+    /// Closing the app ends a clone too; otherwise git would go on without a window that shows or stops it.
+    fn drop(&mut self) {
+        if let Some(c) = &self.cloning {
+            c.run.cancel_and_wait(std::time::Duration::from_secs(10));
+        }
+    }
 }
 
 /// State of the automatic update (shown at the bottom right).
@@ -497,6 +516,7 @@ impl GcApp {
             tx,
             rx,
             dialog: None,
+            cloning: None,
             status: None,
             status_seen: None,
             tokens: HashMap::new(),
@@ -534,7 +554,7 @@ impl GcApp {
     /// Nothing is running in the background that would still change the screen.
     #[cfg(test)]
     pub fn idle(&self) -> bool {
-        let sending = matches!(self.dialog, Some((_, Dialog::CreatePr { sending: true, .. } | Dialog::Clone { sending: true, .. })));
+        let sending = matches!(self.dialog, Some((_, Dialog::CreatePr { sending: true, .. }))) || self.cloning.is_some();
         let settings = self.settings.as_ref().is_some_and(SettingsPage::waiting);
         let tab = self.tabs.get(self.active).filter(|_| !self.start_active);
         !sending && !settings && self.ws_scanning.is_empty() && tab.is_none_or(|t| {
@@ -768,7 +788,7 @@ impl GcApp {
                 let parent = self.config.profile().recent_repos.first().and_then(|p| p.parent().map(Path::to_path_buf));
                 let parent = parent.or_else(system::home_dir).unwrap_or_default();
                 let parent = parent.to_string_lossy().into_owned();
-                self.dialog = Some((0, Dialog::Clone { url: String::new(), parent, sending: false }));
+                self.dialog = Some((0, Dialog::Clone { url: String::new(), parent }));
             }
             StartAction::Create => {
                 let Some(dir) = system::pick_folder(tr("New repo folder")) else { return };
@@ -872,7 +892,7 @@ impl GcApp {
     fn resume_clone(&mut self) {
         if let Some(CloneWaiting { url, parent, .. }) = self.clone_waiting.take() {
             self.settings = None;
-            self.dialog = Some((0, Dialog::Clone { url, parent, sending: false }));
+            self.dialog = Some((0, Dialog::Clone { url, parent }));
         }
     }
 
@@ -884,9 +904,11 @@ impl GcApp {
 
     /// Ends the running clone the way git would when it lacks credentials; the real one needs the network.
     #[cfg(test)]
-    pub fn refuse_clone(&self) {
+    pub fn refuse_clone(&mut self) {
+        let Some((_, Dialog::Clone { url, parent })) = self.dialog.take() else { panic!("the clone window isn't open") };
+        self.cloning = Some(Cloning { run: Arc::default(), url, parent, dest: PathBuf::new() });
         let error = "fatal: could not read Username for 'https://github.com': terminal prompts disabled";
-        let _ = self.tx.send(Msg::RepoReady { path: PathBuf::new(), result: Err(error.into()) });
+        let _ = self.tx.send(Msg::Cloned(Err(error.into())));
     }
 
     fn settings_action(&mut self, ctx: &egui::Context, action: SettingsAction) {
@@ -1718,25 +1740,31 @@ impl GcApp {
                     Err(e) => self.status = Some((tr_error(&e.message), true)),
                 },
                 Msg::RepoReady { path, result } => match result {
-                    Ok(()) => {
-                        if matches!(self.dialog, Some((_, Dialog::Clone { .. }))) {
-                            self.dialog = None;
-                        }
-                        self.open_repo(ctx, path);
-                    }
-                    Err(e) => {
-                        if let Some((_, Dialog::Clone { url, parent, sending })) = &mut self.dialog {
-                            *sending = false;
-                            if let Some(host) = hosting::sign_in_for(url, &e) {
-                                let waiting = CloneWaiting { host, url: std::mem::take(url), parent: std::mem::take(parent) };
-                                self.dialog = None;
-                                self.sign_in_to_clone(waiting);
-                                continue;
-                            }
-                        }
-                        self.status = Some((e, true));
-                    }
+                    Ok(()) => self.open_repo(ctx, path),
+                    Err(e) => self.status = Some((e, true)),
                 },
+                Msg::Cloned(result) => {
+                    let Some(c) = self.cloning.take() else { continue };
+                    match result {
+                        Ok(gc_git::CloneEnd::Canceled) => self.status = Some((tr("Clone canceled").into(), false)),
+                        // The user no longer wanted it, but a finished repository isn't thrown away.
+                        Ok(gc_git::CloneEnd::Done) if c.run.canceled() => {
+                            self.status = Some((tf!("The clone had already finished. It is in {path}", path = c.dest.display()), false));
+                        }
+                        Ok(gc_git::CloneEnd::Done) => self.open_repo(ctx, c.dest),
+                        Err(e) => {
+                            // Not over a question that came up meanwhile.
+                            if !c.run.canceled() && self.dialog.is_none() {
+                                if let Some(host) = hosting::sign_in_for(&c.url, &e) {
+                                    self.sign_in_to_clone(CloneWaiting { host, url: c.url, parent: c.parent });
+                                    continue;
+                                }
+                                self.dialog = Some((0, Dialog::Clone { url: c.url, parent: c.parent }));
+                            }
+                            self.status = Some((tr_error(&e), true));
+                        }
+                    }
+                }
                 Msg::History { tab, file, result } => {
                     let Some(i) = self.tab_index(tab) else { continue };
                     if let Some(dv) = self.tabs[i].diff.as_mut().filter(|d| d.origin().1 == file) {
@@ -2631,6 +2659,13 @@ impl GcApp {
             });
             return;
         }
+        if let Some(c) = &self.cloning {
+            egui::Modal::new(egui::Id::unique("clone_progress")).show(ctx, |ui| {
+                ui.set_width(520.0);
+                clone_progress(ui, c);
+            });
+            return;
+        }
         let Some((tab_id, mut dialog)) = self.dialog.take() else { return };
         let mut keep = true;
         let mut submit_pr = None;
@@ -3257,7 +3292,7 @@ impl GcApp {
                     let snap = self.tabs.iter().find(|t| t.id == tab_id).and_then(|t| t.snap.as_deref());
                     keep = d.show(ui, snap, actions);
                 }
-                Dialog::Clone { url, parent, sending } => {
+                Dialog::Clone { url, parent } => {
                     dialog::head(ui, icons::CLOUD_ARROW_DOWN, tr("Clone repo"), Some(tr("Private repos use the active profile's token or SSH key.")));
                     egui::Grid::new("clone_dialog").num_columns(2).spacing(vec2(10.0, 8.0)).show(ui, |ui| {
                         ui.label(tr("URL"));
@@ -3280,22 +3315,16 @@ impl GcApp {
                     let clone_url = hosting::clone_url(url);
                     let name = gc_git::repo_dir_name(&clone_url);
                     let dest = Path::new(parent.as_str()).join(&name);
-                    let exists = !*sending && !name.is_empty() && dest.exists();
+                    let exists = !name.is_empty() && dest.exists();
                     let parent_ok = Path::new(parent.as_str()).is_dir();
                     let note = if !parent_ok { tr("Folder not found").to_owned() } else if exists { tf!("{path} already exists", path = dest.display()) } else { tf!("Target: {path}", path = dest.display()) };
                     ui.add_space(4.0);
                     ui.label(RichText::new(note).small().color(if exists || !parent_ok { theme::c().red } else { theme::c().text_dim }));
-                    if *sending {
-                        ui.horizontal(|ui| {
-                            ui.spinner();
-                            ui.label(tr("Cloning…"));
-                        });
-                    }
-                    let ok = !name.is_empty() && !exists && !*sending && parent_ok;
+                    let ok = !name.is_empty() && !exists && parent_ok;
                     match dialog::foot(ui, &[(tr("Clone"), Kind::Primary, ok)], true) {
                         Foot::Pick(_) => {
-                            *sending = true;
-                            submit_clone = Some((PathBuf::from(parent.as_str()), clone_url, name));
+                            submit_clone = Some((clone_url, name, Cloning { run: Arc::default(), url: url.clone(), parent: parent.clone(), dest }));
+                            keep = false;
                         }
                         Foot::Cancel => keep = false,
                         Foot::None => {}
@@ -3424,12 +3453,13 @@ impl GcApp {
         if let Some(items) = finish_import {
             self.finish_gitkraken_import(ctx, items);
         }
-        if let Some((parent, url, name)) = submit_clone {
+        if let Some((url, name, cloning)) = submit_clone {
             // For these the app has its own sign-in; the window of git's credential manager would bypass the profile.
             let env = GitEnv { background: hosting::web_host(&url).is_some(), ..self.git_env() };
+            let (parent, run, repaint) = (PathBuf::from(&cloning.parent), cloning.run.clone(), ctx.clone());
+            self.cloning = Some(cloning);
             self.spawn(ctx, move || {
-                let result = gc_git::clone_repo(&parent, &env, &url, &name).map(|_| ()).map_err(|e| e.message);
-                Msg::RepoReady { path: parent.join(name), result }
+                Msg::Cloned(gc_git::clone_repo(&parent, &env, &url, &name, &run, move || repaint.request_repaint()).map_err(|e| e.message))
             });
         }
         if let Some((head, base, title, body)) = submit_pr {
@@ -3778,6 +3808,34 @@ fn is_conflicted(snap: &RepoSnapshot, path: &str) -> bool {
 
 fn has_local_branch(snap: &RepoSnapshot, name: &str) -> bool {
     snap.branches.iter().any(|b| b.remote.is_none() && b.name == name)
+}
+
+/// What the running clone is doing, and the button that stops it. Esc and a click outside do nothing, so that a long
+/// download isn't lost by accident.
+fn clone_progress(ui: &mut egui::Ui, c: &Cloning) {
+    let name = c.dest.file_name().unwrap_or_default().to_string_lossy();
+    dialog::head(ui, icons::CLOUD_ARROW_DOWN, &tf!("Cloning {name}", name), Some(&tf!("Target: {path}", path = c.dest.display())));
+    let canceling = c.run.canceled();
+    let progress = c.run.progress().filter(|_| !canceling);
+    ui.horizontal(|ui| {
+        ui.spinner();
+        ui.label(match &progress {
+            _ if canceling => tr("Stopping the clone and removing what was downloaded…"),
+            None => tr("Cloning…"),
+            Some(p) => match p.phase {
+                gc_git::ClonePhase::Receiving => tr("Downloading…"),
+                gc_git::ClonePhase::Resolving => tr("Processing what was downloaded…"),
+                gc_git::ClonePhase::CheckingOut => tr("Writing the files…"),
+            },
+        });
+    });
+    if let Some(p) = progress {
+        let detail = if p.detail.is_empty() { String::new() } else { format!("   ·   {}", p.detail) };
+        ui.add(egui::ProgressBar::new(f32::from(p.percent) / 100.0).text(format!("{}%{detail}", p.percent)));
+    }
+    if !canceling && matches!(dialog::foot(ui, &[], false), Foot::Cancel) {
+        c.run.cancel();
+    }
 }
 
 /// Translates the whole message, or only its first line when the rest is data (a path).
@@ -4253,6 +4311,7 @@ mod tests {
             tx,
             rx,
             dialog: None,
+            cloning: None,
             status: None,
             status_seen: None,
             // Known, so that the tests don't ask the credential store.

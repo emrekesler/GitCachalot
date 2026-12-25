@@ -757,11 +757,6 @@ fn interactive_rebase(repo: &Path, env: &GitEnv, onto: &str, items: &[TodoItem])
     )
 }
 
-/// Clones into the folder `dir_name` below `parent` (with the profile's credentials).
-pub fn clone_repo(parent: &Path, env: &GitEnv, url: &str, dir_name: &str) -> Result<String, OpError> {
-    git(parent, env, true, &["clone", "--", url, dir_name], &[], None)
-}
-
 pub fn init_repo(dir: &Path, env: &GitEnv) -> Result<String, OpError> {
     git(dir, env, false, &["init"], &[], None)
 }

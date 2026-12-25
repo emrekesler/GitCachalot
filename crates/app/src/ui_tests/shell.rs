@@ -22,6 +22,67 @@ fn clone_from_the_start_page() {
     assert!(app.has(At::Toolbar, "origin") && app.has(At::Middle, "First"));
 }
 
+/// Starts a clone from a server that takes the connection but never answers. Keep the server for as long as the
+/// clone should hang.
+fn hanging_clone(home: Home) -> (App, std::net::TcpListener, std::path::PathBuf) {
+    let server = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let target = home.path().join("code");
+    std::fs::create_dir_all(&target).unwrap();
+    let mut app = home.open(&[]);
+    app.click("Clone");
+    app.fill(At::Any, 1, &format!("git://{}/web.git", server.local_addr().unwrap()));
+    app.fill(At::Any, 2, target.to_str().unwrap());
+    app.click_nth_only(At::Any, "Clone", 1);
+    let dest = target.join("web");
+    app.wait("the clone to start", |a| a.has(At::Any, "Cloning web") && dest.exists());
+    (app, server, dest)
+}
+
+#[test]
+fn canceling_a_clone_stops_it_and_leaves_nothing_behind() {
+    let (mut app, _server, dest) = hanging_clone(Home::new());
+    // Not by accident.
+    app.press_only(Key::Escape);
+    app.steps(5);
+    assert!(app.has(At::Any, "Cloning web") && !app.state().idle() && dest.exists());
+    app.click_only("Cancel");
+    app.settle();
+    app.done("Clone canceled");
+    assert!(!dest.exists());
+    assert!(!app.has(At::Any, "Cloning web") && !app.has(At::Toolbar, "web"));
+    app.sees("No repos opened yet.");
+}
+
+#[test]
+fn quitting_during_a_clone_ends_it() {
+    let (app, _server, dest) = hanging_clone(Home::new());
+    let _home = app.quit();
+    assert!(!dest.exists());
+}
+
+#[test]
+fn a_failed_clone_can_be_corrected() {
+    let home = Home::new();
+    let origin = Repo::new("origin");
+    let target = home.path().join("code");
+    std::fs::create_dir_all(target.join("taken")).unwrap();
+    let mut app = home.open(&[]);
+    app.click("Clone");
+    app.fill(At::Any, 2, target.to_str().unwrap());
+    app.fill(At::Any, 1, "https://example.com/acme/taken.git");
+    app.sees("already exists");
+    app.key(Modifiers::NONE, Key::Enter);
+    app.sees("Clone repo");
+    app.fill(At::Any, 1, origin.dir.with_file_name("nowhere").to_str().unwrap());
+    app.click_nth(At::Any, "Clone", 1);
+    app.failed("nowhere");
+    assert!(!target.join("nowhere").exists());
+    // The form is back with the folder filled in.
+    app.fill(At::Any, 1, origin.dir.to_str().unwrap());
+    app.click_nth(At::Any, "Clone", 1);
+    assert!(target.join("origin/a.txt").exists() && app.has(At::Toolbar, "origin"));
+}
+
 #[test]
 fn the_start_page_buttons_keep_their_place_under_the_pointer() {
     const BUTTONS: [&str; 3] = ["Create", "Clone", "Open repo"];

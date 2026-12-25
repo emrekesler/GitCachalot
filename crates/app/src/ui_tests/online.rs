@@ -254,7 +254,7 @@ fn a_clone_that_needs_an_account_leads_to_integrations_and_back() {
     let folder = home.path().to_str().unwrap().to_owned();
     let mut app = home.open(&[]);
     let refused = |app: &mut App| {
-        app.state().refuse_clone();
+        app.state_mut().refuse_clone();
         app.wait("the settings", |a| a.mentions("To clone this repo, connect your GitHub account first."));
     };
     app.click("Clone");

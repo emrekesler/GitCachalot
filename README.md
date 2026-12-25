@@ -54,6 +54,7 @@ Open a file from the selected commit to compare both versions side by side. Here
 - **Branches** — checkout, create, rename, choose the upstream, delete (single, a whole folder, or on the remote), clean up merged and orphaned ones together, drag a branch onto another to merge or rebase.
 - **Pull or push another branch** — fast-forward or push a branch from its menu without leaving the one you are on.
 - **Push up to a commit** — push the finished commits of your branch and keep the later ones to yourself, from the commit menu.
+- **Clone** — watch the progress in percent, and cancel at any time; nothing half-finished stays behind.
 - **Worktrees** — open a branch in its own folder and tab without leaving the one you are on, and remove it when you are done.
 - **Your own sidebar order** — drag a section header (LOCAL, REMOTE, TAGS…) to where you want it; the order is remembered.
 - **Focus** — show the history of just one or a few branches in the graph.
