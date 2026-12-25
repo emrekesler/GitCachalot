@@ -18,6 +18,8 @@ use crate::theme::{self, icons};
 // All source files sit directly in src/; the translation test reads only that folder.
 #[path = "co_author.rs"]
 pub mod co_author;
+#[path = "message_reuse.rs"]
+pub mod message_reuse;
 
 const SIZE: f32 = 14.5;
 
@@ -263,8 +265,10 @@ fn commit_box(ui: &mut egui::Ui, st: &mut TabUi, snap: &RepoSnapshot, profile: &
             let (s, b) = split_message(&snap.head_message);
             let draft = (std::mem::replace(&mut st.summary, s.to_owned()), std::mem::replace(&mut st.body, b.to_owned()));
             st.pre_amend = Some(draft);
+            st.reuse.amend_on(&st.summary, &st.body);
         } else {
             (st.summary, st.body) = st.pre_amend.take().unwrap_or_default();
+            st.reuse.amend_off();
         }
     }
     ui.add_space(6.0);
@@ -299,7 +303,12 @@ fn commit_box(ui: &mut egui::Ui, st: &mut TabUi, snap: &RepoSnapshot, profile: &
         Some(id) => snap.index_of.get(&id).map(|&i| snap.commits[i].email.clone()).unwrap_or_default(),
         None => co_author::my_email(profile, snap),
     };
-    co_author::button(ui, &mut st.co_author, &mut st.body, snap, author, avatars);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 16.0;
+        co_author::button(ui, &mut st.co_author, &mut st.body, snap, author, avatars);
+        message_reuse::button(ui, &mut st.reuse, &mut st.summary, &mut st.body, || co_author::my_email(profile, snap), actions);
+    });
+    message_reuse::bring_back_button(ui, &mut st.reuse, &mut st.summary, &mut st.body);
     ui.add_space(8.0);
 
     let staged = snap.staged.len();

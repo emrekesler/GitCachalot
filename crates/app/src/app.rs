@@ -70,6 +70,8 @@ pub enum Action {
     LoadHistory,
     OpenUrl(String),
     LoadBlame,
+    /// Load the messages for the list below the commit box; `email` is the one the user commits with.
+    LoadRecentMessages { email: String },
     LoadMore,
     /// Commit search: double the number of loaded commits.
     LoadOlder,
@@ -219,6 +221,8 @@ pub struct TabUi {
     pub body: String,
     /// The list opened from "Add co-author".
     pub co_author: Option<panel::co_author::Picker>,
+    /// The list opened from "Recent messages" and the texts it replaced.
+    pub reuse: panel::message_reuse::Reuse,
     pub amend: bool,
     /// The (summary, description) written before amend was turned on; comes back when it is turned off.
     pub pre_amend: Option<(String, String)>,
@@ -371,6 +375,7 @@ enum Msg {
     RebaseAdvice { tab: u64, key: u64, result: Result<Option<gc_git::RebaseAdvice>, String> },
     MoveInfo { tab: u64, result: Result<gc_git::CommitMove, OpError> },
     RebaseList { tab: u64, onto: String, result: Result<Vec<(Oid, String, String)>, String> },
+    RecentMessages { tab: u64, result: Result<Vec<gc_git::RecentMessage>, String> },
     LostCommits { tab: u64, result: Result<Vec<gc_git::LostCommit>, String> },
     ChangesSearched { tab: u64, batch: commit_search::Batch },
     LostChanges { tab: u64, tip: Oid, result: Result<gc_git::Changes, String> },
@@ -1479,6 +1484,11 @@ impl GcApp {
                         self.start_op(ctx, i, Op::FetchRemote(name.clone()));
                     }
                 }
+                Msg::RecentMessages { tab, result } => {
+                    if let Some(i) = self.tab_index(tab) {
+                        self.tabs[i].ui.reuse.loaded(result);
+                    }
+                }
                 // The dialog may have been closed, or opened for another tab, in the meantime.
                 Msg::LostCommits { tab, result } => {
                     if let Some((_, Dialog::LostCommits(d))) = self.dialog.as_mut().filter(|(id, _)| *id == tab) {
@@ -1908,6 +1918,10 @@ impl GcApp {
                     result: gc_git::rebase_commits(&path, &onto).map_err(|e| e.message().to_owned()),
                     onto,
                 });
+            }
+            Action::LoadRecentMessages { email } => {
+                let (tab, path) = (t.id, t.workdir());
+                self.spawn(ctx, move || Msg::RecentMessages { tab, result: gc_git::recent_messages(&path, &email).map_err(|e| e.message().to_owned()) });
             }
             Action::FindLostCommits => {
                 let (tab, path) = (t.id, t.workdir());

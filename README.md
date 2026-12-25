@@ -68,6 +68,7 @@ Open a file from the selected commit to compare both versions side by side. Here
 - **Interactive rebase** — reorder, pick, reword, edit, squash, fixup and drop commits visually.
 - **Merge conflict resolution** — side-by-side ours / theirs view with line numbers, per-conflict choices and an editable result; conflicted files are grouped at the top of the changes panel.
 - **Co-authors** — credit the people you worked with: pick them from the repository's authors and they are added to the commit message.
+- **Reuse a commit message** — pick one of your recent messages below the commit box, even one that an undo or an amend took out of the history.
 - **Partial staging** — stage, unstage or discard single hunks or selected lines.
 - **Fix an earlier commit** — add the staged changes to an older commit from its menu; your files stay as they are.
 - **Move commits to a new branch** — committed on `main` by mistake? Move your latest commits to a new branch from the commit menu; your files stay as they are.

@@ -787,6 +787,70 @@ fn add_co_authors() {
 }
 
 #[test]
+fn write_a_recent_message_again() {
+    let home = Home::new();
+    let repo = Repo::new("messages");
+    repo.commit("a.txt", "two\n", "Update list\n\nRefs: #12");
+    repo.git(&["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "commit", "-q", "--allow-empty", "--author=Ada <ada@example.com>", "-m", "Undone"]);
+    repo.git(&["reset", "-q", "--hard", "HEAD~1"]);
+    repo.write("a.txt", "three\n");
+    let mut app = home.open(&[&repo]);
+    let summary = app.fields(At::Panel).len() - 2;
+
+    // Closing the list changes nothing.
+    app.fill(At::Panel, summary, "Typed by hand");
+    app.click_at(At::Panel, "Recent messages");
+    app.wait("the list", |a| a.mentions("Undone"));
+    app.key(Modifiers::NONE, Key::Escape);
+    app.sees_not("Undone");
+    app.sees_not("Bring back what I had written");
+
+    // Found by its description, taken with Enter; what was typed comes back on request.
+    app.click_at(At::Panel, "Recent messages");
+    app.wait("the list", |a| a.mentions("Undone"));
+    app.type_text("nothing like it");
+    app.sees("No matches");
+    app.key(Modifiers::NONE, Key::Enter);
+    app.sees("No matches");
+    app.key(Modifiers::COMMAND, Key::A);
+    app.type_text("#12");
+    app.sees_not("Undone");
+    app.key(Modifiers::NONE, Key::Enter);
+    app.sees_not("Typed by hand");
+    app.click_at(At::Panel, "Bring back what I had written");
+    app.sees("Typed by hand");
+    app.sees_not("Bring back what I had written");
+
+    app.click_at(At::Panel, "Recent messages");
+    app.wait("the list", |a| a.mentions("Undone"));
+    // The same text is in the graph, behind the list.
+    let row = app.items().into_iter().filter(|i| i.text == "Update list").max_by(|a, b| a.rect.left().total_cmp(&b.rect.left())).unwrap();
+    app.click_pos(row.rect.center());
+    app.click_at(At::Panel, "Stage Changes to Commit");
+    app.done("Commit done");
+    assert_eq!(repo.git(&["log", "-1", "--format=%B"]), "Update list\n\nRefs: #12");
+    assert_eq!(repo.log("main"), ["Update list", "Update list", "First"]);
+    app.sees_not("Bring back what I had written");
+}
+
+#[test]
+fn recent_messages_before_the_first_commit_and_after_an_error() {
+    let home = Home::new();
+    let repo = Repo::empty("no-messages");
+    repo.write("a.txt", "one\n");
+    let mut app = home.open(&[&repo]);
+    app.click_at(At::Panel, "Recent messages");
+    app.wait("the answer", |a| a.mentions("You haven't committed anything here yet."));
+    app.key(Modifiers::NONE, Key::Escape);
+
+    // A failure is not shown as an empty list.
+    repo.write(".git/HEAD", "damaged");
+    app.click_at(At::Panel, "Recent messages");
+    app.wait("the error", |a| a.mentions("corrupted"));
+    app.sees_not("You haven't committed anything here yet.");
+}
+
+#[test]
 fn change_the_author() {
     let home = Home::new();
     let repo = Repo::new("author");
