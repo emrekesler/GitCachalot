@@ -80,6 +80,9 @@ pub enum Op {
     PushBranch(String),
     Checkout(String),
     CheckoutRemote(String),
+    /// Fetches `head` (a full ref) from `source` (a remote or a URL) and switches to it as the local `branch`, which
+    /// may exist already.
+    CheckoutPullRequest { branch: String, source: String, head: String },
     CheckoutDetached(Oid),
     CreateBranch { name: String, at: String, checkout: bool },
     /// Deletes local branches with one command (`-D`: the UI warns about a possible loss by looking at the unpushed
@@ -224,6 +227,7 @@ impl Op {
             Op::Commit { .. }
                 | Op::Checkout(_)
                 | Op::CheckoutRemote(_)
+                | Op::CheckoutPullRequest { .. }
                 | Op::CheckoutDetached(_)
                 | Op::CreateBranch { .. }
                 | Op::DeleteBranches(_)
@@ -293,7 +297,7 @@ fn restore(repo: &Path, env: &GitEnv, to: &RefState, soft: bool) -> Result<Strin
 
 impl Op {
     pub fn network(&self) -> bool {
-        matches!(self, Op::Fetch | Op::FetchRemote(_) | Op::Pull { .. } | Op::Push { .. } | Op::UpdateBranch(_) | Op::PushBranch(_) | Op::PushTag { .. } | Op::DeleteTag { remote: Some(_), .. } | Op::DeleteRemoteBranch { .. })
+        matches!(self, Op::CheckoutPullRequest { .. } | Op::Fetch | Op::FetchRemote(_) | Op::Pull { .. } | Op::Push { .. } | Op::UpdateBranch(_) | Op::PushBranch(_) | Op::PushTag { .. } | Op::DeleteTag { remote: Some(_), .. } | Op::DeleteRemoteBranch { .. })
     }
 }
 
@@ -344,6 +348,7 @@ pub fn run_op(repo: &Path, env: &GitEnv, op: &Op) -> Result<String, OpError> {
                 args.push("--force-with-lease");
             }
             if let Some((remote, branch)) = set_upstream {
+                crate::checkout_pr::check_push(repo)?;
                 args.extend(["-u", remote, branch]);
             }
             git(&args)
@@ -352,6 +357,7 @@ pub fn run_op(repo: &Path, env: &GitEnv, op: &Op) -> Result<String, OpError> {
         Op::PushBranch(b) => crate::sync::push_branch(repo, env, b),
         Op::Checkout(b) => switch(repo, env, &[b]),
         Op::CheckoutRemote(b) => switch(repo, env, &["--track", b]),
+        Op::CheckoutPullRequest { branch, source, head } => crate::checkout_pr::checkout(repo, env, branch, source, head),
         Op::CheckoutDetached(id) => switch(repo, env, &["--detach", &id.to_string()]),
         Op::CreateBranch { name, at, checkout: true } => switch(repo, env, &["-c", name, at]),
         Op::CreateBranch { name, at, checkout: false } => git(&["branch", name, at]),
@@ -564,7 +570,7 @@ fn rebased(out: String) -> Result<String, OpError> {
 }
 
 /// `git switch` has no `--autostash`: when uncommitted changes block it, stash them, switch and put them back.
-fn switch(repo: &Path, env: &GitEnv, args: &[&str]) -> Result<String, OpError> {
+pub(crate) fn switch(repo: &Path, env: &GitEnv, args: &[&str]) -> Result<String, OpError> {
     let git = |args: &[&str]| git(repo, env, false, args, &[], None);
     let switch = || git(&[&["switch"], args].concat());
     let blocked = match switch() {

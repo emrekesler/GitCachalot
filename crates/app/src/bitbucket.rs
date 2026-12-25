@@ -64,7 +64,10 @@ fn web_url(pr: &Value) -> Option<String> {
 
 fn parse_prs(data: &Value) -> Result<Vec<PullRequest>, String> {
     let values = data["values"].as_array().ok_or(t("Invalid Bitbucket response"))?;
+    let repo = |pr: &Value, side: &str| pr[side]["repository"]["full_name"].as_str().map(str::to_owned);
     Ok(values.iter().filter_map(|pr| Some(PullRequest {
+        fork: repo(pr, "source") != repo(pr, "destination"),
+        head_repo: repo(pr, "source"),
         number: pr["id"].as_u64()?,
         title: pr["title"].as_str()?.into(),
         head: pr["source"]["branch"]["name"].as_str()?.into(),

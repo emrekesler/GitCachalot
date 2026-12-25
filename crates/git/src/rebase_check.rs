@@ -379,6 +379,10 @@ fn advise(repo: &Repository, me: &Me, branch: &str, tip: Oid, source: Option<&st
     if mains.contains(&lower) || LONG_LIVED.contains(&lower.as_str()) || LONG_LIVED_FOLDERS.iter().any(|f| lower.starts_with(f)) {
         return Ok(None);
     }
+    // A pull request checked out to look at it: the commits are someone else's.
+    if crate::checkout_pr::follows_elsewhere(repo, branch)? {
+        return Ok(None);
+    }
     let refs = refs(repo)?;
     let Some(base) = find_base(repo, &refs, &mains, branch, tip, source)? else { return Ok(None) };
     if base.behind == 0 {

@@ -2,6 +2,7 @@
 //! It checks what a real one would refuse (missing or wrong credentials, a wrong sign-in proof), so the
 //! integration can be tested from the button to the request without an account.
 
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -21,6 +22,8 @@ pub const OAUTH_TOKENS: [&str; 2] = ["oauth-first", "oauth-second"];
 pub struct Online {
     /// Open pull requests: number, title, source, target.
     pub prs: Vec<(u64, String, String, String)>,
+    /// `owner/repo` of the pull requests that come from a fork, by number; empty if the fork was deleted.
+    pub forks: BTreeMap<u64, String>,
     /// Bodies of the pull requests the app created.
     pub created: Vec<Value>,
     /// Every request as `METHOD path`.
@@ -63,6 +66,12 @@ impl Server {
 
     pub fn add_pr(&self, number: u64, title: &str, head: &str, base: &str) {
         self.online().prs.push((number, title.into(), head.into(), base.into()));
+    }
+
+    /// A pull request whose branch is in the repository `fork`.
+    pub fn add_fork_pr(&self, number: u64, title: &str, fork: &str, head: &str, base: &str) {
+        self.add_pr(number, title, head, base);
+        self.online().forks.insert(number, fork.into());
     }
 
     fn serve(&self, mut stream: TcpStream) -> std::io::Result<()> {
@@ -120,6 +129,11 @@ impl Server {
         let github = bearer(&[GITHUB_TOKEN, OAUTH_TOKENS[0], OAUTH_TOKENS[1]]);
         let basic = format!("Basic {}", STANDARD.encode(format!("me@example.com:{BITBUCKET_TOKEN}")));
         let bitbucket = auth == Some(&basic) || bearer(&OAUTH_TOKENS);
+        let forks = online.forks.clone();
+        let source = |n: &u64| match forks.get(n).map(String::as_str) {
+            Some("") => Value::Null,
+            fork => json!({"full_name": fork.unwrap_or("acme/web")}),
+        };
         match (r.method.as_str(), path) {
             (_, p) if p.starts_with("/github/user") && !github => (401, json!({"message": "Bad credentials"})),
             ("GET", "/github/user") => (200, json!({"login": "octo", "name": "Octo Cat", "avatar_url": "", "email": null})),
@@ -130,7 +144,7 @@ impl Server {
             // A private repository doesn't admit that it exists.
             (_, "/github/repos/acme/web/pulls") if !github => (404, json!({"message": "Not Found"})),
             ("GET", "/github/repos/acme/web/pulls") => (200, online.prs.iter().map(|(n, title, head, base)| json!({
-                "number": n, "title": title, "head": {"ref": head}, "base": {"ref": base}, "user": {"login": "octo"},
+                "number": n, "title": title, "head": {"ref": head, "repo": source(n)}, "base": {"ref": base, "repo": {"full_name": "acme/web"}}, "user": {"login": "octo"},
                 "draft": false, "html_url": format!("https://github.com/acme/web/pull/{n}"),
             })).collect()),
             ("POST", "/github/repos/acme/web/pulls") => {
@@ -145,8 +159,8 @@ impl Server {
             (_, p) if p.starts_with("/bitbucket/") && !bitbucket => (401, json!({"error": {"message": "Unauthorized"}})),
             ("GET", "/bitbucket/user") => (200, json!({"display_name": "Bucket Bob"})),
             ("GET", "/bitbucket/repositories/acme/web/pullrequests") => (200, json!({"values": online.prs.iter().map(|(n, title, head, base)| json!({
-                "id": n, "title": title, "source": {"branch": {"name": head}}, "destination": {"branch": {"name": base}},
-                "author": {"display_name": "Bob"}, "links": {"html": {"href": format!("https://bitbucket.org/acme/web/pull-requests/{n}")}},
+                "id": n, "title": title, "source": {"branch": {"name": head}, "repository": source(n)},
+                "destination": {"branch": {"name": base}, "repository": {"full_name": "acme/web"}}, "author": {"display_name": "Bob"}, "links": {"html": {"href": format!("https://bitbucket.org/acme/web/pull-requests/{n}")}},
             })).collect::<Vec<_>>()})),
             ("POST", "/bitbucket/repositories/acme/web/pullrequests") => {
                 let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();

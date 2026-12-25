@@ -1,5 +1,7 @@
 //! Remotes, and GitHub and Bitbucket Cloud against the stand-in server: no account or network needed.
 
+use eframe::egui;
+
 use super::server::{Server, BITBUCKET_TOKEN, GITHUB_TOKEN, OAUTH_TOKENS};
 use super::support::{At, App, Home, Repo};
 use crate::system;
@@ -328,4 +330,85 @@ fn a_service_that_is_down_is_reported() {
     // The app works on without it.
     app.click_at(At::Toolbar, "Push");
     app.done("Push done");
+}
+
+#[test]
+fn check_out_pull_requests() {
+    let home = Home::new();
+    let server = Server::start();
+    let repo = Repo::new("pull-requests").hosted_at("git@github.com-work:acme/web.git");
+    // Whatever git asks of this SSH alias is answered by the local repository.
+    let bare = repo.bare().to_str().unwrap().replace('\\', "/");
+    repo.git(&["config", "ssh.variant", "simple"]);
+    repo.git(&["config", "core.sshCommand", &format!("sh -c 'git upload-pack \"{bare}\"' --")]);
+    let colleague = repo.colleague();
+    colleague.git(&["switch", "-qc", "speedup"]);
+    colleague.commit("s.txt", "s\n", "Speed up");
+    colleague.git(&["push", "-q", "origin", "speedup"]);
+    colleague.git(&["switch", "-q", "main"]);
+    let publish = || colleague.git(&["push", "-q", "-f", "origin", "HEAD:refs/pull/8/head"]);
+    colleague.commit("f.txt", "f\n", "From a fork");
+    publish();
+    server.add_pr(3, "Speed things up", "speedup", "main");
+    server.add_fork_pr(8, "Fix a typo", "octo/web", "main", "main");
+    server.add_fork_pr(9, "Lost", "", "gone", "main");
+    system::state().keychain.insert("github:work".into(), GITHUB_TOKEN.into());
+
+    let mut app = home.open(&[&repo]);
+    app.wait("the list", |a| a.has(At::Sidebar, "#8 Fix a typo"));
+    // A branch of this repository that wasn't fetched yet keeps its name and is tracked.
+    app.menu(At::Sidebar, "#3 Speed things up", &["Checkout speedup"]);
+    app.done("Checkout speedup done");
+    assert_eq!(repo.git(&["rev-parse", "--abbrev-ref", "speedup@{upstream}"]), "origin/speedup");
+    app.undo();
+    assert_eq!((repo.head(), repo.branches()), ("main".into(), vec!["main".into()]));
+
+    app.menu(At::Sidebar, "#8 Fix a typo", &["Checkout pr/8"]);
+    app.done("Checkout pr/8 done");
+    assert_eq!((repo.head(), repo.log("HEAD")), ("pr/8".into(), vec!["From a fork".into(), "First".into()]));
+    // On the branch there is nothing to check out any more; Pull brings what is new.
+    app.menu(At::Sidebar, "#8 Fix a typo", &[]);
+    assert!(!app.has(At::Any, "Checkout pr/8"));
+    app.key(egui::Modifiers::NONE, egui::Key::Escape);
+    colleague.commit("f.txt", "g\n", "Follow-up");
+    publish();
+    app.click_at(At::Toolbar, "Pull");
+    app.done("Pull done");
+    assert_eq!(repo.log("HEAD")[0], "Follow-up");
+    app.click_at(At::Toolbar, "Push");
+    app.failed("This branch follows a pull request from another repository");
+    assert!(!repo.git(&["ls-remote", repo.bare().to_str().unwrap()]).contains("refs/heads/pr/8"));
+
+    // Rewritten meanwhile: refused, and the branch stays.
+    repo.git(&["switch", "-q", "main"]);
+    app.refresh();
+    let mine = repo.sha("pr/8");
+    colleague.git(&["commit", "-q", "--amend", "-m", "Reworded"]);
+    publish();
+    app.menu(At::Sidebar, "#8 Fix a typo", &["Checkout pr/8"]);
+    app.failed("Nothing was changed: your branch for this pull request has commits of its own");
+    assert_eq!((repo.head(), repo.sha("pr/8")), ("main".into(), mine));
+
+    // GitHub no longer has this one.
+    app.menu(At::Sidebar, "#9 Lost", &["Checkout pr/9"]);
+    app.failed("Checkout pr/9 failed");
+    assert_eq!(repo.head(), "main");
+}
+
+#[test]
+fn a_bitbucket_pull_request_from_a_deleted_fork() {
+    let home = Home::new();
+    let server = Server::start();
+    server.add_fork_pr(4, "Lost", "", "fix", "main");
+    let repo = Repo::new("deleted-fork").hosted_at("https://bitbucket.org/acme/web.git");
+    let mut app = home.open(&[&repo]);
+    integrations(&mut app);
+    app.click("Use a Bitbucket API token");
+    app.fill(At::Any, 0, "me@example.com");
+    app.fill(At::Any, 1, BITBUCKET_TOKEN);
+    app.click("Connect to Bitbucket");
+    app.click("Exit settings");
+    app.wait("the list", |a| a.has(At::Sidebar, "#4 Lost"));
+    app.menu(At::Sidebar, "#4 Lost", &[]);
+    assert!(!app.item(At::Any, "Checkout pr/4").enabled);
 }

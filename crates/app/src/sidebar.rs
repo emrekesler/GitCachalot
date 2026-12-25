@@ -27,14 +27,22 @@ struct Cx<'a> {
 }
 
 impl Cx<'_> {
-    /// Open PR for a branch (local: the same name; remote: the same after the prefix).
+    /// Open PR for a branch (local: the same name; remote: the same after the prefix). A fork's branch says nothing
+    /// about ours of the same name, unless ours is pushed to that fork.
     fn pr_for(&self, b: &Branch) -> Option<&PullRequest> {
-        let name = match &b.remote {
-            Some(remote) if crate::hosting::primary(self.snap)?.0 != *remote => return None,
-            Some(remote) => remote_leaf(&b.name, remote),
-            None => b.name.as_str(),
-        };
-        self.prs.iter().find(|p| p.head == name)
+        match &b.remote {
+            Some(remote) if crate::hosting::primary(self.snap)?.0 != *remote => None,
+            Some(remote) => self.prs.iter().find(|p| !p.fork && p.head == remote_leaf(&b.name, remote)),
+            None => self.prs.iter().find(|p| p.local_branch() == b.name || (p.fork && p.head == b.name && self.pushed_to_fork(b, p))),
+        }
+    }
+
+    fn pushed_to_fork(&self, b: &Branch, pr: &PullRequest) -> bool {
+        let (Some(up), Some(fork)) = (&b.upstream, &pr.head_repo) else { return false };
+        self.snap.remotes.iter().any(|(name, url)| {
+            up.strip_prefix(name.as_str()).and_then(|s| s.strip_prefix('/')) == Some(pr.head.as_str())
+                && crate::hosting::parse(url).is_some_and(|(_, owner, repo)| format!("{owner}/{repo}").eq_ignore_ascii_case(fork))
+        })
     }
 }
 
@@ -707,7 +715,11 @@ fn pr_list(ui: &mut egui::Ui, cx: &Cx, error: Option<&str>, actions: &mut Vec<Ac
         row.icon_color = if pr.draft { theme::c().text_dim } else { theme::c().green };
         let r = row.show(ui);
         let draft = if pr.draft { format!(" ({})", t("draft")) } else { String::new() };
-        let r = r.on_hover_text(format!("{} → {}{draft}\n@{}\n{}", pr.head, pr.base, pr.author, t("Double-click to open in browser")));
+        let from = match &pr.head_repo {
+            Some(repo) if pr.fork => format!("{repo}: {}", pr.head),
+            _ => pr.head.clone(),
+        };
+        let r = r.on_hover_text(format!("{from} → {}{draft}\n@{}\n{}", pr.base, pr.author, t("Double-click to open in browser")));
         if r.clicked()
             && let Some(b) = branch
         {
@@ -721,14 +733,18 @@ fn pr_list(ui: &mut egui::Ui, cx: &Cx, error: Option<&str>, actions: &mut Vec<Ac
                 actions.push(Action::OpenUrl(pr.url.clone()));
                 ui.close();
             }
-            if let Some(b) = branch
-                && !b.is_head
-                && ui.button(tf!("Checkout {branch}", branch = pr.head)).clicked()
-            {
-                actions.push(Action::Op(match &b.remote {
-                    Some(_) => Op::CheckoutRemote(b.name.clone()),
-                    None => Op::Checkout(b.name.clone()),
-                }));
+            if branch.is_some_and(|b| b.is_head) {
+                return;
+            }
+            let (name, op) = match branch {
+                Some(b) if b.remote.is_some() => (pr.head.clone(), Some(Op::CheckoutRemote(b.name.clone()))),
+                Some(b) if !pr.fork || b.name == pr.head => (b.name.clone(), Some(Op::Checkout(b.name.clone()))),
+                // Not here yet, or a fork's pull request that may have new commits since.
+                _ => (pr.local_branch(), crate::hosting::checkout_pr(cx.snap, pr)),
+            };
+            let button = ui.add_enabled(op.is_some(), egui::Button::new(tf!("Checkout {branch}", branch = name)));
+            if button.on_disabled_hover_text(t("The repository this pull request comes from no longer exists.")).clicked() {
+                actions.extend(op.map(Action::Op));
                 ui.close();
             }
         });
@@ -1112,4 +1128,48 @@ mod tests {
         }
         assert_eq!((st.filter.as_str(), st.focus_filter), ("v1", false));
     }
+}
+
+#[test]
+fn a_pull_request_belongs_to_the_right_branch() {
+    let dir = std::env::temp_dir().join(format!("gc-pr-badge-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let env = gc_git::GitEnv { identity: Some(("t".into(), "t@example.com".into())), ..Default::default() };
+    gc_git::init_repo(&dir, &env).unwrap();
+    let git = |args: &[&str]| {
+        let mut cmd = env.command(&dir, false);
+        cmd.args(args);
+        let out = gc_git::run(cmd, None).unwrap();
+        assert!(out.ok, "{args:?}: {}", out.stderr);
+    };
+    git(&["commit", "-q", "--allow-empty", "-m", "one"]);
+    git(&["branch", "-M", "main"]);
+    git(&["remote", "add", "origin", "git@github.com:acme/web.git"]);
+    git(&["remote", "add", "me", "git@github.com:Octo/web.git"]);
+    for name in ["fix", "topic", "pr/8"] {
+        git(&["branch", name]);
+    }
+    for name in ["origin/main", "origin/topic", "me/fix"] {
+        git(&["update-ref", &format!("refs/remotes/{name}"), "HEAD"]);
+    }
+    git(&["branch", "-q", "--set-upstream-to=me/fix", "fix"]);
+    let pr = |number, head: &str, fork: bool| PullRequest {
+        number,
+        title: String::new(),
+        head: head.into(),
+        base: "main".into(),
+        author: String::new(),
+        draft: false,
+        url: String::new(),
+        fork,
+        head_repo: Some(if fork { "octo/web" } else { "acme/web" }.into()),
+    };
+    // A fork's `main` and `topic` aren't ours; `fix` is, because it is pushed to that fork.
+    let prs = [pr(8, "main", true), pr(9, "topic", true), pr(10, "topic", false), pr(11, "fix", true)];
+    let snap = gc_git::load(&dir, 10).unwrap();
+    let cx = Cx { snap: &snap, prs: &prs, fetch_error: None };
+    let found: Vec<_> = snap.branches.iter().filter_map(|b| Some((b.name.as_str(), cx.pr_for(b)?.number))).collect();
+    assert_eq!(found, [("fix", 11), ("origin/topic", 10), ("pr/8", 8), ("topic", 10)]);
+    let _ = std::fs::remove_dir_all(&dir);
 }

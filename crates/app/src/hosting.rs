@@ -1,5 +1,6 @@
-use gc_git::{Oid, RepoSnapshot};
+use gc_git::{Oid, Op, RepoSnapshot};
 
+use crate::github::PullRequest;
 use crate::sidebar::remote_of;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -40,6 +41,29 @@ pub fn commit_page(snap: &RepoSnapshot, id: Oid) -> Option<(Host, Option<String>
         };
         (host, Some(url))
     }))
+}
+
+/// Fetches the pull request and switches to it. `None` if there is nowhere to fetch it from.
+pub fn checkout_pr(snap: &RepoSnapshot, pr: &PullRequest) -> Option<Op> {
+    let (remote, url) = primary(snap)?;
+    let (host, owner, repo) = parse(url)?;
+    let (source, head) = match (pr.fork, host) {
+        (false, _) => (remote.clone(), format!("refs/heads/{}", pr.head)),
+        // GitHub also keeps the commits in the repository the pull request is opened in.
+        (true, Host::GitHub) => (remote.clone(), format!("refs/pull/{}/head", pr.number)),
+        (true, Host::Bitbucket) => (sibling_url(url, &owner, &repo, pr.head_repo.as_deref()?)?, format!("refs/heads/{}", pr.head)),
+    };
+    Some(Op::CheckoutPullRequest { branch: pr.local_branch(), source, head })
+}
+
+/// The address of `other` (`owner/repo`) on the same site, reached the same way as `url`: same SSH alias or user.
+fn sibling_url(url: &str, owner: &str, repo: &str, other: &str) -> Option<String> {
+    let url = clone_url(url);
+    let path = format!("{owner}/{repo}");
+    let at = url.rfind(&path)?;
+    let sibling = format!("{}{other}{}", &url[..at], &url[at + path.len()..]);
+    let (host, owner, repo) = parse(&sibling)?;
+    (host == parse(&url)?.0 && format!("{owner}/{repo}") == other).then_some(sibling)
 }
 
 /// Does a remote-tracking branch of `remote` contain the commit? Asked of the repository, not of the loaded
@@ -128,6 +152,21 @@ fn cloud_remotes() {
     for remote in ["https://bitbucket.org.evil.test/a/b", "https://bitbucket.org@other.test/a/b",
         "https://github.com/a/b/extra", "https://bitbucket.org/../user", "https://other.test/bitbucket.org/a/b"] {
         assert_eq!(parse(remote), None);
+    }
+}
+
+#[test]
+fn a_fork_is_reached_like_the_remote() {
+    for (url, fork) in [
+        ("https://me@bitbucket.org/team/web.git", "https://me@bitbucket.org/bob/web-2.git"),
+        ("git@bitbucket.org-work:team/web.git", "git@bitbucket.org-work:bob/web-2.git"),
+        ("ssh://git@altssh.bitbucket.org:443/team/web", "ssh://git@altssh.bitbucket.org:443/bob/web-2"),
+        ("https://bitbucket.org/team/web/src/main/", "https://bitbucket.org/bob/web-2.git"),
+    ] {
+        assert_eq!(sibling_url(url, "team", "web", "bob/web-2").as_deref(), Some(fork));
+    }
+    for odd in ["", "bob", "bob/web/extra", "../web", "@evil.test/a/b"] {
+        assert_eq!(sibling_url("https://bitbucket.org/team/web.git", "team", "web", odd), None, "{odd}");
     }
 }
 

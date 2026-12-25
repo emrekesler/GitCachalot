@@ -24,10 +24,12 @@ pub fn configured_upstream(path: &Path, branch: &str) -> Result<Option<Upstream>
     let (Some(remote), Some(merge)) = (value(&config, &format!("branch.{branch}.remote"))?, value(&config, &format!("branch.{branch}.merge"))?) else {
         return Ok(None);
     };
+    let elsewhere = crate::checkout_pr::follows_elsewhere(&repo, branch)?;
     let mapped = repo.branch_upstream_name(&format!("refs/heads/{branch}")).ok();
     let Some(name) = mapped.and_then(|n| n.as_str().ok().map(str::to_owned)) else {
         let branch = merge.strip_prefix("refs/heads/").unwrap_or(&merge);
-        return Ok(Some(Upstream { name: format!("{remote}/{branch}"), exists: false }));
+        // A pull request from another repository has no ref here that could be missing.
+        return Ok(Some(Upstream { name: format!("{remote}/{branch}"), exists: elsewhere }));
     };
     let exists = repo.refname_to_id(&name).is_ok();
     Ok(Some(Upstream { name, exists }))

@@ -48,7 +48,9 @@ pub fn stale_branches(path: &Path) -> Result<Vec<StaleBranch>, git2::Error> {
         if mains.contains(&name) || busy.contains(&format!("refs/heads/{name}")) {
             continue;
         }
-        let gone = b.upstream().is_err() && config.get_string(&format!("branch.{name}.merge")).is_ok();
+        let gone = b.upstream().is_err()
+            && config.get_string(&format!("branch.{name}.merge")).is_ok()
+            && !crate::checkout_pr::follows_elsewhere(&repo, name)?;
         let mut merged = false;
         for &base in &bases {
             merged |= base == target || repo.graph_descendant_of(base, target)?;

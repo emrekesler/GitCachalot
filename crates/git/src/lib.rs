@@ -4,6 +4,7 @@
 //! through the git CLI. This way hooks, signing and credentials behave exactly as in real git.
 
 mod change_author;
+mod checkout_pr;
 mod cleanup;
 mod cli;
 mod compare;

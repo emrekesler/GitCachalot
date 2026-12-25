@@ -130,6 +130,17 @@ pub struct PullRequest {
     pub author: String,
     pub draft: bool,
     pub url: String,
+    /// The branch is in another repository than the one the PR is opened in.
+    pub fork: bool,
+    /// `owner/repo` the branch is in; `None` if that repository was deleted.
+    pub head_repo: Option<String>,
+}
+
+impl PullRequest {
+    /// The local branch it is checked out as. A fork's branch is often called `main` or like one of ours.
+    pub fn local_branch(&self) -> String {
+        if self.fork { format!("pr/{}", self.number) } else { self.head.clone() }
+    }
 }
 
 /// Open PRs (at most 100). Without a token it works only for public repositories.
@@ -150,7 +161,10 @@ fn parse_prs(json: &serde_json::Value) -> Vec<PullRequest> {
     let Some(list) = json.as_array() else { return Vec::new() };
     list.iter()
         .filter_map(|p| {
+            let repo = |side: &str| p[side]["repo"]["full_name"].as_str();
             Some(PullRequest {
+                fork: repo("head") != repo("base"),
+                head_repo: repo("head").map(str::to_owned),
                 number: p["number"].as_u64()?,
                 title: p["title"].as_str()?.to_owned(),
                 head: p["head"]["ref"].as_str()?.to_owned(),
@@ -191,10 +205,17 @@ mod tests {
         let json = serde_json::json!([
             {"number": 7, "title": "Ekle", "head": {"ref": "feature/x"}, "base": {"ref": "main"},
              "user": {"login": "ali"}, "draft": true, "html_url": "https://github.com/a/b/pull/7"},
-            {"number": "bozuk"}
+            {"number": "bozuk"},
+            {"number": 8, "title": "Fork", "head": {"ref": "main", "repo": {"full_name": "veli/b"}},
+             "base": {"ref": "main", "repo": {"full_name": "a/b"}}, "html_url": "https://github.com/a/b/pull/8"},
+            {"number": 9, "title": "Deleted fork", "head": {"ref": "main", "repo": null},
+             "base": {"ref": "main", "repo": {"full_name": "a/b"}}, "html_url": "https://github.com/a/b/pull/9"}
         ]);
         let prs = parse_prs(&json);
-        assert_eq!(prs.len(), 1);
+        assert_eq!(prs.len(), 3);
+        assert_eq!((prs[0].fork, prs[0].local_branch()), (false, "feature/x".into()));
+        assert_eq!((prs[1].fork, prs[1].local_branch(), prs[1].head_repo.as_deref()), (true, "pr/8".into(), Some("veli/b")));
+        assert_eq!((prs[2].fork, prs[2].head_repo.as_deref()), (true, None));
         assert_eq!((prs[0].number, prs[0].head.as_str(), prs[0].draft), (7, "feature/x", true));
     }
 

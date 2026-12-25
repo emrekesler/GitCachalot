@@ -3604,7 +3604,7 @@ fn op_label(op: &Op) -> String {
         Op::Push { .. } => tr("Push").into(),
         Op::UpdateBranch(name) => tf!("Pull {branch}", branch = name),
         Op::PushBranch(name) => tf!("Push {branch}", branch = name),
-        Op::Checkout(b) | Op::CheckoutRemote(b) => tf!("Checkout {branch}", branch = b),
+        Op::Checkout(b) | Op::CheckoutRemote(b) | Op::CheckoutPullRequest { branch: b, .. } => tf!("Checkout {branch}", branch = b),
         Op::CheckoutDetached(id) => tf!("Checkout {branch}", branch = short(*id)),
         Op::CreateBranch { name, .. } => tf!("Create branch: {name}", name),
         Op::DeleteBranches(names) => match names.as_slice() {
@@ -3719,6 +3719,7 @@ fn overlay_text(op: &Op) -> Option<&'static str> {
         Op::Push { force: true, .. } => tr("Force pushing"),
         Op::Push { .. } => tr("Pushing"),
         Op::PushTag { .. } | Op::PushBranch(_) => tr("Pushing"),
+        Op::CheckoutPullRequest { .. } => tr("Checking out branch"),
         Op::DeleteTag { remote: Some(_), .. } => tr("Deleting tag"),
         Op::Restore { undo: true, .. } | Op::RestoreRename { undo: true, .. } => tr("Undoing"),
         Op::Restore { undo: false, .. } | Op::RestoreRename { undo: false, .. } => tr("Redoing"),
