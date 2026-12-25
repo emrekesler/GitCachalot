@@ -22,6 +22,7 @@ use crate::patch;
 use crate::tf;
 use crate::theme::{self, icons};
 use crate::sidebar;
+use crate::move_commits;
 
 const ROW_H: f32 = 28.0;
 const ROW_INNER: f32 = 22.0;
@@ -784,6 +785,7 @@ fn commit_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, c: &Commit, actions: &mut
         }
     }
     change_author::menu_item(ui, snap, &[c.id], actions);
+    move_commits::menu_item(ui, snap, c.id, actions);
     ui.separator();
 
     let mut item = |ui: &mut egui::Ui, text: String, a: Action| {

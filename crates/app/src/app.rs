@@ -31,6 +31,7 @@ use crate::upstream::{self, UpstreamDialog};
 use crate::workspace::{self, RepoInfo};
 use crate::i18n::{self, t as tr, Lang};
 use crate::lost_commits::LostCommits;
+use crate::move_commits::MoveCommits;
 use crate::tf;
 use crate::theme::icons;
 use crate::system;
@@ -77,6 +78,8 @@ pub enum Action {
     StartRevertMerge(Oid),
     /// Look up who wrote these commits, then ask for the new author.
     StartChangeAuthor(Vec<Oid>),
+    /// Look up what would leave the checked-out branch from this commit on, then ask for the new branch's name.
+    StartMoveCommits(Oid),
     StartInteractive(String),
     /// Ask where to save these commits (oldest first) as a patch file.
     SavePatch(Vec<Oid>),
@@ -175,6 +178,7 @@ pub enum Dialog {
     RevertMerge(RevertMerge),
     ApplyPatch(Arc<gc_git::PatchFile>),
     ChangeAuthor(ChangeAuthor),
+    MoveCommits(MoveCommits),
     CreatePr { head: String, base: String, title: String, body: String, sending: bool },
     /// A new (`edit: None`) or an existing workspace; unless `all_profiles`, it is visible only in the active
     /// profile.
@@ -347,6 +351,7 @@ enum Msg {
     /// `confirmed`: the question the user already said yes to.
     Checked { tab: u64, op: Op, confirmed: Option<gc_git::Check>, check: gc_git::Check },
     RebaseAdvice { tab: u64, key: u64, result: Result<Option<gc_git::RebaseAdvice>, String> },
+    MoveInfo { tab: u64, result: Result<gc_git::CommitMove, OpError> },
     RebaseList { tab: u64, onto: String, result: Result<Vec<(Oid, String, String)>, String> },
     LostCommits { tab: u64, result: Result<Vec<gc_git::LostCommit>, String> },
     LostChanges { tab: u64, tip: Oid, result: Result<gc_git::Changes, String> },
@@ -1354,6 +1359,12 @@ impl GcApp {
                     Ok(info) => self.dialog = Some((tab, Dialog::ChangeAuthor(ChangeAuthor::new(info)))),
                     Err(e) => self.status = Some((e, true)),
                 },
+                Msg::MoveInfo { tab, result } => match result {
+                    // Not over another tab or a dialog opened in the meantime: the answer would go to the wrong place.
+                    _ if self.tab_index(tab) != Some(self.active) || self.start_active || self.dialog.is_some() => {}
+                    Ok(info) => self.dialog = Some((tab, Dialog::MoveCommits(MoveCommits::new(info)))),
+                    Err(e) => self.status = Some((tr_error(&e.message), true)),
+                },
                 Msg::Details { tab, id, result } => {
                     let Some(i) = self.tab_index(tab) else { continue };
                     match result {
@@ -1838,6 +1849,10 @@ impl GcApp {
                 let t = &self.tabs[i];
                 let (tab, path) = (t.id, t.workdir());
                 self.spawn(ctx, move || Msg::AuthorInfo { tab, result: gc_git::author_change(&path, &env, ids) });
+            }
+            Action::StartMoveCommits(from) => {
+                let (tab, path) = (t.id, t.workdir());
+                self.spawn(ctx, move || Msg::MoveInfo { tab, result: gc_git::commit_move(&path, from) });
             }
             Action::StartInteractive(onto) => {
                 let (tab, path) = (t.id, t.workdir());
@@ -2843,6 +2858,10 @@ impl GcApp {
                     keep = crate::patch::show(ui, patch, snap, actions);
                 }
                 Dialog::ChangeAuthor(d) => keep = d.show(ui, actions),
+                Dialog::MoveCommits(d) => {
+                    let snap = self.tabs.iter().find(|t| t.id == tab_id).and_then(|t| t.snap.as_deref());
+                    keep = d.show(ui, snap, actions);
+                }
                 Dialog::CreatePr { head, base, title, body, sending } => {
                     dialog::head(ui, icons::GIT_PULL_REQUEST, tr("Create pull request"), Some(&format!("{head}  →  {base}")));
                     let bases: Vec<String> = self
@@ -3470,6 +3489,7 @@ fn op_label(op: &Op) -> String {
             [one] => tf!("Change the author of {sha}", sha = short(*one)),
             _ => tf!("Change the author of {n} commits", n = ids.len()),
         },
+        Op::MoveToNewBranch { name, .. } => tf!("Move commits to {name}", name),
         Op::Ignore { pattern, .. } => tf!("Add {pattern} to .gitignore", pattern),
         Op::StashPush(_) | Op::StashFile { .. } => tr("Stash").into(),
         Op::StashApply(i, _) => tf!("Stash apply #{i}", i),

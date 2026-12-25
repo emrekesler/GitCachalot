@@ -217,6 +217,72 @@ fn cherry_pick_revert_reset_and_detached_head() {
 }
 
 #[test]
+fn move_commits_to_a_new_branch() {
+    let home = Home::new();
+    let repo = Repo::new("move").with_origin();
+    repo.commit("b.txt", "two\n", "Second");
+    repo.commit("c.txt", "three\n", "Third");
+    repo.write("a.txt", "not committed\n");
+    let mut app = home.open(&[&repo]);
+    let item = "Move this and later commits to a new branch…";
+    app.menu(At::Middle, "Second", &[item]);
+    app.wait("the dialog", |a| a.mentions("Move 2 commits to a new branch"));
+    app.sees("'main' goes back to");
+    app.sees_not("the next pull brings them back");
+    app.click("Cancel");
+    assert_eq!((repo.head().as_str(), repo.branches().len()), ("main", 1));
+
+    app.menu(At::Middle, "Second", &[item]);
+    app.wait("the dialog", |a| a.mentions("Move 2 commits to a new branch"));
+    assert!(!app.item(At::Middle, "Move commits").enabled);
+    app.fill(At::Middle, 0, "Main");
+    app.sees("A branch with this name already exists.");
+    assert!(!app.item(At::Middle, "Move commits").enabled);
+    app.fill(At::Middle, 0, "my work");
+    app.sees("This isn't a valid branch name.");
+    app.fill(At::Middle, 0, "feature/work");
+    app.click("Move commits");
+    app.done("Move commits to feature/work done");
+    assert_eq!((repo.head().as_str(), repo.log("main"), repo.log("feature/work")), ("feature/work", vec!["First".into()], vec!["Third".into(), "Second".into(), "First".into()]));
+    assert_eq!(repo.read("a.txt"), "not committed\n");
+    app.undo();
+    assert_eq!((repo.head().as_str(), repo.log("main").len(), repo.branches().len()), ("main", 3, 1));
+    app.redo();
+    assert_eq!((repo.head().as_str(), repo.log("main").len()), ("feature/work", 1));
+    assert_eq!(repo.read("a.txt"), "not committed\n");
+}
+
+#[test]
+fn moving_commits_warns_or_refuses() {
+    let home = Home::new();
+    let repo = Repo::new("move-warn");
+    repo.commit("b.txt", "two\n", "Second");
+    let repo = repo.with_origin();
+    repo.commit("c.txt", "three\n", "Third");
+    let mut app = home.open(&[&repo]);
+    let item = "Move this and later commits to a new branch…";
+    // The first commit has nothing before it.
+    app.menu(At::Middle, "First", &[]);
+    assert!(!app.item(At::Any, item).enabled);
+    app.key(Modifiers::NONE, Key::Escape);
+
+    app.menu(At::Middle, "Second", &[item]);
+    app.wait("the dialog", |a| a.mentions("Move 2 commits to a new branch"));
+    app.sees("1 of these commits are already on origin/main");
+    // A commit made elsewhere while the dialog is open must not be left out silently.
+    repo.commit("d.txt", "four\n", "Fourth");
+    app.fill(At::Middle, 0, "work");
+    app.click("Move commits");
+    app.failed("The branch changed in the meantime, so nothing was done. Try again.");
+    assert_eq!((repo.head().as_str(), repo.log("main").len(), repo.branches().len()), ("main", 4, 1));
+
+    repo.git(&["switch", "-q", "--detach"]);
+    app.refresh();
+    app.menu(At::Middle, "Fourth", &[]);
+    assert!(!app.item(At::Any, "Move this commit to a new branch…").enabled);
+}
+
+#[test]
 fn restore_an_old_version_of_a_file() {
     let home = Home::new();
     let repo = Repo::new("restore");

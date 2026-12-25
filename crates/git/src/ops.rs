@@ -149,6 +149,9 @@ pub enum Op {
     RevertMerge { id: Oid, keep: Oid },
     /// Give these commits of HEAD's history another author; dates, messages and files stay the same.
     ChangeAuthor { ids: Vec<Oid>, name: String, email: String },
+    /// Creates the branch `name` at `head`, checks it out and sets `branch` back to `base`; the files stay as they are.
+    /// `branch` and `head`: what was checked out when the user was asked; refused if that has changed.
+    MoveToNewBranch { name: String, branch: String, head: Oid, base: Oid },
     StashPush(Option<String>),
     /// Stashes the changes (staged and unstaged) of this file only.
     StashFile { path: String, message: Option<String> },
@@ -233,6 +236,7 @@ impl Op {
                 | Op::RewordHead(_)
                 | Op::AddToCommit(_)
                 | Op::ChangeAuthor { .. }
+                | Op::MoveToNewBranch { .. }
         )
     }
 
@@ -459,6 +463,7 @@ pub fn run_op(repo: &Path, env: &GitEnv, op: &Op) -> Result<String, OpError> {
         Op::RewordHead(message) => self::git(repo, env, false, &["commit", "--amend", "--only", "--allow-empty", "-F", "-"], &[], Some(message.as_bytes())),
         Op::AddToCommit(id) => crate::fixup::add_to_commit(repo, env, *id),
         Op::ChangeAuthor { ids, name, email } => crate::change_author::change_author(repo, env, ids, name, email),
+        Op::MoveToNewBranch { name, branch, head, base } => crate::move_commits::move_commits(repo, env, name, branch, *head, *base),
         Op::StashPush(msg) => match msg {
             Some(m) => git(&["stash", "push", "-u", "-m", m]),
             None => git(&["stash", "push", "-u"]),

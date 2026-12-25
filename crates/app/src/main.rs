@@ -12,6 +12,7 @@ mod dialog;
 mod highlight;
 mod i18n;
 mod lost_commits;
+mod move_commits;
 mod diff_search;
 mod diff_view;
 mod github;
