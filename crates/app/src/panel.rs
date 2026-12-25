@@ -23,6 +23,8 @@ pub mod co_author;
 pub mod message_reuse;
 
 const SIZE: f32 = 14.5;
+/// Commits from the commit box.
+const COMMIT_SHORTCUT: &str = if cfg!(target_os = "macos") { "⌘Enter" } else { "Ctrl+Enter" };
 
 pub fn show(ui: &mut egui::Ui, tab: &mut RepoTab, snap: &RepoSnapshot, profile: &Profile, avatars: &mut Avatars, actions: &mut Vec<Action>) {
     let open = tab.diff.as_ref().map(|d| (d.source, d.path.clone()));
@@ -257,6 +259,19 @@ fn toolbar_row(ui: &mut egui::Ui, st: &mut TabUi, lists: &[&[FileChange]], extra
     ui.add_space(4.0);
 }
 
+/// Whether the commit shortcut was pressed while writing in one of these boxes. Holding the keys down counts once, so
+/// that a refused commit isn't tried over and over.
+fn commit_shortcut(ui: &egui::Ui, boxes: [&egui::Response; 2]) -> bool {
+    // Behind an open dialog a box may still have the focus.
+    boxes.iter().any(|r| r.has_focus())
+        && ui.memory(|m| m.top_modal_layer().is_none())
+        && ui.input(|i| {
+            i.events.iter().any(|e| {
+                matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, repeat: false, modifiers: m, .. } if m.command && !m.shift && !m.alt)
+            })
+        })
+}
+
 fn commit_box(ui: &mut egui::Ui, st: &mut TabUi, snap: &RepoSnapshot, profile: &Profile, avatars: &mut Avatars, actions: &mut Vec<Action>) {
     let was_amend = st.amend;
     ui.add_enabled_ui(snap.head_id.is_some(), |ui| ui.checkbox(&mut st.amend, RichText::new(t("Amend previous commit")).size(14.0)));
@@ -273,10 +288,10 @@ fn commit_box(ui: &mut egui::Ui, st: &mut TabUi, snap: &RepoSnapshot, profile: &
         }
     }
     ui.add_space(6.0);
-    Frame::NONE.fill(theme::c().input).stroke(Stroke::new(1.0, theme::c().border)).corner_radius(4).inner_margin(Margin::same(8)).show(ui, |ui| {
-        ui.horizontal(|ui| {
+    let (summary, description) = Frame::NONE.fill(theme::c().input).stroke(Stroke::new(1.0, theme::c().border)).corner_radius(4).inner_margin(Margin::same(8)).show(ui, |ui| {
+        let summary = ui.horizontal(|ui| {
             let left = 72 - st.summary.chars().count() as i32;
-            ui.add(
+            let summary = ui.add(
                 TextEdit::singleline(&mut st.summary)
                     .hint_text(t("Commit summary"))
                     .font(egui::FontId::proportional(16.0))
@@ -284,9 +299,10 @@ fn commit_box(ui: &mut egui::Ui, st: &mut TabUi, snap: &RepoSnapshot, profile: &
                     .desired_width(ui.available_width() - 34.0),
             );
             ui.label(RichText::new(left.to_string()).size(15.0).color(if left < 0 { theme::c().red } else { theme::c().text_disabled }));
-        });
+            summary
+        }).inner;
         // Like GitKraken: the description takes a few lines, anything more scrolls inside the box.
-        egui::ScrollArea::vertical().id_salt("commit_body").max_height(76.0).show(ui, |ui| {
+        let description = egui::ScrollArea::vertical().id_salt("commit_body").max_height(76.0).show(ui, |ui| {
             ui.add(
                 TextEdit::multiline(&mut st.body)
                     .hint_text(t("Description"))
@@ -294,9 +310,10 @@ fn commit_box(ui: &mut egui::Ui, st: &mut TabUi, snap: &RepoSnapshot, profile: &
                     .frame(Frame::NONE)
                     .desired_rows(4)
                     .desired_width(f32::INFINITY),
-            );
-        });
-    });
+            )
+        }).inner;
+        (summary, description)
+    }).inner;
     ui.add_space(4.0);
     // An amended commit keeps its author.
     let head = snap.head_id.filter(|_| st.amend);
@@ -324,13 +341,31 @@ fn commit_box(ui: &mut egui::Ui, st: &mut TabUi, snap: &RepoSnapshot, profile: &
     };
     let original = st.amend.then(|| split_message(&snap.head_message).1);
     let message = join_message(&st.summary, &co_author::place(&st.body, original));
-    let enabled = !st.summary.trim().is_empty() && !(all && snap.unstaged.is_empty()) && snap.conflicts() == 0;
+    let blocked = if snap.conflicts() > 0 {
+        Some(t("Resolve the conflicts first."))
+    } else if all && snap.unstaged.is_empty() {
+        Some(t("There is nothing to commit."))
+    } else if st.summary.trim().is_empty() {
+        Some(t("Write a commit summary first."))
+    } else {
+        None
+    };
+    let enabled = blocked.is_none();
     let op = Op::Commit { message, amend: st.amend, all };
     let btn = Button::new(RichText::new(format!("{}  {label}", icons::GIT_COMMIT)).size(14.5))
         .fill(theme::c().green.gamma_multiply(if enabled { 0.55 } else { 0.18 }))
         .min_size(vec2(ui.available_width(), 38.0));
-    if ui.add_enabled(enabled, btn).clicked() {
-        actions.push(Action::Op(op));
+    let clicked = ui.add_enabled(enabled, btn).on_hover_text(format!("{label} ({COMMIT_SHORTCUT})")).clicked();
+    if clicked || commit_shortcut(ui, [&summary, &description]) {
+        match blocked {
+            Some(why) => {
+                if st.summary.trim().is_empty() {
+                    summary.request_focus();
+                }
+                actions.push(Action::Failed(why.to_owned()));
+            }
+            None => actions.push(Action::Op(op)),
+        }
     }
 }
 
@@ -892,6 +927,35 @@ mod tests {
         egui::Popup::close_all(&ctx);
         settle(false);
         assert!(frame(false, true), "the message has the focus again");
+    }
+
+    #[test]
+    fn the_commit_shortcut_counts_once_and_never_behind_a_dialog() {
+        let ctx = egui::Context::default();
+        let frame = |pressed: Option<bool>, dialog: bool| {
+            let modifiers = egui::Modifiers::COMMAND;
+            let events = pressed.map(|pressed| egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers });
+            let mut commits = false;
+            ctx.run_ui(egui::RawInput { events: events.into_iter().collect(), ..Default::default() }, |ui| {
+                let summary = ui.add(TextEdit::singleline(&mut String::new()).id_salt("summary"));
+                let body = ui.add(TextEdit::multiline(&mut String::new()).id_salt("body"));
+                body.request_focus();
+                commits |= super::commit_shortcut(ui, [&summary, &body]);
+                if dialog {
+                    egui::Modal::new(egui::Id::unique("dialog")).show(ui.ctx(), |ui| ui.label("Sure?"));
+                }
+            })
+            .drop_without_applying_deltas();
+            commits
+        };
+        (0..3).for_each(|_| assert!(!frame(None, false)));
+        assert!(frame(Some(true), false));
+        assert!(!frame(Some(true), false), "the keys are held down");
+        frame(Some(false), false);
+        assert!(frame(Some(true), false), "pressed again");
+        frame(Some(false), false);
+        (0..3).for_each(|_| assert!(!frame(None, true)));
+        assert!(!frame(Some(true), true), "a dialog is open");
     }
 
     #[test]

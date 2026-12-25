@@ -71,6 +71,7 @@ Open a file from the selected commit to compare both versions side by side. Here
 - **Squash merge** — bring a branch in as one new commit; its commits are listed in the message and their authors stay credited.
 - **Merge conflict resolution** — side-by-side ours / theirs view with line numbers, per-conflict choices and an editable result; conflicted files are grouped at the top of the changes panel.
 - **Co-authors** — credit the people you worked with: pick them from the repository's authors and they are added to the commit message.
+- **Commit from the keyboard** — `Ctrl+Enter` (`⌘Enter` on macOS) commits while you are writing the message.
 - **Reuse a commit message** — pick one of your recent messages below the commit box, even one that an undo or an amend took out of the history.
 - **Partial staging** — stage, unstage or discard single hunks or selected lines.
 - **Stop tracking** — committed a config file or a build folder by mistake? Take it out of git and add it to `.gitignore`; it stays on your disk.

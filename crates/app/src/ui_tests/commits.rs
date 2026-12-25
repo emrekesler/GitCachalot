@@ -2,7 +2,7 @@
 
 use eframe::egui::{Key, Modifiers};
 
-use super::support::{At, Home, Repo};
+use super::support::{App, At, Home, Repo};
 
 fn lines(n: usize) -> String {
     (1..=n).map(|i| format!("line {i}\n")).collect()
@@ -988,6 +988,81 @@ fn recent_messages_before_the_first_commit_and_after_an_error() {
     app.click_at(At::Panel, "Recent messages");
     app.wait("the error", |a| a.mentions("corrupted"));
     app.sees_not("You haven't committed anything here yet.");
+}
+
+/// Types in the commit box: 0 is the summary, 1 the description. The file filter above them comes and goes.
+fn fill_message(app: &mut App, field: usize, text: &str) {
+    let summary = app.fields(At::Panel).len() - 2;
+    app.fill(At::Panel, summary + field, text);
+}
+
+#[test]
+fn commit_from_the_keyboard() {
+    let home = Home::new();
+    let repo = Repo::new("keyboard");
+    repo.write("a.txt", "two\n");
+    repo.write("new.txt", "new\n");
+    let mut app = home.open(&[&repo]);
+    app.hover(At::Panel, "a.txt");
+    app.click("Stage File");
+
+    // From the summary: only what is staged, like the button.
+    fill_message(&mut app, 0, "Change a");
+    app.key(Modifiers::COMMAND, Key::Enter);
+    app.done("Commit done");
+    assert_eq!(repo.log("main"), ["Change a", "First"]);
+    assert_eq!(repo.status(), "?? new.txt");
+
+    // From the description, where Enter alone starts a new line and other combinations do nothing.
+    fill_message(&mut app, 0, "Add new");
+    fill_message(&mut app, 1, "one");
+    app.key(Modifiers::NONE, Key::Enter);
+    app.type_text("two");
+    app.key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Enter);
+    app.key(Modifiers::COMMAND | Modifiers::ALT, Key::Enter);
+    assert_eq!(repo.log("main"), ["Change a", "First"]);
+    app.key(Modifiers::COMMAND, Key::Enter);
+    app.done("Commit done");
+    assert_eq!(repo.git(&["log", "-1", "--format=%B"]), "Add new\n\none\ntwo");
+    assert_eq!(repo.status(), "");
+    app.undo();
+    assert_eq!(repo.log("main"), ["Change a", "First"]);
+
+    // Amending works the same way.
+    app.click_nth(At::Panel, "Amend previous commit", 0);
+    fill_message(&mut app, 0, "Change a, add new");
+    app.key(Modifiers::COMMAND, Key::Enter);
+    app.done("Amend done");
+    assert_eq!(repo.log("main"), ["Change a, add new", "First"]);
+}
+
+#[test]
+fn the_commit_shortcut_says_why_it_refuses() {
+    let home = Home::new();
+    let repo = conflicting("keyboard-refused");
+    repo.write("new.txt", "new\n");
+    let mut app = home.open(&[&repo]);
+
+    // Without a summary the cursor goes there.
+    fill_message(&mut app, 1, "Only a description");
+    app.key(Modifiers::COMMAND, Key::Enter);
+    app.failed("Write a commit summary first.");
+    app.type_text("Typed in the summary");
+    app.sees("Typed in the summary");
+
+    // Outside the two boxes it does nothing.
+    app.click_at(At::Sidebar, "LOCAL");
+    app.key(Modifiers::COMMAND, Key::Enter);
+    app.click_at(At::Sidebar, "LOCAL");
+    assert_eq!(repo.log("main"), ["Our change", "First"]);
+
+    app.menu(At::Sidebar, "other", &["Merge 'other' into 'main'"]);
+    app.failed("Merge other failed");
+    fill_message(&mut app, 0, "Too early");
+    app.key(Modifiers::COMMAND, Key::Enter);
+    app.failed("Resolve the conflicts first.");
+    app.sees("Too early");
+    assert_eq!(repo.log("main"), ["Our change", "First"]);
 }
 
 #[test]
