@@ -271,6 +271,71 @@ fn stage_a_hunk_and_a_line() {
     assert!(!repo.read("long.txt").contains("added a\n"));
 }
 
+fn png(w: u32, h: u32, color: [u8; 4]) -> Vec<u8> {
+    let mut data = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(w, h, image::Rgba(color)).write_to(&mut data, image::ImageFormat::Png).unwrap();
+    data.into_inner()
+}
+
+#[test]
+fn compare_two_versions_of_an_image() {
+    let home = Home::new();
+    let repo = Repo::new("images");
+    let write = |name: &str, data: &[u8]| std::fs::write(repo.dir.join(name), data).unwrap();
+    write("logo.png", &png(40, 20, [200, 0, 0, 255]));
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-q", "-m", "Logo"]);
+    write("logo.png", &png(80, 20, [0, 0, 200, 90]));
+    write("data.bin", b"\0\x01");
+    let mut app = home.open(&[&repo]);
+
+    // Next to each other and at the same scale, then one above the other.
+    app.click_at(At::Panel, "logo.png");
+    app.sees("40 × 20 px · ");
+    app.sees("80 × 20 px · ");
+    let (old, new) = (app.item(At::Middle, "Before: image").rect, app.item(At::Middle, "After: image").rect);
+    assert!(old.right() < new.left() && old.center().y == new.center().y);
+    assert_eq!((old.width() * 2.0, old.height()), (new.width(), new.height()));
+    app.click("Inline");
+    let (old, new) = (app.item(At::Middle, "Before: image").rect, app.item(At::Middle, "After: image").rect);
+    assert!(old.bottom() < new.top() && old.center().x == new.center().x);
+    app.click("Split");
+
+    // The open image follows the file, also when that stops being an image.
+    write("logo.png", b"\0broken");
+    app.refresh();
+    app.wait("the unreadable version", |a| a.mentions("This version can't be shown"));
+    app.sees("40 × 20 px · ");
+    assert!(!app.has(At::Middle, "After: image"));
+    write("logo.png", &png(80, 20, [0, 0, 200, 90]));
+    app.refresh();
+    app.wait("the new image", |a| a.has(At::Middle, "After: image"));
+
+    app.click_at(At::Middle, "Stage File");
+    assert_eq!(repo.status(), "M  logo.png\n?? data.bin");
+    app.sees_not("px · ");
+
+    // Other binary files have nothing to show.
+    app.click_at(At::Panel, "data.bin");
+    app.sees("Binary file — no diff to show");
+    app.click("Close diff");
+
+    // A commit that adds the image, and its deletion.
+    app.click_at(At::Middle, "Logo");
+    app.click_at(At::Panel, "logo.png");
+    app.sees("New image");
+    assert!(app.has(At::Middle, "New image: image") && !app.mentions("Before"));
+    app.click("History");
+    app.click_at(At::Sidebar, "Logo");
+    app.sees("New image");
+    app.click("Close diff");
+    repo.git(&["rm", "-q", "-f", "logo.png"]);
+    app.refresh();
+    app.click_at(At::Middle, "// Changes");
+    app.click_at(At::Panel, "logo.png");
+    assert!(app.has(At::Middle, "Deleted image: image") && !app.mentions("After"));
+}
+
 #[test]
 fn the_diff_viewer() {
     let home = Home::new();

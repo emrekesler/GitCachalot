@@ -13,6 +13,7 @@ use crate::commit_search;
 use crate::diff_search::{DiffSearch, Hit};
 use crate::highlight::{Highlight, Spans};
 use crate::i18n::t;
+use crate::image_diff;
 use crate::tf;
 use crate::theme;
 
@@ -417,6 +418,9 @@ pub fn show(ui: &mut egui::Ui, dv: &mut DiffView, actions: &mut Vec<Action>) {
     if let Some(e) = &dv.error {
         ui.label(RichText::new(e).color(theme::c().red));
         return;
+    }
+    if let Some(images) = &dv.hl.images {
+        return image_diff::show(ui, images, dv.split_view);
     }
     if dv.binary {
         ui.centered_and_justified(|ui| ui.label(t("Binary file — no diff to show")));

@@ -49,6 +49,9 @@ pub struct FileDiff {
     pub hunks: Vec<Hunk>,
     /// Raw unified patch (for partial stage/discard). `None` if it isn't UTF-8.
     pub patch: Option<String>,
+    /// The two versions of a binary file; `None` where the file doesn't exist.
+    pub old: Option<BinarySide>,
+    pub new: Option<BinarySide>,
 }
 
 #[derive(Debug, Clone)]
@@ -62,6 +65,17 @@ pub struct CommitDetails {
     pub files: Vec<FileChange>,
     pub additions: usize,
     pub deletions: usize,
+}
+
+/// Files larger than this are not read for the image preview.
+const MAX_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
+
+/// One version of a binary file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BinarySide {
+    pub size: u64,
+    /// `None`: too large to read.
+    pub data: Option<Vec<u8>>,
 }
 
 /// Changed files of a range and their line counts.
@@ -179,14 +193,16 @@ fn diff_of(path: &Path, source: DiffSource, file: &str, full_file: bool, ignore_
 
     let mut out = FileDiff::default();
     for i in 0..diff.deltas().len() {
-        let Some(mut patch) = Patch::from_diff(&diff, i)? else {
+        let Some(mut patch) = Patch::from_diff(&diff, i)?.filter(|p| !p.delta().flags().is_binary()) else {
             out.binary = true;
+            if let Some(delta) = diff.get_delta(i) {
+                // A file replaced by another kind of entry comes as two deltas, each with one side.
+                let committed = matches!(source, DiffSource::Commit(_) | DiffSource::Range { .. } | DiffSource::Index);
+                out.old = out.old.or(binary_side(&repo, &delta.old_file(), false)?);
+                out.new = out.new.or(binary_side(&repo, &delta.new_file(), !committed)?);
+            }
             continue;
         };
-        if patch.delta().flags().is_binary() {
-            out.binary = true;
-            continue;
-        }
         // shortcut: partial staging is off for files that aren't UTF-8; if needed, the patch must be handled as
         // bytes.
         out.patch = if ignore_ws { None } else { patch.to_buf().ok().and_then(|b| b.as_str().ok().map(str::to_owned)) };
@@ -215,6 +231,27 @@ fn diff_of(path: &Path, source: DiffSource, file: &str, full_file: bool, ignore_
         }
     }
     Ok(out)
+}
+
+/// Reads one version of a binary file, from the working directory or from the repository.
+fn binary_side(repo: &Repository, file: &git2::DiffFile, on_disk: bool) -> Result<Option<BinarySide>, git2::Error> {
+    use git2::FileMode;
+    if !matches!(file.mode(), FileMode::Blob | FileMode::BlobGroupWritable | FileMode::BlobExecutable) {
+        return Ok(None);
+    }
+    if on_disk {
+        let (Some(root), Some(path)) = (repo.workdir(), file.path()) else { return Ok(None) };
+        let path = root.join(path);
+        let read = || {
+            let size = std::fs::metadata(&path)?.len();
+            let data = if size > MAX_IMAGE_BYTES { None } else { Some(std::fs::read(&path)?) };
+            Ok(Some(BinarySide { size, data }))
+        };
+        return read().map_err(|e: std::io::Error| git2::Error::from_str(&format!("{}: {e}", path.display())));
+    }
+    let size = repo.odb()?.read_header(file.id())?.0 as u64;
+    let data = if size > MAX_IMAGE_BYTES { None } else { Some(repo.find_blob(file.id())?.content().to_vec()) };
+    Ok(Some(BinarySide { size, data }))
 }
 
 /// One row of the side-by-side (split) view. A `None` side = hatched gap.
@@ -330,8 +367,6 @@ mod tests {
     #[test]
     fn split_pairs_deletes_with_adds_and_pads_the_rest() {
         let diff = FileDiff {
-            binary: false,
-            patch: None,
             hunks: vec![Hunk {
                 header: "@@".into(),
                 lines: vec![
@@ -343,6 +378,7 @@ mod tests {
                     l(LineKind::Del, "d"),
                 ],
             }],
+            ..Default::default()
         };
         let rows = split_rows(&diff);
         let shape: Vec<(bool, bool)> = rows
@@ -388,6 +424,66 @@ mod tests {
             assert_eq!(changed(&fd), [(LineKind::Del, "c".to_owned()), (LineKind::Add, "C".to_owned())]);
             assert!(fd.patch.is_none());
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reads_both_versions_of_a_binary_file() {
+        let dir = std::env::temp_dir().join(format!("gc-binary-sides-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let repo = Repository::init(&dir).unwrap();
+        // A name that is also a pattern, which must not be taken for one.
+        let name = "görsel [1].bin";
+        let commit = |parent: Option<Oid>, content: Option<&[u8]>| {
+            let mut index = repo.index().unwrap();
+            match content {
+                Some(c) => {
+                    std::fs::write(dir.join(name), c).unwrap();
+                    index.add_path(Path::new(name)).unwrap();
+                }
+                None => index.remove_path(Path::new(name)).unwrap(),
+            }
+            index.write().unwrap();
+            let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+            let who = git2::Signature::now("t", "t@example.com").unwrap();
+            let parent = parent.map(|p| repo.find_commit(p).unwrap());
+            repo.commit(Some("HEAD"), &who, &who, "c", &tree, &parent.iter().collect::<Vec<_>>()).unwrap()
+        };
+        let side = |c: &[u8]| Some(BinarySide { size: c.len() as u64, data: Some(c.to_vec()) });
+        let sides = |source| {
+            let fd = file_diff(&dir, source, name, false).unwrap();
+            assert!(fd.binary && fd.hunks.is_empty());
+            let ws = file_diff_ignoring_whitespace(&dir, source, name, true).unwrap();
+            assert_eq!((&ws.old, &ws.new), (&fd.old, &fd.new));
+            (fd.old, fd.new)
+        };
+        assert!(!file_diff(&dir, DiffSource::WorkTree, name, false).unwrap().binary);
+
+        std::fs::write(dir.join(name), b"\0one").unwrap();
+        assert_eq!(sides(DiffSource::WorkTree), (None, side(b"\0one")), "untracked");
+        let first = commit(None, Some(b"\0one"));
+        let second = commit(Some(first), Some(b"\0two"));
+        assert_eq!(sides(DiffSource::Commit(first)), (None, side(b"\0one")));
+        assert_eq!(sides(DiffSource::Commit(second)), (side(b"\0one"), side(b"\0two")));
+        assert_eq!(sides(DiffSource::Range { from: Some(first), to: second }), (side(b"\0one"), side(b"\0two")));
+
+        // Staged, then changed again: each diff shows its own version.
+        std::fs::write(dir.join(name), b"\0three").unwrap();
+        let mut index = repo.index().unwrap();
+        index.add_path(Path::new(name)).unwrap();
+        index.write().unwrap();
+        std::fs::write(dir.join(name), b"\0four!").unwrap();
+        assert_eq!(sides(DiffSource::Index), (side(b"\0two"), side(b"\0three")));
+        assert_eq!(sides(DiffSource::WorkTree), (side(b"\0three"), side(b"\0four!")));
+
+        // Too large to read: only the size is known.
+        std::fs::File::options().write(true).open(dir.join(name)).unwrap().set_len(MAX_IMAGE_BYTES + 1).unwrap();
+        assert_eq!(sides(DiffSource::WorkTree).1, Some(BinarySide { size: MAX_IMAGE_BYTES + 1, data: None }));
+
+        std::fs::remove_file(dir.join(name)).unwrap();
+        assert_eq!(sides(DiffSource::WorkTree), (side(b"\0three"), None));
+        let third = commit(Some(second), None);
+        assert_eq!(sides(DiffSource::Commit(third)), (side(b"\0two"), None));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

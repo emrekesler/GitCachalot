@@ -23,11 +23,14 @@ fn theme() -> &'static Theme {
     &THEMES.themes[if crate::theme::c().dark { "base16-ocean.dark" } else { "InspiredGitHub" }]
 }
 
-/// Color ranges by line number: deleted lines by their old number, the others by the new one.
+/// What is prepared in the background to draw a diff. Color ranges by line number: deleted lines by their old number,
+/// the others by the new one.
 #[derive(Default)]
 pub struct Highlight {
     old: HashMap<u32, Spans>,
     new: HashMap<u32, Spans>,
+    /// Both versions of a binary file that is an image.
+    pub images: Option<crate::image_diff::ImageDiff>,
 }
 
 impl Highlight {

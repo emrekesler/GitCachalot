@@ -1081,11 +1081,13 @@ impl GcApp {
         let Some(dv) = &t.diff else { return };
         let key = (dv.source, dv.path.clone(), dv.full_file, dv.ignore_ws);
         let (tab, path) = (t.id, t.workdir());
+        let textures = ctx.clone();
         self.spawn(ctx, move || {
             let diff = if key.3 { gc_git::file_diff_ignoring_whitespace } else { gc_git::file_diff };
             let result = diff(&path, key.0, &key.1, key.2)
-                .map(|fd| {
-                    let hl = crate::highlight::highlight(&fd, &key.1);
+                .map(|mut fd| {
+                    let mut hl = crate::highlight::highlight(&fd, &key.1);
+                    hl.images = crate::image_diff::load(&textures, fd.old.take(), fd.new.take());
                     (fd, hl)
                 })
                 .map_err(|e| e.message().to_owned());

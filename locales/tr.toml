@@ -546,6 +546,13 @@
 # ---- Diff ----
 "Pick a commit on the left" = "Soldan bir commit seç"
 "Binary file — no diff to show" = "Binary dosya — diff gösterilemiyor"
+"Before" = "Önce"
+"After" = "Sonra"
+"New image" = "Yeni görsel"
+"Deleted image" = "Silinen görsel"
+"{title}: image" = "{title}: görsel"
+"Both versions show the same picture; only other data in the file changed, such as its compression or metadata." = "İki sürümde de aynı görsel var; dosyada yalnızca sıkıştırma ya da metadata gibi başka veriler değişmiş."
+"This version can't be shown: it is too large or not a supported image." = "Bu sürüm gösterilemiyor: çok büyük ya da desteklenen bir görsel değil."
 "No changes" = "Değişiklik yok"
 "Discard Hunk" = "Discard Hunk"
 "Stage Hunk" = "Stage Hunk"
