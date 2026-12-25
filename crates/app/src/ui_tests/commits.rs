@@ -500,6 +500,64 @@ fn stashes() {
 }
 
 #[test]
+fn branch_from_a_stash() {
+    const MENU: &str = "Create branch from stash…";
+    let home = Home::new();
+    let repo = Repo::new("stash-branch");
+    repo.write("a.txt", "stashed\n");
+    repo.git(&["stash", "push", "-q", "-m", "work"]);
+    // Popping it here would conflict.
+    repo.commit("a.txt", "two\n", "Second");
+    repo.write("a.txt", "edited\n");
+    let mut app = home.open(&[&repo]);
+    app.click_at(At::Sidebar, "STASHES");
+
+    app.menu(At::Sidebar, "On main: work", &[MENU]);
+    app.type_text("topic");
+    app.sees("There are uncommitted changes in the working directory; commit or stash them first.");
+    assert!(!app.item(At::Middle, "Create").enabled);
+    app.key(Modifiers::NONE, Key::Enter);
+    assert_eq!(repo.branches(), ["main"]);
+    app.click("Cancel");
+    assert_eq!((repo.branches().len(), repo.read("a.txt")), (1, "edited\n".into()));
+
+    repo.git(&["checkout", "-q", "a.txt"]);
+    repo.write("notes.txt", "untracked\n");
+    app.refresh();
+    app.menu(At::Sidebar, "On main: work", &[MENU]);
+    app.sees_not("There are uncommitted changes");
+    assert!(!app.item(At::Middle, "Create").enabled, "it needs a name");
+    app.fill(At::Middle, 0, "main");
+    app.sees("A branch with this name already exists.");
+    app.fill(At::Middle, 0, "to..pic");
+    app.sees("This isn't a valid branch name.");
+    app.fill(At::Middle, 0, "topic");
+    app.click_at(At::Middle, "Create");
+    app.done("Create branch from stash: topic done");
+    assert_eq!((repo.head(), repo.log("HEAD")), ("topic".into(), vec!["First".to_owned()]));
+    assert_eq!((repo.read("a.txt"), repo.status()), ("stashed\n".into(), " M a.txt\n?? notes.txt".into()));
+    assert_eq!(repo.git(&["stash", "list"]), "");
+}
+
+#[test]
+fn branch_from_a_stash_never_overwrites_an_ignored_file() {
+    let home = Home::new();
+    let repo = Repo::new("stash-ignored");
+    repo.write("local.ini", "stashed\n");
+    repo.git(&["stash", "push", "-q", "-u", "-m", "work"]);
+    repo.commit(".gitignore", "local.ini\n", "Ignore");
+    repo.write("local.ini", "mine\n");
+    let mut app = home.open(&[&repo]);
+    app.click_at(At::Sidebar, "STASHES");
+    app.menu(At::Sidebar, "On main: work", &["Create branch from stash…"]);
+    app.type_text("topic");
+    app.click_at(At::Middle, "Create");
+    app.failed("the stash would overwrite a file that git doesn't track. Move it away first.\nlocal.ini");
+    assert_eq!((repo.branches(), repo.read("local.ini")), (vec!["main".to_owned()], "mine\n".into()));
+    assert!(repo.git(&["stash", "list"]).contains("work"));
+}
+
+#[test]
 fn find_commits() {
     let home = Home::new();
     let repo = Repo::new("search");

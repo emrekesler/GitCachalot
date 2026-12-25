@@ -160,6 +160,8 @@ pub enum Dialog {
     ConfirmDropStash(usize, Oid),
     /// `current`: the whole message as listed.
     RenameStash { index: usize, id: Oid, current: String, name: String },
+    /// `name`: the new branch's. The rest is as in `RenameStash`.
+    StashBranch { index: usize, id: Oid, current: String, name: String },
     /// `from`: the full ref the dialog was opened on; `must_create`: it can't be checked out as is.
     /// `folder: None` follows the branch name.
     AddWorktree { from: String, branch: String, must_create: bool, create: bool, name: String, folder: Option<String> },
@@ -2734,6 +2736,39 @@ impl GcApp {
                         Foot::None => {}
                     }
                 }
+                Dialog::StashBranch { index, id, current, name } => {
+                    dialog::head(ui, icons::GIT_BRANCH, tr("Create branch from stash"), Some(current));
+                    ui.label(tr("The branch starts at the commit the stash was made on, so the changes fit there without conflicts. It is checked out, and the stash moves from the list to it."));
+                    ui.add_space(6.0);
+                    ui.add(TextEdit::singleline(name).hint_text(tr("branch name, e.g. feature/PVF-1234")).desired_width(f32::INFINITY)).request_focus();
+                    let new = name.trim();
+                    let snap = self.tabs.iter().find(|t| t.id == tab_id).and_then(|t| t.snap.as_deref());
+                    // The unstaged files that are `Added` are the untracked ones, which may stay.
+                    let edited = snap.is_some_and(|s| !s.staged.is_empty() || s.unstaged.iter().any(|f| f.change != gc_git::Change::Added));
+                    let problem = if snap.is_some_and(|s| s.op != RepoOp::None) {
+                        Some(tr("Resolve the conflicts or finish the operation in progress first."))
+                    } else if edited {
+                        Some(tr("There are uncommitted changes in the working directory; commit or stash them first."))
+                    } else if snap.is_some_and(|s| has_local_branch(s, new)) {
+                        Some(tr("A branch with this name already exists."))
+                    } else if !new.is_empty() && !gc_git::valid_branch_name(new) {
+                        Some(tr("This isn't a valid branch name."))
+                    } else {
+                        None
+                    };
+                    if let Some(problem) = problem {
+                        ui.add_space(4.0);
+                        dialog::warning(ui, problem);
+                    }
+                    match dialog::foot(ui, &[(tr("Create"), Kind::Primary, problem.is_none() && !new.is_empty() && !busy)], true) {
+                        Foot::Pick(_) => {
+                            actions.push(Action::Op(Op::StashBranch { index: *index, id: *id, name: new.into() }));
+                            keep = false;
+                        }
+                        Foot::Cancel => keep = false,
+                        Foot::None => {}
+                    }
+                }
                 Dialog::DropBranch { source, target } => {
                     let cur = self.tabs.iter().find(|t| t.id == tab_id).and_then(|t| t.snap.as_ref()).and_then(|s| s.head_branch.clone());
                     dialog::head(ui, icons::GIT_BRANCH, &format!("{} → {}", source.name, target.name), Some(tr("What should happen?")));
@@ -3550,6 +3585,7 @@ fn op_label(op: &Op) -> String {
         Op::StashApply(i, _) => tf!("Stash apply #{i}", i),
         Op::StashPop(i, _) => tf!("Stash pop #{i}", i),
         Op::StashDrop(i, _) => tf!("Stash drop #{i}", i),
+        Op::StashBranch { name, .. } => tf!("Create branch from stash: {name}", name),
         Op::RenameStash { index, .. } => tf!("Rename stash #{i}", i = index),
         Op::RestoreFile { path, .. } => tf!("Restore file: {path}", path),
         Op::AddWorktree { branch, .. } => tf!("Create worktree: {branch}", branch),
@@ -3587,7 +3623,7 @@ fn moved_head(old: &RepoSnapshot, new: &RepoSnapshot) -> Option<(usize, Oid)> {
 /// Loading screen text for operations that change the working directory ("Checking out branch" in GitKraken).
 fn overlay_text(op: &Op) -> Option<&'static str> {
     Some(match op {
-        Op::Checkout(_) | Op::CheckoutRemote(_) | Op::CheckoutDetached(_) | Op::CreateBranch { checkout: true, .. } => tr("Checking out branch"),
+        Op::Checkout(_) | Op::CheckoutRemote(_) | Op::CheckoutDetached(_) | Op::CreateBranch { checkout: true, .. } | Op::StashBranch { .. } => tr("Checking out branch"),
         Op::CheckoutAndMerge { .. } | Op::Merge(_) | Op::FastForward(_) | Op::MergeContinue => tr("Merging"),
         Op::Rebase(_) | Op::RebaseBranch { .. } | Op::InteractiveRebase { .. } | Op::RebaseContinue | Op::RebaseSkip => tr("Rebasing"),
         Op::RebaseAbort | Op::MergeAbort | Op::SequenceAbort { .. } => tr("Aborting"),

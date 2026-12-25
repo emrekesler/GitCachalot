@@ -161,6 +161,8 @@ pub enum Op {
     StashApply(usize, Oid),
     StashPop(usize, Oid),
     StashDrop(usize, Oid),
+    /// Moves the stash to a new branch at the commit it was made on, checked out. `index` and `id`: as in `StashApply`.
+    StashBranch { index: usize, id: Oid, name: String },
     /// Check `branch` out in a new folder. `new_from`: create the branch first, at this full ref.
     AddWorktree { path: PathBuf, branch: String, new_from: Option<String> },
     /// Deletes the folder; without `force` git refuses if it has uncommitted or untracked files.
@@ -493,6 +495,14 @@ pub fn run_op(repo: &Path, env: &GitEnv, op: &Op) -> Result<String, OpError> {
         Op::StashApply(i, id) => git(&["stash", "apply", &stash(i, id)?]),
         Op::StashPop(i, id) => git(&["stash", "pop", &stash(i, id)?]),
         Op::StashDrop(i, id) => git(&["stash", "drop", &stash(i, id)?]),
+        Op::StashBranch { index, id, name } => {
+            stash(index, id)?;
+            crate::stash_branch::stash_to_branch(repo, env, *id, name)?;
+            stash(index, id).and_then(|s| git(&["stash", "drop", &s])).map_err(|e| OpError {
+                message: format!("The changes are on the new branch, but the stash couldn't be removed from the list.\n{}", e.message),
+                ..e
+            })
+        }
         Op::DeleteRemoteBranch { remote, branch, expected } => {
             let full = format!("refs/heads/{branch}");
             let lease = format!("--force-with-lease={full}:{expected}");

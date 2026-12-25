@@ -26,6 +26,7 @@ mod revert_merge;
 mod since;
 mod snapshot;
 mod stash;
+mod stash_branch;
 mod sync;
 mod text_search;
 mod upstream;

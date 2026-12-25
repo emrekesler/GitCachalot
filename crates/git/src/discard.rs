@@ -88,9 +88,9 @@ pub(crate) fn discard_files(workdir: &Path, env: &GitEnv, tracked: &[String], un
     git_on_files(workdir, env, &["restore", "--worktree"], tracked)
 }
 
-/// An ignored, untracked file that restoring HEAD would overwrite (e.g. after `git rm --cached`).
+/// An ignored or untracked file that writing the files in `head` would overwrite (e.g. after `git rm --cached`).
 /// Both lists are NUL separated. `ignore_case`: `Config.ini` and `config.ini` are one file (Windows, macOS).
-fn ignored_in_the_way<'a>(head: &str, ignored: &'a str, ignore_case: bool) -> Option<&'a str> {
+pub(crate) fn ignored_in_the_way<'a>(head: &str, ignored: &'a str, ignore_case: bool) -> Option<&'a str> {
     let key = |s: &str| if ignore_case { s.to_lowercase() } else { s.to_owned() };
     let head = key(head);
     let files: HashSet<&str> = head.split('\0').filter(|p| !p.is_empty()).collect();
