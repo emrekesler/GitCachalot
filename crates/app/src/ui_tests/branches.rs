@@ -137,6 +137,7 @@ fn a_branch_can_be_squash_merged() {
     assert_eq!((repo.sha("main"), repo.status()), (main.clone(), String::new()));
 
     app.menu(At::Sidebar, "login", &["Squash merge 'feature/login' into 'main'…"]);
+    app.wait("the dialog", |a| a.mentions("Message of the new commit"));
     app.fill(At::Middle, 0, " ");
     assert!(!app.item(At::Middle, "Squash and commit").enabled);
     app.fill(At::Middle, 0, "Login page");
@@ -152,6 +153,7 @@ fn a_branch_can_be_squash_merged() {
 
     // Git doesn't know the branch is merged; there is only nothing left to commit.
     app.menu(At::Sidebar, "login", &["Squash merge 'feature/login' into 'main'…"]);
+    app.wait("the dialog", |a| a.mentions("Message of the new commit"));
     app.click("Squash and commit");
     app.failed("Nothing to merge");
 }
@@ -219,6 +221,7 @@ fn a_dropped_branch_can_be_squash_merged() {
     app.click("Cancel");
     app.drag(login, main);
     app.click("Squash merge 'feature/login' into 'main'…");
+    app.wait("the dialog", |a| a.mentions("Message of the new commit"));
     app.click("Squash and commit");
     // The only commit keeps its message.
     assert_eq!(repo.log("main"), ["Add login", "Second", "First"]);
