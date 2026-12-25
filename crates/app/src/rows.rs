@@ -20,6 +20,8 @@ pub struct Row<'a> {
     pub right: Vec<(String, Color32)>,
     /// Small labels right after the text (change counts of a closed folder).
     pub after: Vec<(String, Color32)>,
+    /// Width kept free at the right end, for a button drawn over the row.
+    pub reserved: f32,
     pub height: f32,
     pub size: f32,
     /// `click_and_drag` for rows that can be dragged (branches).
@@ -53,6 +55,7 @@ impl<'a> Row<'a> {
             checked: false,
             right: Vec::new(),
             after: Vec::new(),
+            reserved: 0.0,
             height: size + 10.0,
             size,
             sense: Sense::click(),
@@ -86,7 +89,7 @@ impl<'a> Row<'a> {
             p.text(pos2(x, y), Align2::LEFT_CENTER, self.icon, font.clone(), self.icon_color);
             x += self.size + 6.0;
         }
-        let mut right_x = rect.right() - 8.0;
+        let mut right_x = rect.right() - 8.0 - self.reserved;
         for (text, color) in self.right.iter().rev() {
             // A label can be a branch name; it leaves at least half of the row to the text.
             let label = one_line(&p, text, FontId::proportional(self.size - 1.0), *color, rect.width() * 0.5);
@@ -110,6 +113,31 @@ impl<'a> Row<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_name_stays_clear_of_the_reserved_end() {
+        let cut = |reserved: f32| {
+            let ctx = egui::Context::default();
+            let mut open = false;
+            ctx.global_style_mut(|s| s.interaction.tooltip_delay = 0.0);
+            for _ in 0..6 {
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(340.0, 400.0))),
+                    events: vec![egui::Event::PointerMoved(pos2(60.0, 12.0))],
+                    ..Default::default()
+                };
+                ctx.run_ui(input, |ui| {
+                    let mut row = Row::new("Unstaged Files (1000/10000)", 14.5);
+                    row.reserved = reserved;
+                    open = row.show(ui).is_tooltip_open();
+                })
+                .drop_without_applying_deltas();
+            }
+            open
+        };
+        assert!(!cut(0.0));
+        assert!(cut(150.0), "cut, with the whole text on hover");
+    }
 
     #[test]
     fn a_name_that_does_not_fit_is_shown_whole_on_hover() {

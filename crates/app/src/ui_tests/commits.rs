@@ -78,6 +78,113 @@ fn unstage_and_discard() {
 }
 
 #[test]
+fn filter_the_changed_files() {
+    let home = Home::new();
+    let repo = Repo::new("filter-files");
+    repo.write("a.txt", "two\n");
+    let mut app = home.open(&[&repo]);
+    assert_eq!(app.fields(At::Panel).len(), 2, "nothing to filter in a single file");
+    repo.write("src/Login.rs", "new\n");
+    repo.write("src/logout.rs", "new\n");
+    repo.write("web/login [1].css", "new\n");
+    app.refresh();
+    app.click_at(At::Panel, "web");
+    app.sees_not("login [1].css");
+
+    app.fill(At::Panel, 0, "login");
+    app.sees("Unstaged Files (2/4)");
+    app.sees("login [1].css");
+    app.sees_not("logout.rs");
+    app.sees_not("a.txt");
+    app.sees_not("Discard all changes…");
+    app.sees("Stage all 4 files and commit");
+
+    // Buttons and folders are only about the files shown.
+    app.click_at(At::Panel, "Stage 2 files");
+    assert_eq!(repo.status(), " M a.txt\nA  src/Login.rs\nA  \"web/login [1].css\"\n?? src/logout.rs");
+    app.sees("Commit changes to 2 files");
+    app.click_at(At::Panel, "Unstage 2 files");
+    assert_eq!(repo.status(), " M a.txt\n?? src/\n?? web/");
+    app.menu(At::Panel, "src", &["Discard changes in folder…"]);
+    app.sees("(changed files: 0, untracked files that will be deleted: 1)");
+    app.click("Cancel");
+    app.menu(At::Panel, "src", &["Stage folder"]);
+    assert_eq!(repo.status(), " M a.txt\nA  src/Login.rs\n?? src/logout.rs\n?? web/");
+
+    app.fill(At::Panel, 0, "nowhere");
+    app.sees("Unstaged Files (0/3)");
+    app.sees("No matches");
+    app.sees_not("Stage 0 files");
+    app.key(Modifiers::NONE, Key::Escape);
+    app.sees("Unstaged Files (3)");
+    app.sees("logout.rs");
+    app.sees_not("login [1].css");
+
+    app.fill(At::Panel, 0, "login");
+    app.commit("Add the login", "Commit changes to 1 files");
+    assert_eq!(repo.git(&["show", "--format=", "--name-only", "HEAD"]), "src/Login.rs");
+    app.sees("Unstaged Files (3)");
+}
+
+#[test]
+fn the_file_filter_belongs_to_one_list() {
+    let home = Home::new();
+    let repo = Repo::new("filter-commit");
+    for name in ["Second", "Third"] {
+        repo.write("x/one.txt", name);
+        repo.write("x/two.txt", name);
+        repo.git(&["add", "-A"]);
+        repo.git(&["commit", "-q", "-m", name]);
+    }
+    let mut app = home.open(&[&repo]);
+    app.click_at(At::Middle, "Third");
+    // Typed letter by letter: the box keeps the cursor and the panel its width.
+    let left = app.fields(At::Panel)[0].left();
+    app.fill(At::Panel, 0, "O");
+    app.type_text("N");
+    app.type_text("E");
+    assert_eq!(app.fields(At::Panel)[0].left(), left);
+    app.sees("1/2");
+    app.sees_not("two.txt");
+    app.click_at(At::Panel, "one.txt");
+    app.sees("1/2");
+    app.click_nth(At::Middle, "Close diff", 0);
+
+    app.click_at(At::Middle, "Second");
+    app.sees("two.txt");
+    app.fill(At::Panel, 0, "one");
+    app.sees_not("two.txt");
+    app.click_at(At::Panel, "Clear filter");
+    app.sees("two.txt");
+}
+
+/// Of several conflicted files, the filter's button resolves only those it shows.
+#[test]
+fn filter_conflicted_files() {
+    let home = Home::new();
+    let repo = Repo::new("filter-conflicts");
+    let both = |text: &str| {
+        repo.write("a.txt", text);
+        repo.write("b.txt", text);
+        repo.git(&["add", "-A"]);
+        repo.git(&["commit", "-q", "-m", text]);
+    };
+    repo.git(&["switch", "-qc", "other"]);
+    both("theirs");
+    repo.git(&["switch", "-q", "main"]);
+    both("ours");
+    let mut app = home.open(&[&repo]);
+    app.menu(At::Sidebar, "other", &["Merge 'other' into 'main'"]);
+    app.fill(At::Panel, 0, "zzz");
+    app.sees("Conflicted Files (0/2)");
+    app.fill(At::Panel, 0, "b.txt");
+    app.sees("Conflicted Files (1/2)");
+    app.click_at(At::Panel, "Mark 1 resolved");
+    assert_eq!(repo.git(&["diff", "--name-only", "--diff-filter=U"]), "a.txt");
+    app.sees("Conflicted Files (0/1)");
+}
+
+#[test]
 fn ignore_a_file() {
     let home = Home::new();
     let repo = Repo::new("ignore");

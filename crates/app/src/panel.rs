@@ -2,6 +2,7 @@
 //! GitKraken's measurements: message in a 16 px framed box, file rows 14.5 px, folders that open and close.
 
 use std::collections::BTreeMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 use eframe::egui::{self, vec2, Align, Button, Color32, Frame, Layout, Margin, Rect, RichText, Stroke, TextEdit};
 use gc_git::{ignore_patterns, short, Change, Commit, CommitDetails, DiffSource, FileChange, Op, RepoSnapshot};
@@ -22,6 +23,12 @@ const SIZE: f32 = 14.5;
 
 pub fn show(ui: &mut egui::Ui, tab: &mut RepoTab, snap: &RepoSnapshot, profile: &Profile, avatars: &mut Avatars, actions: &mut Vec<Action>) {
     let open = tab.diff.as_ref().map(|d| (d.source, d.path.clone()));
+    // A filter typed for one list must not quietly hide files of the next one.
+    let list = list_key(tab);
+    if tab.ui.file_filter_list != list {
+        tab.ui.file_filter_list = list;
+        tab.ui.file_filter.clear();
+    }
     if let Some(c) = &tab.compare {
         crate::compare::show(ui, &mut tab.ui, c, avatars, open, actions);
         return;
@@ -47,6 +54,65 @@ pub fn show(ui: &mut egui::Ui, tab: &mut RepoTab, snap: &RepoSnapshot, profile: 
     }
 }
 
+/// Tells the file lists apart. A comparison and the uncommitted changes stay the same list when their files change.
+fn list_key(tab: &RepoTab) -> u64 {
+    let mut h = DefaultHasher::new();
+    let compared = tab.compare.as_ref().map(|c| (c.base.label(), c.tip.label()));
+    let ids = if tab.multi.len() > 1 { &tab.multi[..] } else { tab.selected.as_slice() };
+    (compared, ids.iter().map(|id| id.as_bytes()).collect::<Vec<_>>()).hash(&mut h);
+    h.finish()
+}
+
+/// Whether a file is among those searched for: part of its path, in upper or lower case, with either kind of slash.
+fn file_filter(typed: &str) -> impl Fn(&FileChange) -> bool + use<> {
+    let part = typed.trim().to_lowercase();
+    let slashes = part.replace('\\', "/");
+    move |f| {
+        if part.is_empty() {
+            return true;
+        }
+        let path = f.path.to_lowercase();
+        path.contains(&part) || path.contains(&slashes)
+    }
+}
+
+/// The box that filters the changed files by name; there is nothing to look for in a single file.
+fn filter_box(ui: &mut egui::Ui, st: &mut TabUi, lists: &[&[FileChange]]) {
+    let total: usize = lists.iter().map(|l| l.len()).sum();
+    if total < 2 && st.file_filter.is_empty() {
+        return;
+    }
+    let hint = format!("{}  {}", icons::MAGNIFYING_GLASS, t("Filter files"));
+    let mut clear = false;
+    ui.horizontal(|ui| {
+        // From the right, so that the box gets exactly what the count and the button leave: anything wider than the
+        // panel would push its edge outwards for good.
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.add_space(8.0);
+            if !st.file_filter.is_empty() {
+                let matches = file_filter(&st.file_filter);
+                let n = lists.iter().flat_map(|l| l.iter()).filter(|f| matches(f)).count();
+                ui.label(RichText::new(format!("{n}/{total}")).size(13.0).color(theme::c().text_dim));
+                let x = ui.add(Button::new(icons::X).frame(false)).on_hover_text(t("Clear filter"));
+                name(&x, t("Clear filter"));
+                clear = x.clicked();
+            }
+            // An id of its own: the widgets before it come and go while it is being typed in.
+            let edit = TextEdit::singleline(&mut st.file_filter).id_salt("file_filter").hint_text(hint);
+            let edit = ui.add(edit.desired_width(ui.available_width() - 8.0));
+            // egui itself takes the focus from the box in the frame where Escape is pressed.
+            clear |= edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape));
+            if edit.changed() {
+                ui.ctx().request_repaint();
+            }
+        });
+    });
+    if clear {
+        st.file_filter.clear();
+    }
+    ui.add_space(4.0);
+}
+
 pub type Open = Option<(DiffSource, String)>;
 
 fn wip(ui: &mut egui::Ui, st: &mut TabUi, snap: &RepoSnapshot, open: Open, profile: &Profile, avatars: &mut Avatars, actions: &mut Vec<Action>) {
@@ -69,11 +135,15 @@ fn wip(ui: &mut egui::Ui, st: &mut TabUi, snap: &RepoSnapshot, open: Open, profi
         });
     });
     ui.add_space(6.0);
+    filter_box(ui, st, &[&snap.unstaged, &snap.staged]);
+    let filtering = st.filters_files();
+    let matches = file_filter(&st.file_filter);
 
     egui::ScrollArea::vertical().id_salt("wip_files").auto_shrink(false).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         toolbar_row(ui, st, &[&snap.unstaged, &snap.staged], |ui| {
-            if crate::graph_view::can_discard_all(snap) {
+            // It would also discard the files the filter hides.
+            if !filtering && crate::graph_view::can_discard_all(snap) {
                 let trash = Button::new(RichText::new(icons::TRASH).color(theme::c().red)).frame(false);
                 let trash = ui.add(trash).on_hover_text(t("Discard all changes…"));
                 name(&trash, t("Discard all changes…"));
@@ -91,29 +161,39 @@ fn wip(ui: &mut egui::Ui, st: &mut TabUi, snap: &RepoSnapshot, open: Open, profi
                 continue;
             }
             let skey = format!("sec:{key}");
-            let open_section = st.is_open(&skey);
-            let title = format!("{title} ({})", files.len());
+            let open_section = filtering || st.is_open(&skey);
+            let shown: Vec<String> = files.iter().filter(|f| filtering && matches(f)).map(|f| f.path.clone()).collect();
+            let n = shown.len();
+            let title = if filtering { format!("{title} ({n}/{})", files.len()) } else { format!("{title} ({})", files.len()) };
+            // With a filter on, the button is only about the files it shows.
+            let (label, op) = match key {
+                "x" if filtering => (tf!("Mark {n} resolved", n), Op::Stage(shown)),
+                "u" if filtering => (tf!("Stage {n} files", n), Op::Stage(shown)),
+                _ if filtering => (tf!("Unstage {n} files", n), Op::Unstage(shown)),
+                "x" => (t("Mark All Resolved").to_owned(), Op::Stage(files.iter().map(|f| f.path.clone()).collect())),
+                "u" => (t("Stage All Changes").to_owned(), Op::StageAll),
+                _ => (t("Unstage All").to_owned(), Op::UnstageAll),
+            };
+            let text = (if filtering { n } else { files.len() } > 0)
+                .then(|| ui.painter().layout_no_wrap(label.clone(), egui::FontId::proportional(13.0), theme::c().text));
+            let width = text.as_ref().map_or(0.0, |text| (text.size().x + 12.0).max(142.0));
             let mut header = Row::new(&title, SIZE);
             header.caret = Some(open_section);
             header.height = 32.0;
+            header.reserved = width;
             if conflict {
                 (header.icon, header.icon_color, header.text_color) = (icons::WARNING, theme::c().yellow, theme::c().yellow);
             }
             let r = header.show(ui);
-            if r.clicked() {
+            if r.clicked() && !filtering {
                 st.toggle(&skey);
             }
-            let (label, op) = match key {
-                "x" => (t("Mark All Resolved"), Op::Stage(files.iter().map(|f| f.path.clone()).collect())),
-                "u" => (t("Stage All Changes"), Op::StageAll),
-                _ => (t("Unstage All"), Op::UnstageAll),
-            };
-            if !files.is_empty() {
-                let btn_rect = Rect::from_min_size(r.rect.right_top() + vec2(-150.0, 4.0), vec2(142.0, 24.0));
+            if let Some(text) = text {
+                let btn_rect = Rect::from_min_size(r.rect.right_top() + vec2(-8.0 - width, 4.0), vec2(width, 24.0));
                 // A button drawn in a fixed rectangle, outside the layout: an egui button changed size on hover and
                 // jumped.
                 let btn = ui.interact(btn_rect, r.id.with("all"), egui::Sense::click());
-                name(&btn, label);
+                name(&btn, &label);
                 let (fill, border) = match key {
                     "x" => (theme::c().yellow.gamma_multiply(0.25), theme::c().yellow),
                     "u" => (theme::c().green.gamma_multiply(0.35), theme::c().green),
@@ -122,7 +202,7 @@ fn wip(ui: &mut egui::Ui, st: &mut TabUi, snap: &RepoSnapshot, open: Open, profi
                 let fill = if btn.hovered() { fill.gamma_multiply(1.4) } else { fill };
                 let p = ui.painter();
                 p.rect(btn_rect, 4.0, fill, Stroke::new(1.0, border), egui::StrokeKind::Inside);
-                p.text(btn_rect.center(), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(13.0), theme::c().text);
+                p.galley(btn_rect.center() - text.size() / 2.0, text, theme::c().text);
                 if btn.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     actions.push(Action::Op(op));
                 }
@@ -145,7 +225,8 @@ fn toolbar_row(ui: &mut egui::Ui, st: &mut TabUi, lists: &[&[FileChange]], extra
     ui.horizontal(|ui| {
         ui.add_space(8.0);
         extra(ui);
-        if !st.path_view {
+        // Filtering shows every folder open.
+        if !st.path_view && !st.filters_files() {
             let any_closed = st.collapsed.iter().any(|k| ["u/", "s/", "c/", "x/"].iter().any(|p| k.starts_with(p)));
             let label = if any_closed { t("Expand All") } else { t("Collapse All") };
             if ui.add(Button::new(RichText::new(label).size(13.0)).frame(false)).clicked() {
@@ -226,6 +307,8 @@ fn commit_box(ui: &mut egui::Ui, st: &mut TabUi, snap: &RepoSnapshot, profile: &
     let all = staged == 0 && !st.amend;
     let label = match (st.amend, all) {
         (true, _) => t("Amend previous commit").to_owned(),
+        // The files hidden by the filter are committed too.
+        (false, true) if st.filters_files() => tf!("Stage all {n} files and commit", n = snap.unstaged.len()),
         (false, true) => t("Stage Changes to Commit").to_owned(),
         (false, false) => tf!("Commit changes to {staged} files", staged),
     };
@@ -421,6 +504,7 @@ pub fn changes(ui: &mut egui::Ui, st: &mut TabUi, files: &[FileChange], (additio
         });
     });
     ui.add_space(6.0);
+    filter_box(ui, st, &[files]);
 
     egui::ScrollArea::vertical().id_salt("commit_files").auto_shrink(false).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -603,7 +687,7 @@ fn discard_folder(path: &str, files: &[&FileChange]) -> Dialog {
     Dialog::ConfirmDiscard { what, op: Op::DiscardFiles { tracked: list(tracked), untracked: list(untracked) } }
 }
 
-/// Draws the files as a flat list or as a tree that opens and closes.
+/// Draws the files the filter lets through as a flat list or as a tree that opens and closes.
 #[allow(clippy::too_many_arguments)]
 fn files_view(
     ui: &mut egui::Ui,
@@ -615,14 +699,23 @@ fn files_view(
     actions: &mut Vec<Action>,
     row: &mut FileRow,
 ) {
+    let matches = file_filter(&st.file_filter);
+    let files = || files.iter().filter(|f| matches(f));
+    if st.filters_files() && files().next().is_none() {
+        ui.horizontal(|ui| {
+            ui.add_space(24.0);
+            ui.label(RichText::new(t("No matches")).size(13.0).color(theme::c().text_dim));
+        });
+        return;
+    }
     if st.path_view {
-        for f in files {
+        for f in files() {
             row(ui, f, &f.path, depth, actions);
         }
         return;
     }
     let mut root = Dir::default();
-    for f in files {
+    for f in files() {
         let (dir, name) = f.path.rsplit_once('/').unwrap_or(("", &f.path));
         let slot = match f.change {
             Change::Added => 1,
@@ -652,7 +745,8 @@ fn render_dir(
 ) {
     for (name, sub) in &d.dirs {
         let key = format!("{path}/{name}");
-        let open = st.is_open(&key);
+        let filtering = st.filters_files();
+        let open = filtering || st.is_open(&key);
         let mut r = Row::new(name, SIZE);
         r.depth = depth;
         r.caret = Some(open);
@@ -669,7 +763,7 @@ fn render_dir(
             }
         }
         let r = r.show(ui);
-        if r.clicked() {
+        if r.clicked() && !filtering {
             st.toggle(&key);
         }
         // The key is the list's letter, then the folder's path.
@@ -782,6 +876,19 @@ mod tests {
         egui::Popup::close_all(&ctx);
         settle(false);
         assert!(frame(false, true), "the message has the focus again");
+    }
+
+    #[test]
+    fn the_file_filter_ignores_case_and_the_kind_of_slash() {
+        let finds = |typed: &str, path: &str| file_filter(typed)(&FileChange { path: path.into(), change: Change::Modified });
+        assert!(finds(" panel ", "src/Panel.rs"));
+        assert!(finds("SRC/pan", "src/Panel.rs"));
+        assert!(finds(r"src\pan", "src/Panel.rs"), "a path copied on Windows");
+        assert!(finds("çizim", "docs/Çizim [1].md"));
+        assert!(finds("[1]", "docs/Çizim [1].md"));
+        assert!(!finds("*.md", "docs/Çizim [1].md"), "plain text, no patterns");
+        assert!(!finds("app", "src/Panel.rs"));
+        assert!(finds("", "a"));
     }
 
     /// Right-clicks the first folder of the tree, clicks the menu's `n`-th entry and returns what it asked for.

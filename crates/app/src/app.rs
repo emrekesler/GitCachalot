@@ -220,6 +220,9 @@ pub struct TabUi {
     pub edit_msg: Option<(Oid, String, String)>,
     /// Whether the file list is shown as flat paths (the default is a tree, like GitKraken).
     pub path_view: bool,
+    /// Shows only the changed files whose path contains this, in the list `file_filter_list` stands for.
+    pub file_filter: String,
+    pub file_filter_list: u64,
     /// Keys of the closed sections and folders; everything is open by default (except TAGS, see `is_open`).
     pub collapsed: HashSet<String>,
     /// Content height of the left panel's sections in the previous frame (for sharing out the space).
@@ -234,6 +237,11 @@ impl TabUi {
     pub fn is_open(&self, key: &str) -> bool {
         // The TAGS section is closed by default: being in the set means it is open.
         self.collapsed.contains(key) == (key == TAGS_SECTION)
+    }
+
+    /// Whether a filter is hiding files in the right panel.
+    pub fn filters_files(&self) -> bool {
+        !self.file_filter.trim().is_empty()
     }
 
     /// Clears what belonged to the commit just made; the layout stays as the user arranged it.
