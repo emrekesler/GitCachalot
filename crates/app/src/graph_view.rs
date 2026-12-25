@@ -787,7 +787,6 @@ fn commit_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, c: &Commit, actions: &mut
     change_author::menu_item(ui, snap, &[c.id], actions);
     move_commits::menu_item(ui, snap, c.id, actions);
     ui.separator();
-    push_item(ui, snap, c.id, actions);
 
     let mut item = |ui: &mut egui::Ui, text: String, a: Action| {
         if ui.button(text).clicked() {
@@ -798,10 +797,17 @@ fn commit_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, c: &Commit, actions: &mut
     item(ui, tf!("Rebase '{cur}' onto this commit", cur), Action::Op(Op::Rebase(sha.clone())));
     item(ui, t("Interactive rebase: commits after this one…").into(), Action::StartInteractive(sha.clone()));
     ui.separator();
-    item(ui, t("Which branches and tags have it?").into(), Action::FindContaining(c.id));
     item(ui, t("Copy SHA").into(), Action::Copy(sha));
     web_items(ui, snap, c.id, actions);
-    patch::save_item(ui, t("Save as patch…").into(), vec![c.id], c.parents.len() > 1, actions);
+    // What is needed only now and then, so that the menu stays short.
+    ui.menu_button(t("More"), |ui| {
+        push_item(ui, snap, c.id, actions);
+        if ui.button(t("Which branches and tags have it?")).clicked() {
+            actions.push(Action::FindContaining(c.id));
+            ui.close();
+        }
+        patch::save_item(ui, t("Save as patch…").into(), vec![c.id], c.parents.len() > 1, actions);
+    });
 }
 
 /// Pushes the checked-out branch only up to this commit; nothing when there is nothing to push that way.

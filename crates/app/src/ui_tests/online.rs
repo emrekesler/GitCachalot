@@ -426,20 +426,20 @@ fn push_a_branch_only_up_to_a_commit() {
 
     // Already pushed, and the tip of the branch: nothing to offer.
     for commit in ["First", "Just started"] {
-        app.menu(At::Middle, commit, &[]);
-        app.sees("Copy SHA");
+        app.menu(At::Middle, commit, &["More"]);
+        app.sees("Which branches and tags have it?");
         app.sees_not("Push up to this commit");
         app.key(Modifiers::NONE, Key::Escape);
     }
 
     // Leaving the menu pushes nothing.
-    app.menu(At::Middle, "Finished", &[]);
+    app.menu(At::Middle, "Finished", &["More"]);
     app.hover(At::Any, "Push up to this commit");
     app.wait("the hint", |a| a.mentions("Commits that go to origin/main: 1."));
     app.key(Modifiers::NONE, Key::Escape);
     assert_eq!(on_server(), repo.sha("main~3"));
 
-    app.menu(At::Middle, "Finished", &["Push up to this commit"]);
+    app.menu(At::Middle, "Finished", &["More", "Push up to this commit"]);
     app.done("Push up to");
     assert_eq!(on_server(), repo.sha("main~2"));
     assert_eq!(repo.log("main"), ["Just started", "Half done", "Finished", "First"]);
@@ -448,12 +448,12 @@ fn push_a_branch_only_up_to_a_commit() {
     colleague.git(&["pull", "-q"]);
     colleague.commit("e.txt", "e\n", "Theirs");
     colleague.git(&["push", "-q"]);
-    app.menu(At::Middle, "Half done", &["Push up to this commit"]);
+    app.menu(At::Middle, "Half done", &["More", "Push up to this commit"]);
     app.failed("aren't in this commit's history");
     app.sees_not("Push rejected");
     repo.git(&["fetch", "-q"]);
     app.refresh();
-    app.menu(At::Middle, "Half done", &[]);
+    app.menu(At::Middle, "Half done", &["More"]);
     assert!(!app.item(At::Any, "Push up to this commit").enabled);
     app.hover(At::Any, "Push up to this commit");
     app.wait("the reason", |a| a.mentions("Pull first, or pick a later commit."));

@@ -1018,11 +1018,11 @@ fn commits_travel_as_a_patch_file() {
     let answer = |path: &std::path::Path| crate::system::state().picks.push_back(path.to_owned());
 
     // No answer is a cancelled file picker.
-    app.menu(At::Middle, "Change a", &["Save as patch…"]);
+    app.menu(At::Middle, "Change a", &["More", "Save as patch…"]);
     assert!(!std::fs::read_dir(&folder).unwrap().flatten().any(|e| e.path().extension().is_some_and(|x| x == "patch")));
     let sha = repo.sha("main~1");
     answer(&folder);
-    app.menu(At::Middle, "Change a", &["Save as patch…"]);
+    app.menu(At::Middle, "Change a", &["More", "Save as patch…"]);
     app.done(&format!("Save patch: {}-Change-a.patch done", &sha[..7]));
     assert!(folder.join(format!("{}-Change-a.patch", &sha[..7])).exists());
 
@@ -1035,7 +1035,7 @@ fn commits_travel_as_a_patch_file() {
 
     app.click_at(At::Middle, "Merge side");
     let row = app.item(At::Middle, "Merge side").rect.center();
-    app.menu_pos(row, &[]);
+    app.menu_pos(row, &["More"]);
     assert!(!app.item(At::Any, "Save as patch…").enabled, "a merge can't be a patch");
     app.key(Modifiers::NONE, Key::Escape);
 

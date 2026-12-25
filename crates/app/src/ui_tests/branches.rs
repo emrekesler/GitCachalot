@@ -293,7 +293,7 @@ fn find_the_branches_and_tags_with_a_commit() {
     repo.commit("b.txt", "b", "Later");
     let mut app = home.open(&[&repo]);
 
-    app.menu(At::Middle, "Fix", &[ASK]);
+    app.menu(At::Middle, "Fix", &["More", ASK]);
     app.wait("the list", |a| a.mentions("'main', the checked-out branch, has this commit."));
     for name in ["main", "release/2", "v1", "Local branches", "Tags, oldest first"] {
         assert!(app.has(At::Middle, name), "{name}");
@@ -309,7 +309,7 @@ fn find_the_branches_and_tags_with_a_commit() {
     app.sees_not("Branches and tags with this commit");
 
     // A name leads to its commit.
-    app.menu(At::Middle, "First", &[ASK]);
+    app.menu(At::Middle, "First", &["More", ASK]);
     app.wait("the list", |a| a.has(At::Middle, "origin/main"));
     app.click_at(At::Middle, "release/2");
     app.sees_not("Branches and tags with this commit");
@@ -323,7 +323,7 @@ fn a_commit_missing_from_the_branch_or_from_all_of_them() {
     let home = Home::new();
     let repo = two_branches("nowhere");
     let mut app = home.open(&[&repo]);
-    app.menu(At::Middle, "Add login", &[ASK]);
+    app.menu(At::Middle, "Add login", &["More", ASK]);
     app.wait("the list", |a| a.mentions("'main', the checked-out branch, doesn't have this commit."));
     assert!(app.has(At::Middle, "feature/login"));
     app.click_at(At::Middle, "Close");
@@ -331,7 +331,7 @@ fn a_commit_missing_from_the_branch_or_from_all_of_them() {
     repo.git(&["checkout", "-q", "--detach"]);
     repo.commit("loose.txt", "x", "Loose");
     app.refresh();
-    app.menu(At::Middle, "Loose", &[ASK]);
+    app.menu(At::Middle, "Loose", &["More", ASK]);
     app.wait("the answer", |a| a.mentions("No branch or tag has this commit."));
     app.sees_not("the checked-out branch");
     app.key(Modifiers::NONE, Key::Escape);

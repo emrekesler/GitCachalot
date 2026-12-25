@@ -411,6 +411,7 @@
 "Rebase '{cur}' onto this commit" = "'{cur}' branch'ini bu commit üzerine rebase et"
 "Interactive rebase: commits after this one…" = "Interactive rebase: bu commit'ten sonrası…"
 "Copy SHA" = "SHA kopyala"
+"More" = "Diğer"
 "Copy link to commit" = "Commit bağlantısını kopyala"
 "Open commit on {host}" = "Commit'i {host} üzerinde aç"
 "No known branch on {host} contains this commit; push it or fetch first." = "{host} üzerinde bu commit'i içeren bilinen bir branch yok; önce push ya da fetch yap."
