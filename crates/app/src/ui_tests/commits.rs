@@ -597,3 +597,57 @@ fn a_patch_that_cannot_be_applied_says_why() {
     app.failed("git couldn't apply the patch");
     assert_eq!((repo.log("main").as_slice(), repo.status().as_str()), (["Ours".to_owned(), "First".to_owned()].as_slice(), ""));
 }
+
+#[test]
+fn compare_a_commit_with_the_files_on_disk() {
+    let home = Home::new();
+    let repo = Repo::new("since");
+    repo.git(&["tag", "v1"]);
+    repo.commit("later.txt", "later\n", "Second");
+    repo.write("a.txt", "one\nedited\n");
+    repo.write("new.txt", "new\n");
+    let mut app = home.open(&[&repo]);
+
+    app.menu(At::Middle, "First", &["Compare with current files"]);
+    app.sees("Compared with '");
+    for file in ["a.txt", "later.txt", "new.txt"] {
+        assert!(app.has(At::Panel, file), "{file}");
+    }
+    app.click_at(At::Panel, "a.txt");
+    app.sees("→ current files");
+    assert!(!app.has(At::Middle, "Stage File"), "nothing to stage from here");
+
+    // The list follows the files.
+    repo.write("a.txt", "one\n");
+    repo.write("newer.txt", "newer\n");
+    app.refresh();
+    app.wait("the list to follow the files", |a| a.has(At::Panel, "newer.txt") && !a.has(At::Panel, "a.txt"));
+    app.click_at(At::Panel, "Close");
+    app.sees_not("Compared with '");
+    app.sees_not("→ current files");
+}
+
+#[test]
+fn bring_a_file_back_from_a_comparison() {
+    let home = Home::new();
+    let repo = Repo::new("since-restore");
+    repo.git(&["tag", "v1"]);
+    repo.commit("a.txt", "two\n", "Second");
+    let sha = repo.git(&["rev-parse", "--short=7", "v1"]);
+    let mut app = home.open(&[&repo]);
+    app.click_at(At::Sidebar, "TAGS");
+    app.menu(At::Sidebar, "v1", &["Compare with current files"]);
+    app.sees("Compared with 'v1'");
+    let restore = format!("Restore the version in {sha}");
+
+    // An edit that isn't in any commit is not written over.
+    repo.write("a.txt", "mine\n");
+    app.menu(At::Panel, "a.txt", &[&restore]);
+    app.failed("uncommitted");
+    assert_eq!(repo.read("a.txt"), "mine\n");
+
+    repo.git(&["restore", "a.txt"]);
+    app.menu(At::Panel, "a.txt", &[&restore]);
+    assert_eq!(repo.read("a.txt"), "one\n");
+    app.wait("the list to become empty", |a| a.mentions("Your files are the same as in this commit."));
+}

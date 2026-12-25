@@ -1,5 +1,7 @@
-//! Comparing two branches: what one of them adds since it split from the other, in the right panel.
+//! Comparisons in the right panel: what one branch adds since it split from another, or how the files on disk differ
+//! from a commit.
 
+use std::path::Path;
 use std::sync::Arc;
 
 use eframe::egui::{self, Align, Button, Layout, RichText};
@@ -18,6 +20,10 @@ pub enum Side {
     /// Detached HEAD.
     Head,
     Branch { name: String, remote: bool },
+    /// `label`: the commit's short SHA and summary, or the tag it was chosen by.
+    Commit { id: Oid, label: String },
+    /// The files as they are on disk, committed or not. Only as the tip, with a commit as the base.
+    Files,
 }
 
 impl Side {
@@ -29,12 +35,16 @@ impl Side {
         match self {
             Self::Head => "HEAD",
             Self::Branch { name, .. } => name,
+            Self::Commit { label, .. } => label,
+            Self::Files => t("Current files"),
         }
     }
 
     fn target(&self, snap: &RepoSnapshot) -> Option<Oid> {
         match self {
             Self::Head => snap.head_id,
+            Self::Commit { id, .. } => Some(*id),
+            Self::Files => Some(Oid::ZERO_SHA1),
             Self::Branch { name, remote } => snap.branches.iter().find(|b| b.name == *name && b.remote.is_some() == *remote).map(|b| b.target),
         }
     }
@@ -48,24 +58,52 @@ pub struct Compare {
     pub ids: (Oid, Oid),
     /// `None` while loading. After a branch moved, the previous result stays until the new one arrives.
     pub data: Option<Arc<Comparison>>,
+    /// The job working on the result. Only one runs at a time, however often the files change.
+    pub running: Option<u64>,
+    /// Something changed while it was running, so it has to run again.
+    pub again: bool,
 }
 
 impl Compare {
     /// `None` if one of the sides doesn't exist (any more).
     pub fn new(snap: &RepoSnapshot, base: Side, tip: Side) -> Option<Self> {
         let ids = (base.target(snap)?, tip.target(snap)?);
-        Some(Self { base, tip, ids, data: None })
+        Some(Self { base, tip, ids, data: None, running: None, again: false })
     }
 
-    /// Looks the sides up in a new snapshot: `None` if one is gone, `Some(true)` if one moved.
+    /// Looks the sides up in a new snapshot: `None` if one is gone, `Some(true)` if one moved. The files on disk may
+    /// have changed whenever there is a new snapshot.
     pub fn refresh(&mut self, snap: &RepoSnapshot) -> Option<bool> {
         let ids = (self.base.target(snap)?, self.tip.target(snap)?);
-        Some(std::mem::replace(&mut self.ids, ids) != ids)
+        Some(std::mem::replace(&mut self.ids, ids) != ids || self.tip == Side::Files)
     }
 }
 
+/// Runs in the background. `ids` as in `Compare`.
+pub fn load(path: &Path, (base, tip): (Oid, Oid)) -> Result<Comparison, String> {
+    let result = if tip.is_zero() {
+        gc_git::changes_since(path, base).map(|changes| Comparison { split: Some(base), tip, ahead: Vec::new(), behind: 0, changes })
+    } else {
+        gc_git::compare(path, base, tip)
+    };
+    result.map_err(|e| e.message().to_owned())
+}
+
 pub fn source(c: &Comparison) -> DiffSource {
-    DiffSource::Range { from: c.split, to: c.tip }
+    match c.split {
+        Some(id) if c.tip.is_zero() => DiffSource::Since(id),
+        from => DiffSource::Range { from, to: c.tip },
+    }
+}
+
+/// Whether a diff was opened from a comparison (or from several selected commits, which never show together with one).
+pub fn is_source(s: DiffSource) -> bool {
+    matches!(s, DiffSource::Range { .. } | DiffSource::Since(_))
+}
+
+/// Compares commit `id` with the files on disk.
+pub fn with_files(id: Oid, label: String) -> Action {
+    Action::Compare { base: Side::Commit { id, label }, tip: Side::Files }
 }
 
 /// What the menu of branch `b` offers to compare it with: the checked-out branch, or for the
@@ -91,6 +129,9 @@ pub fn show(ui: &mut egui::Ui, st: &mut TabUi, c: &Compare, avatars: &mut Avatar
             if x.clicked() {
                 actions.push(Action::CloseCompare);
             }
+            if c.tip == Side::Files {
+                return;
+            }
             let swap = Button::new(RichText::new(format!("{}  {}", icons::SWAP, t("Swap"))).size(13.0));
             if ui.add(swap).on_hover_text(tf!("Show what '{base}' adds instead", base)).clicked() {
                 actions.push(Action::Compare { base: c.tip.clone(), tip: c.base.clone() });
@@ -105,6 +146,18 @@ pub fn show(ui: &mut egui::Ui, st: &mut TabUi, c: &Compare, avatars: &mut Avatar
         ui.vertical_centered(|ui| ui.spinner());
         return;
     };
+    let changed = &data.changes;
+    if c.tip == Side::Files {
+        ui.add(egui::Label::new(dim(tf!("Compared with '{base}'", base))).wrap());
+        ui.label(dim(t("Later commits and your uncommitted changes together").into()));
+        ui.add_space(8.0);
+        if changed.files.is_empty() {
+            ui.add(egui::Label::new(RichText::new(t("Your files are the same as in this commit.")).size(14.0)).wrap());
+        } else {
+            panel::changes(ui, st, &changed.files, (changed.additions, changed.deletions), source(data), open, actions);
+        }
+        return;
+    }
     let about = if data.split.is_some() {
         tf!("Changes since it split from '{base}'", base)
     } else {
@@ -132,13 +185,12 @@ pub fn show(ui: &mut egui::Ui, st: &mut TabUi, c: &Compare, avatars: &mut Avatar
         }
     });
     ui.add_space(10.0);
-    let changed = &data.changes;
     panel::changes(ui, st, &changed.files, (changed.additions, changed.deletions), source(data), open, actions);
 }
 
 #[cfg(test)]
 mod tests {
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
 
     use gc_git::{GitEnv, Op};
 

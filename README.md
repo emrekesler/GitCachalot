@@ -58,6 +58,7 @@ Open a file from the selected commit to compare both versions side by side. Here
 - **Focus** — show the history of just one or a few branches in the graph.
 - **Auto stash** — uncommitted changes that would block a checkout or pull are stashed and put back for you.
 - **Compare branches** — see the commits and files a branch adds since it split from another one, like a pull request, before you push or merge.
+- **Compare with your current files** — see everything that changed since a commit or a tag, including what you haven't committed yet.
 - **Tags** — create lightweight or annotated tags, push them and delete them, locally and on the remote.
 - **Remotes** — add, edit, rename, fetch and remove remotes from the sidebar.
 - **Commit search** — `Ctrl+F` (`⌘F` on macOS) finds commits by message, author, SHA, branch or tag and jumps between the matches.

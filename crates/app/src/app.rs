@@ -264,7 +264,7 @@ pub struct RepoTab {
     pub multi: Vec<Oid>,
     /// The combined change of `multi` (from the oldest one's parent to the newest one).
     pub multi_changes: Option<(Vec<Oid>, Arc<gc_git::Changes>)>,
-    /// Two branches being compared; shown in the right panel instead of the selection.
+    /// Two branches, or a commit and the files on disk, being compared; shown in the right panel instead of the selection.
     pub compare: Option<Compare>,
     pub diff: Option<DiffView>,
     pub conflict: Option<ConflictView>,
@@ -316,7 +316,7 @@ impl RepoTab {
     /// Closes the comparison together with a diff opened from it.
     fn close_compare(&mut self) {
         self.compare = None;
-        if self.diff.as_ref().is_some_and(|d| matches!(d.origin().0, DiffSource::Range { .. })) {
+        if self.diff.as_ref().is_some_and(|d| compare::is_source(d.origin().0)) {
             self.diff = None;
         }
     }
@@ -341,7 +341,7 @@ enum Msg {
     MergeSides { tab: u64, id: Oid, result: Result<Vec<gc_git::MergeSide>, String> },
     PatchRead { tab: u64, result: Result<gc_git::PatchFile, String> },
     AuthorInfo { tab: u64, result: Result<gc_git::AuthorChange, String> },
-    Compared { tab: u64, ids: (Oid, Oid), result: Result<gc_git::Comparison, String> },
+    Compared { tab: u64, run: u64, ids: (Oid, Oid), result: Result<gc_git::Comparison, String> },
     Diff { tab: u64, key: (DiffSource, String, bool, bool), result: Result<(FileDiff, crate::highlight::Highlight), String> },
     OpDone { tab: u64, op: Op, result: Result<String, OpError> },
     /// `confirmed`: the question the user already said yes to.
@@ -469,7 +469,8 @@ impl GcApp {
         let tab = self.tabs.get(self.active).filter(|_| !self.start_active);
         !sending && !settings && self.ws_scanning.is_empty() && tab.is_none_or(|t| {
             let details = t.multi.is_empty() && t.compare.is_none() && t.details.is_none() && t.selected.is_some_and(|id| !id.is_zero());
-            t.busy.is_none() && !t.loading && (t.snap.is_some() || t.error.is_some()) && !details && t.diff.as_ref().is_none_or(|d| !d.loading)
+            let comparing = t.compare.as_ref().is_some_and(|c| c.running.is_some());
+            t.busy.is_none() && !comparing && !t.loading && (t.snap.is_some() || t.error.is_some()) && !details && t.diff.as_ref().is_none_or(|d| !d.loading)
         })
     }
 
@@ -1014,11 +1015,19 @@ impl GcApp {
         });
     }
 
-    fn load_compare(&self, ctx: &egui::Context, i: usize) {
-        let t = &self.tabs[i];
-        let Some(ids) = t.compare.as_ref().map(|c| c.ids) else { return };
+    fn load_compare(&mut self, ctx: &egui::Context, i: usize) {
+        let run = self.next_id;
+        let t = &mut self.tabs[i];
         let (tab, path) = (t.id, t.workdir());
-        self.spawn(ctx, move || Msg::Compared { tab, ids, result: gc_git::compare(&path, ids.0, ids.1).map_err(|e| e.message().to_owned()) });
+        let Some(c) = &mut t.compare else { return };
+        if c.running.is_some() {
+            c.again = true;
+            return;
+        }
+        (c.running, c.again) = (Some(run), false);
+        let ids = c.ids;
+        self.next_id += 1;
+        self.spawn(ctx, move || Msg::Compared { tab, run, ids, result: compare::load(&path, ids) });
     }
 
     fn load_diff(&self, ctx: &egui::Context, i: usize) {
@@ -1250,7 +1259,7 @@ impl GcApp {
                             t.error = Some(e);
                         }
                     }
-                    let working_diff = matches!(t.diff.as_ref().map(|d| d.source), Some(DiffSource::WorkTree | DiffSource::Index));
+                    let working_diff = matches!(t.diff.as_ref().map(|d| d.source), Some(DiffSource::WorkTree | DiffSource::Index | DiffSource::Since(_)));
                     let pending = std::mem::take(&mut t.reload_pending);
                     if working_diff {
                         self.load_diff(ctx, i);
@@ -1298,16 +1307,20 @@ impl GcApp {
                         Err(e) => self.status = Some((e, true)),
                     }
                 }
-                Msg::Compared { tab, ids, result } => {
+                Msg::Compared { tab, run, ids, result } => {
                     let Some(i) = self.tab_index(tab) else { continue };
                     let t = &mut self.tabs[i];
-                    let Some(c) = t.compare.as_mut().filter(|c| c.ids == ids) else { continue };
+                    let Some(c) = t.compare.as_mut().filter(|c| c.running == Some(run)) else { continue };
+                    c.running = None;
+                    let (again, moved) = (c.again, c.ids != ids);
                     match result {
+                        // About commits that are no longer compared.
+                        _ if moved => {}
                         Ok(data) => {
                             // A diff opened from the previous result would no longer match the file list.
                             let source = compare::source(&data);
                             c.data = Some(Arc::new(data));
-                            if t.diff.as_ref().is_some_and(|d| matches!(d.origin().0, s @ DiffSource::Range { .. } if s != source)) {
+                            if t.diff.as_ref().is_some_and(|d| compare::is_source(d.origin().0) && d.origin().0 != source) {
                                 t.diff = None;
                             }
                         }
@@ -1315,6 +1328,9 @@ impl GcApp {
                             t.close_compare();
                             self.status = Some((e, true));
                         }
+                    }
+                    if again {
+                        self.load_compare(ctx, i);
                     }
                 }
                 Msg::MergeSides { tab, id, result } => match result {
@@ -1743,12 +1759,13 @@ impl GcApp {
             Action::LoadHistory | Action::LoadBlame => {
                 let Some((source, file)) = t.diff.as_ref().map(DiffView::origin) else { return };
                 let (tab, path, blame) = (t.id, t.workdir(), matches!(action, Action::LoadBlame));
-                // A compared branch may have files HEAD doesn't.
-                let range_end = match source {
-                    DiffSource::Range { to, .. } => Some(to),
-                    _ => None,
-                };
                 self.spawn(ctx, move || {
+                    // What is compared may have files HEAD doesn't.
+                    let range_end = match source {
+                        DiffSource::Range { to, .. } => Some(to),
+                        DiffSource::Since(id) => gc_git::history_start(&path, &file, id),
+                        _ => None,
+                    };
                     if blame {
                         let at = match source {
                             DiffSource::Commit(id) => Some(id),

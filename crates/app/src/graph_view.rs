@@ -15,6 +15,7 @@ use crate::app::{branch_dnd, Action, Dialog, DragBranch};
 use crate::avatar::{self, Avatars};
 use crate::change_author;
 use crate::commit_search::CommitSearch;
+use crate::compare;
 use crate::hosting;
 use crate::i18n::t;
 use crate::patch;
@@ -733,6 +734,7 @@ fn commit_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, c: &Commit, actions: &mut
     let tag = Dialog::CreateTag { at: c.id, at_label: format!("{} {}", short(c.id), c.summary), name: String::new(), message: String::new() };
     item(ui, t("Create tag here…").into(), Action::Dialog(tag));
     item(ui, t("Checkout (detached HEAD)").into(), Action::Op(gc_git::Op::CheckoutDetached(c.id)));
+    item(ui, t("Compare with current files").into(), compare::with_files(c.id, format!("{} {}", short(c.id), c.summary)));
     ui.separator();
 
     // For merge commits it is unclear which parent to take the change against, so only those with a single parent.

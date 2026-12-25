@@ -501,6 +501,7 @@ pub fn tag_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, name: &str, target: Oid,
     item(ui, t("Copy tag name").into(), Action::Copy(name.to_owned()));
     ui.separator();
     item(ui, t("Checkout (detached HEAD)").into(), Action::Op(Op::CheckoutDetached(target)));
+    item(ui, t("Compare with current files").into(), compare::with_files(target, name.to_owned()));
     if let Some(remote) = &remote {
         let op = Op::PushTag { remote: remote.clone(), name: name.to_owned() };
         item(ui, tf!("Push tag to {remote}", remote), Action::Op(op));

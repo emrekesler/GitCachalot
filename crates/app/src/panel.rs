@@ -487,7 +487,7 @@ fn file_row(
             item(ui, t("Take theirs"), Action::Op(Op::TakeSide { path: f.path.clone(), ours: false }));
             item(ui, t("Mark as resolved (stage)"), Action::Op(Op::Stage(path.clone())));
         }
-        if stage.is_some() && f.change != Change::Deleted {
+        if (stage.is_some() || matches!(source, DiffSource::Since(_))) && f.change != Change::Deleted {
             item(ui, t("Open file"), Action::OpenFile(f.path.clone()));
         }
         if stage.is_some() && f.change != Change::Conflicted {
@@ -510,6 +510,13 @@ fn file_row(
             if matches!(f.change, Change::Modified | Change::Deleted) {
                 item(ui, t("Restore the version before this commit"), op(true));
             }
+        }
+        // As above: only a file that existed in that commit under this name.
+        if let DiffSource::Since(from) = source
+            && matches!(f.change, Change::Modified | Change::Deleted)
+        {
+            let op = Op::RestoreFile { path: f.path.clone(), from, before: false };
+            item(ui, &tf!("Restore the version in {sha}", sha = short(from)), Action::Op(op));
         }
         item(ui, t("Copy path"), Action::Copy(f.path.clone()));
         // Untracked files only: `.gitignore` doesn't affect tracked ones.

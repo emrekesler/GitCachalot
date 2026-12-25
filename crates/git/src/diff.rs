@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use git2::{Commit, Delta, Diff, DiffOptions, Oid, Patch, Repository};
+use git2::{Commit, Delta, Diff, DiffDelta, DiffOptions, Oid, Patch, Repository};
 
 use crate::{Change, FileChange};
 
@@ -11,6 +11,8 @@ pub enum DiffSource {
     Commit(Oid),
     /// Combined change of several commits: from the tree of `from` (`None`: empty) to that of `to`.
     Range { from: Option<Oid>, to: Oid },
+    /// From a commit to the files as they are now, whether committed, staged or neither.
+    Since(Oid),
     /// Unstaged: index → working directory.
     WorkTree,
     /// Staged: HEAD → index.
@@ -94,25 +96,29 @@ fn commit_diff<'r>(repo: &'r Repository, c: &Commit, mut opts: Option<&mut DiffO
     Ok(diff)
 }
 
+pub(crate) fn file_change(d: &DiffDelta) -> FileChange {
+    FileChange {
+        path: d
+            .new_file()
+            .path()
+            .or(d.old_file().path())
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_default(),
+        change: match d.status() {
+            Delta::Added | Delta::Copied | Delta::Untracked => Change::Added,
+            Delta::Deleted => Change::Deleted,
+            Delta::Renamed => Change::Renamed,
+            Delta::Conflicted => Change::Conflicted,
+            _ => Change::Modified,
+        },
+    }
+}
+
 fn changes(mut diff: Diff) -> Result<Changes, git2::Error> {
     diff.find_similar(None)?;
     let files = diff
         .deltas()
-        .map(|d| FileChange {
-            path: d
-                .new_file()
-                .path()
-                .or(d.old_file().path())
-                .map(|p| p.to_string_lossy().replace('\\', "/"))
-                .unwrap_or_default(),
-            change: match d.status() {
-                Delta::Added | Delta::Copied | Delta::Untracked => Change::Added,
-                Delta::Deleted => Change::Deleted,
-                Delta::Renamed => Change::Renamed,
-                Delta::Conflicted => Change::Conflicted,
-                _ => Change::Modified,
-            },
-        })
+        .map(|d| file_change(&d))
         .collect();
     let stats = diff.stats()?;
     Ok(Changes { files, additions: stats.insertions(), deletions: stats.deletions() })
@@ -163,6 +169,7 @@ fn diff_of(path: &Path, source: DiffSource, file: &str, full_file: bool, ignore_
             let from_tree = from.map(|id| repo.find_commit(id).and_then(|c| c.tree())).transpose()?;
             repo.diff_tree_to_tree(from_tree.as_ref(), Some(&repo.find_commit(to)?.tree()?), Some(&mut opts))?
         }
+        DiffSource::Since(id) => crate::since::file_since(&repo, &repo.find_commit(id)?.tree()?, file, &mut opts)?,
         DiffSource::WorkTree => repo.diff_index_to_workdir(None, Some(&mut opts))?,
         DiffSource::Index => {
             let head_tree = repo.head().ok().and_then(|h| h.peel_to_tree().ok());
