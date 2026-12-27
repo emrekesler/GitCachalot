@@ -157,6 +157,8 @@ mod tests {
     #[test]
     fn later_commits_and_every_kind_of_local_change_are_added_up() {
         let f = Fixture::new("all");
+        // Characters that mean something in a pathspec; Windows allows no `*` in a file name.
+        let odd = if cfg!(windows) { "untracked/ö [x]" } else { "untracked/ö *" };
         for name in ["committed", "gone", "same", "staged", "unstaged", "wip-back"] {
             f.write(name, "1\n");
         }
@@ -168,7 +170,7 @@ mod tests {
         f.write("staged", "2\n");
         f.run(Op::Stage(vec!["staged".into()]));
         f.write("unstaged", "2\n");
-        f.write("untracked/ö *", "a\nb\n");
+        f.write(odd, "a\nb\n");
         // Changed by the later commit and back to the old content on disk.
         f.write("wip-back", "1\n");
         fs::remove_file(f.dir.join("gone")).unwrap();
@@ -179,7 +181,7 @@ mod tests {
             ("gone", Change::Deleted),
             ("staged", Change::Modified),
             ("unstaged", Change::Modified),
-            ("untracked/ö *", Change::Added),
+            (odd, Change::Added),
         ];
         assert_eq!(f.files(old), named(&expected));
         let c = changes_since(&f.dir, old).unwrap();
@@ -187,7 +189,7 @@ mod tests {
         let text = |s: &[&str]| s.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
         assert_eq!(f.lines(old, "staged"), (text(&["1"]), text(&["2"])));
         assert_eq!(f.lines(old, "d/new[1]"), (vec![], text(&["n"])));
-        assert_eq!(f.lines(old, "untracked/ö *"), (vec![], text(&["a", "b"])));
+        assert_eq!(f.lines(old, odd), (vec![], text(&["a", "b"])));
         assert_eq!(f.lines(old, "gone"), (text(&["1"]), vec![]));
         assert_eq!(f.lines(old, "wip-back"), (vec![], vec![]));
     }

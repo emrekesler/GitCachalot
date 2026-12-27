@@ -132,7 +132,7 @@ fn a_branch_can_be_squash_merged() {
     let mut app = home.open(&[&repo]);
 
     app.menu(At::Sidebar, "login", &["Squash merge 'feature/login' into 'main'…"]);
-    app.sees("Commits: 2, changed files: 2");
+    app.wait("the dialog", |a| a.mentions("Commits: 2, changed files: 2"));
     app.click("Cancel");
     assert_eq!((repo.sha("main"), repo.status()), (main.clone(), String::new()));
 
@@ -166,7 +166,7 @@ fn a_failed_squash_merge_changes_nothing_and_keeps_the_message() {
     let main = repo.sha("main");
     let mut app = home.open(&[&repo]);
     app.menu(At::Sidebar, "login", &["Squash merge 'feature/login' into 'main'…"]);
-    app.sees("Your staged changes would end up in the new commit.");
+    app.wait("the dialog", |a| a.mentions("Your staged changes would end up in the new commit."));
     assert!(!app.item(At::Middle, "Squash and commit").enabled);
 
     // The warning goes away with the staged change.
@@ -194,12 +194,14 @@ fn a_merged_branch_or_a_merge_in_progress_opens_no_squash_dialog() {
     repo.git(&["branch", "old", "main~1"]);
     let mut app = home.open(&[&repo]);
     app.menu(At::Sidebar, "old", &["Squash merge 'old' into 'main'…"]);
+    app.wait("the refusal", |a| a.mentions("Nothing to merge"));
     app.failed("Nothing to merge");
     app.sees_not("Message of the new commit");
     repo.commit("login.txt", "ours\n", "Our login");
     repo.try_git(&["merge", "feature/login"]).unwrap_err();
     app.refresh();
     app.menu(At::Sidebar, "login", &["Squash merge 'feature/login' into 'main'…"]);
+    app.wait("the refusal", |a| a.mentions("Resolve the conflicts or finish the operation in progress first."));
     app.failed("Resolve the conflicts or finish the operation in progress first.");
     app.sees_not("Message of the new commit");
 }
@@ -213,7 +215,7 @@ fn a_dropped_branch_can_be_squash_merged() {
     // The checked-out branch receives the changes, whichever of the two is dragged.
     app.drag(main, login);
     app.click("Squash merge 'feature/login' into 'main'…");
-    app.sees("Message of the new commit");
+    app.wait("the dialog", |a| a.mentions("Message of the new commit"));
     app.click("Cancel");
     app.drag(login, main);
     app.click("Squash merge 'feature/login' into 'main'…");

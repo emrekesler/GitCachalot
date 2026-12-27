@@ -284,7 +284,8 @@ mod tests {
             f.write("work", "a.txt", (1..=10).map(|i| format!("line {i}\n")).collect::<String>().as_bytes());
             f.write("work", ".gitignore", b"*.log\n");
             f.commit("work", "First");
-            f.git(".", &["clone", "-q", "work", "other"]);
+            // Set while cloning: Git for Windows would already write the files with CRLF.
+            f.git(".", &["clone", "-q", "-c", "core.autocrlf=false", "work", "other"]);
             f.configure("other");
             f
         }

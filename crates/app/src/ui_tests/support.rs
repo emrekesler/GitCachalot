@@ -97,7 +97,8 @@ impl Repo {
     /// Someone else's clone of `origin`.
     pub fn colleague(&self) -> Repo {
         let dir = self.dir.with_extension("colleague");
-        self.git(&["clone", "-q", self.bare().to_str().unwrap(), dir.to_str().unwrap()]);
+        // Set while cloning: Git for Windows would already write the files with CRLF.
+        self.git(&["clone", "-q", "-c", "core.autocrlf=false", self.bare().to_str().unwrap(), dir.to_str().unwrap()]);
         let repo = Repo { dir };
         repo.configure();
         repo.git(&["config", "user.name", "Colleague"]);
