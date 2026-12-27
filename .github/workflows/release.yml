@@ -45,7 +45,7 @@ jobs:
       CARGO_PACKAGER_SIGN_PRIVATE_KEY: ${{ secrets.UPDATER_PRIVATE_KEY }}
       CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD: ${{ secrets.UPDATER_PRIVATE_KEY_PASSWORD }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Check that the tag matches Cargo.toml
         if: startsWith(github.ref, 'refs/tags/v')
@@ -115,7 +115,7 @@ jobs:
             --arg format "${{ matrix.update_format }}" \
             '{($key): {url: $url, signature: $signature, format: $format}}' > "dist/update-${{ matrix.update_key }}.json"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: gitcachalot-${{ runner.os }}
           path: |
@@ -129,7 +129,7 @@ jobs:
 
       - name: Attach to release
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: |
             dist/*.exe
@@ -145,7 +145,7 @@ jobs:
     if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0 # release notes need the history and the previous tag
 
@@ -156,7 +156,7 @@ jobs:
           git log --no-merges --invert-grep --grep='^Release ' --format='- %s' "$previous..$GITHUB_REF_NAME" > notes.md
           cat notes.md
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           pattern: gitcachalot-*
           merge-multiple: true
@@ -177,7 +177,7 @@ jobs:
           cat latest.json
 
       - name: Publish notes and latest.json
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           body_path: notes.md
           files: latest.json
