@@ -2,7 +2,7 @@
 
 use eframe::egui::{Key, Modifiers};
 
-use super::support::{At, Home, Repo};
+use super::support::{At, App, Home, Repo};
 use crate::system;
 
 #[test]
@@ -19,6 +19,19 @@ fn clone_from_the_start_page() {
     app.click_nth(At::Any, "Clone", 1);
     assert!(target.join("origin/a.txt").exists());
     assert!(app.has(At::Toolbar, "origin") && app.has(At::Middle, "First"));
+}
+
+#[test]
+fn the_start_page_buttons_keep_their_place_under_the_pointer() {
+    const BUTTONS: [&str; 3] = ["Create", "Clone", "Open repo"];
+    let mut app = Home::new().open(&[]);
+    // The tab bar has an "Open repo" too.
+    let rects = |app: &mut App| BUTTONS.map(|b| app.items().iter().rfind(|i| i.text == b && i.rect.top() > 82.0).unwrap().rect);
+    let before = rects(&mut app);
+    for (b, rect) in BUTTONS.iter().zip(before) {
+        app.point_at(rect.center());
+        assert_eq!(rects(&mut app), before, "{b}");
+    }
 }
 
 #[test]

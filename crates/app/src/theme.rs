@@ -368,6 +368,9 @@ fn style(ctx: &egui::Context) {
         // The box of an empty checkbox or radio button; egui's gray hardly shows on the light panels.
         v.widgets.inactive.bg_fill = p.border.blend(p.text_disabled.gamma_multiply(0.35));
         v.widgets.hovered.weak_bg_fill = p.toolbar_hover;
+        // A button with its own outline is laid out as if it had the one from here. egui's only appears on hover, so
+        // such buttons became narrower and moved their neighbors.
+        v.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, Color32::TRANSPARENT);
         // egui makes a button 1 px larger while hovered/pressed; buttons at fixed positions jumped.
         v.widgets.hovered.expansion = 0.0;
         v.widgets.active.expansion = 0.0;

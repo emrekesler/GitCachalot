@@ -442,6 +442,10 @@ impl App {
     #[track_caller]
     pub fn hover(&mut self, at: At, text: &str) {
         let pos = self.item(at, text).rect.center();
+        self.point_at(pos);
+    }
+
+    pub fn point_at(&mut self, pos: Pos2) {
         self.h.event(egui::Event::PointerMoved(pos));
         self.steps(5);
     }
