@@ -41,7 +41,7 @@ mod real {
 
     /// Starts in the folder the system remembers from last time.
     pub fn pick_patch(title: &str) -> Option<PathBuf> {
-        rfd::FileDialog::new().set_title(title).pick_file()
+        rfd::FileDialog::new().set_title(title).add_filter("Patch", &["patch", "diff"]).pick_file()
     }
 
     /// Where to save a patch; the system asks before a file is replaced.
