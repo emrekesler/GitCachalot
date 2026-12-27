@@ -204,7 +204,7 @@ impl Home {
         self.start()
     }
 
-    /// Starts the app with the settings as they are.
+    /// Starts the app with the settings as they are; without any, as after the installation.
     pub fn start(self) -> App {
         crate::theme::reset();
         // Characters the built-in fonts lack come from the system's fonts in the real window.

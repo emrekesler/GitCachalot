@@ -960,3 +960,6 @@
 "Merge over ignored files?" = "Merge, ignore edilen dosyaların üzerine yazsın mı?"
 "Merge anyway" = "Yine de merge et"
 "To clone this repo, connect your {host} account first. You then return to the clone window." = "Bu repo'yu clone etmek için önce {host} hesabını bağla. Sonra clone penceresine dönersin."
+"Welcome to GitCachalot" = "GitCachalot'a hoş geldin"
+"Choose a language and a theme. You can change both later in the settings." = "Bir dil ve tema seç. İkisini de sonra ayarlardan değiştirebilirsin."
+"Get started" = "Başla"

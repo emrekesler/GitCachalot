@@ -40,6 +40,7 @@ mod ui_tests;
 mod untrack;
 mod update;
 mod upstream;
+mod welcome;
 mod workspace;
 
 use eframe::egui;

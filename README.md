@@ -150,7 +150,7 @@ The workspace has three crates: `crates/app` (the egui user interface), `crates/
 
 ## Translations
 
-English is the base language: strings are written in English in the code and used as translation keys. The language is picked in **Settings → General** (default: the system language).
+English is the base language: strings are written in English in the code and used as translation keys. The language is asked on the first start (English is preselected) and can be changed in **Settings → General**.
 
 - Translations live in `locales/<code>.toml` as `"English text" = "translation"`. Keep `{name}` placeholders as they are.
 - To add a language, add `locales/<code>.toml` and one line to `Lang` in `crates/app/src/i18n.rs`.

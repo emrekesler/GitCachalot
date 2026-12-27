@@ -200,7 +200,7 @@ fn card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
         });
 }
 
-fn option(ui: &mut egui::Ui, width: f32, label: &str, selected: bool, draw: impl FnOnce(&egui::Painter, Rect)) -> bool {
+pub fn option(ui: &mut egui::Ui, width: f32, label: &str, selected: bool, draw: impl FnOnce(&egui::Painter, Rect)) -> bool {
     let c = theme::c();
     let (rect, resp) = ui.allocate_exact_size(vec2(width, 108.0), Sense::click());
     let p = ui.painter_at(rect);
@@ -219,7 +219,7 @@ fn option(ui: &mut egui::Ui, width: f32, label: &str, selected: bool, draw: impl
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !selected
 }
 
-fn theme_preview(p: &egui::Painter, r: Rect, c: &theme::Palette) {
+pub fn theme_preview(p: &egui::Painter, r: Rect, c: &theme::Palette) {
     p.rect_filled(r, 5.0, c.bg);
     let x = r.left() + r.width() * 0.32;
     p.rect_filled(Rect::from_min_max(r.min, pos2(x, r.bottom())), 4.0, c.panel);
@@ -267,7 +267,7 @@ fn graph_preview(p: &egui::Painter, r: Rect, classic: bool) {
     }
 }
 
-fn heading(ui: &mut egui::Ui, text: &str) {
+pub fn heading(ui: &mut egui::Ui, text: &str) {
     ui.label(RichText::new(text).font(theme::semibold(16.0)).color(theme::c().text_strong));
     ui.add_space(3.0);
 }

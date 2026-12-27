@@ -3,6 +3,7 @@
 use eframe::egui::{Key, Modifiers};
 
 use super::support::{At, App, Home, Repo};
+use crate::i18n::Lang;
 use crate::system;
 
 #[test]
@@ -32,6 +33,30 @@ fn the_start_page_buttons_keep_their_place_under_the_pointer() {
         app.point_at(rect.center());
         assert_eq!(rects(&mut app), before, "{b}");
     }
+}
+
+#[test]
+fn the_first_start_asks_for_the_language_and_theme() {
+    let mut app = Home::new().start();
+    app.sees("Welcome to GitCachalot");
+    let config = app.state().config();
+    assert_eq!((config.language, config.theme.as_deref()), (Some(Lang::En), Some("Studio Dark")));
+    assert!(crate::theme::c().dark);
+    assert!(!app.has(At::Any, "Clone") && !app.has(At::Any, "Settings"), "nothing else yet");
+
+    // Both apply at once.
+    app.click("Türkçe");
+    app.sees("GitCachalot'a hoş geldin");
+    app.click("Gece Denizi");
+    assert_eq!(*crate::theme::c(), crate::theme::NIGHT_SEA);
+    app.click("Başla");
+    assert!(app.has(At::Any, "Repo aç"));
+
+    let app = app.restart();
+    app.sees_not("GitCachalot'a hoş geldin");
+    let config = app.state().config();
+    assert_eq!((config.language, config.theme.as_deref()), (Some(Lang::Tr), Some("Night Sea")));
+    assert_eq!(config.profiles.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["İş", "Kişisel"]);
 }
 
 #[test]

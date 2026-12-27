@@ -440,6 +440,8 @@ pub struct GcApp {
     settings: Option<SettingsPage>,
     /// A clone that needs an account first: its address and folder come back after the settings.
     clone_waiting: Option<CloneWaiting>,
+    /// The very first start: ask for the language and theme before anything else.
+    welcome: bool,
     /// The latest scan results of the workspace folders, and the ones being scanned.
     ws_repos: HashMap<PathBuf, Vec<RepoInfo>>,
     ws_scanning: HashSet<PathBuf>,
@@ -469,10 +471,14 @@ impl GcApp {
         theme::apply(&cc.egui_ctx);
         egui_extras::install_image_loaders(&cc.egui_ctx);
         let (tx, rx) = channel();
-        // Warnings that come up while reading the settings file and the profile names of a first run should be in the
-        // system language; after that, switch to the language the user chose.
-        i18n::set(Lang::system());
-        let (config, warning) = Config::load();
+        // Warnings that come up while reading the settings file should be in the system language; after that, switch to
+        // the language the user chose. The first start is in English until the user picks one.
+        let welcome = Config::is_first_start();
+        i18n::set(if welcome { Lang::En } else { Lang::system() });
+        let (mut config, warning) = Config::load();
+        if welcome {
+            crate::welcome::defaults(&mut config);
+        }
         i18n::set(config.language.unwrap_or_else(Lang::system));
         let mut app = Self {
             config,
@@ -494,6 +500,7 @@ impl GcApp {
             avatars: Avatars::new(),
             settings: None,
             clone_waiting: None,
+            welcome,
             ws_repos: HashMap::new(),
             ws_scanning: HashSet::new(),
             update: UpdateState::None,
@@ -3404,6 +3411,14 @@ impl eframe::App for GcApp {
             self.reload(&ctx, self.active);
         }
 
+        if self.welcome {
+            if crate::welcome::show(ui, &mut self.config) {
+                self.welcome = false;
+                self.save_config();
+            }
+            return;
+        }
+
         let mut actions = Vec::new();
         self.tab_bar(ui, &ctx);
         if self.settings.is_none() {
@@ -4119,6 +4134,7 @@ mod tests {
             avatars: Avatars::new(),
             settings: None,
             clone_waiting: None,
+            welcome: false,
             ws_repos: HashMap::new(),
             ws_scanning: HashSet::new(),
             update: UpdateState::None,

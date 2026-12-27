@@ -157,6 +157,11 @@ impl Config {
         Some(system::config_dir()?.join("GitCachalot").join("config.toml"))
     }
 
+    /// Nothing was ever saved: the app has just been installed.
+    pub fn is_first_start() -> bool {
+        Self::path().is_some_and(|p| !p.exists())
+    }
+
     /// The settings and a warning to show the user (if any).
     pub fn load() -> (Self, Option<String>) {
         match Self::path() {
