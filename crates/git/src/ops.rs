@@ -696,7 +696,16 @@ pub(crate) fn git(
     let rejected = ["[rejected]", "non-fast-forward", "fetch first", "stale info"]
         .iter()
         .any(|m| out.stderr.contains(m));
+    let text = without_hints(&text);
     Err(OpError { message: if text.is_empty() { "Git failed without saying why.".into() } else { text }, rejected })
+}
+
+/// Drops git's `hint:` lines, which say what to type in a terminal; the app has buttons for that. If there is nothing
+/// else, they stay.
+fn without_hints(text: &str) -> String {
+    let kept: Vec<&str> = text.lines().filter(|l| !l.starts_with("hint:")).collect();
+    let kept = kept.join("\n").trim().to_owned();
+    if kept.is_empty() { text.to_owned() } else { kept }
 }
 
 /// We write the todo list ourselves and feed it to `git rebase -i` through GIT_SEQUENCE_EDITOR (GitKraken's
@@ -763,7 +772,15 @@ pub fn short(id: Oid) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{chunks, repo_dir_name};
+    use super::{chunks, repo_dir_name, without_hints};
+
+    #[test]
+    fn advice_for_the_terminal_is_left_out() {
+        let conflict = "CONFLICT (modify/delete): a.txt deleted in x and modified in HEAD.\nerror: could not revert be4ed56... Merge\nhint: After resolving the conflicts, mark them with\nhint: \"git add/rm <pathspec>\", then run\nhint:\nhint: run \"git revert --abort\".";
+        assert_eq!(without_hints(conflict), "CONFLICT (modify/delete): a.txt deleted in x and modified in HEAD.\nerror: could not revert be4ed56... Merge");
+        assert_eq!(without_hints("hint: only this"), "hint: only this");
+        assert_eq!(without_hints("fatal: no"), "fatal: no");
+    }
 
     #[test]
     fn chunks_keep_every_path_and_stay_short() {

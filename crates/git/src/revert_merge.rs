@@ -8,6 +8,7 @@ use git2::{Commit as GitCommit, ErrorCode, Oid, Repository, RepositoryState};
 use crate::cli::GitEnv;
 use crate::ops::{git, OpError};
 use crate::snapshot::Commit;
+use crate::squash_merge::conflicted;
 
 /// A parent of the merge, and what is undone if this one stays.
 #[derive(Debug, Clone)]
@@ -20,6 +21,8 @@ pub struct MergeSide {
     pub files: usize,
     /// Reverting would change nothing: the merge didn't change this side, or it was already reverted.
     pub nothing: bool,
+    /// Files that were changed again after the merge, so that git can't undo them alone.
+    pub conflicts: Vec<String>,
 }
 
 /// One entry per parent, in git's order: the first one is the branch that received the merge.
@@ -55,12 +58,14 @@ fn side(repo: &Repository, merge: &GitCommit, head: &GitCommit, i: usize) -> Res
     }
     let files = repo.diff_tree_to_tree(Some(&parent.tree()?), Some(&merge.tree()?), None)?.deltas().len();
     // A trial run in memory. If it fails (a partial clone may lack some files), git itself decides.
-    let nothing = files == 0
-        || repo
-            .revert_commit(merge, head, i as u32 + 1, None)
-            .and_then(|index| Ok(!index.has_conflicts() && repo.diff_tree_to_index(Some(&head.tree()?), Some(&index), None)?.deltas().len() == 0))
-            .unwrap_or(false);
-    Ok(MergeSide { parent: parent.id(), summary: Commit::read(&parent).summary, commits, files, nothing })
+    let trial = || -> Result<(bool, Vec<String>), git2::Error> {
+        let index = repo.revert_commit(merge, head, i as u32 + 1, None)?;
+        let conflicts = conflicted(&index)?;
+        let nothing = conflicts.is_empty() && repo.diff_tree_to_index(Some(&head.tree()?), Some(&index), None)?.deltas().len() == 0;
+        Ok((nothing, conflicts))
+    };
+    let (nothing, conflicts) = if files == 0 { (true, Vec::new()) } else { trial().unwrap_or_default() };
+    Ok(MergeSide { parent: parent.id(), summary: Commit::read(&parent).summary, commits, files, nothing, conflicts })
 }
 
 /// Checks again first: the repository may have changed since the user was asked.
@@ -203,7 +208,11 @@ mod tests {
         f.run(Op::Checkout(f.main.clone()));
         f.commit("one.txt", "changed later");
         let tip = f.head();
-        assert!(f.revert(id, 0).is_err());
+        let sides = merge_sides(&f.dir, id).unwrap();
+        assert_eq!((sides[0].conflicts.as_slice(), sides[1].conflicts.len()), (["one.txt".to_owned()].as_slice(), 0));
+        assert!(!sides[0].nothing);
+        let e = f.revert(id, 0).unwrap_err().message;
+        assert!(e.contains("one.txt") && !e.contains("hint:"), "{e}");
         let snap = load(&f.dir, 10).unwrap();
         assert_eq!((snap.op, snap.conflicts()), (RepoOp::Revert, 1));
         assert!(f.revert(id, 0).unwrap_err().message.starts_with("Resolve the conflicts"));

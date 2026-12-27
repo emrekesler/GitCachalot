@@ -42,6 +42,10 @@ impl RevertMerge {
         ui.add_space(4.0);
         dialog::warning(ui, t("Merging the same branch again won't bring these changes back. To get them back, revert the new commit."));
         let side = self.sides.get(self.keep).filter(|s| !s.nothing);
+        if let Some(side) = side.filter(|s| !s.conflicts.is_empty()) {
+            let paths: Vec<&str> = side.conflicts.iter().map(String::as_str).collect();
+            dialog::files(ui, t("These files were changed again after the merge. Git will stop there and you resolve them next, or abort:"), &paths);
+        }
         match dialog::foot(ui, &[(t("Revert merge"), Kind::Primary, side.is_some())], false) {
             Foot::Pick(_) => {
                 actions.extend(side.map(|s| Action::Op(Op::RevertMerge { id: self.id, keep: s.parent })));

@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use git2::{Delta, ErrorCode, Oid, Repository, RepositoryState, Sort};
+use git2::{Delta, ErrorCode, Index, Oid, Repository, RepositoryState, Sort};
 
 use crate::cli::GitEnv;
 use crate::discard::{ignored_in_the_way, stdout};
@@ -132,7 +132,7 @@ pub(crate) fn squash_merge(workdir: &Path, env: &GitEnv, source: Oid, into: &str
         if !has_staged(&repo).map_err(lib)? {
             return Err(e); // Git didn't start, e.g. because of uncommitted changes in the same files.
         }
-        let files = conflicted(&repo).map_err(lib)?;
+        let files = repo.index().and_then(|i| conflicted(&i)).map_err(lib)?;
         take_back(&repo, workdir, env, &e.message)?;
         return Err(if files.is_empty() {
             error(format!("Nothing was changed: git couldn't finish the merge.\n{}", e.message))
@@ -152,9 +152,10 @@ pub(crate) fn squash_merge(workdir: &Path, env: &GitEnv, source: Oid, into: &str
     })
 }
 
-fn conflicted(repo: &Repository) -> Result<Vec<String>, git2::Error> {
+/// The conflicted files, each once.
+pub(crate) fn conflicted(index: &Index) -> Result<Vec<String>, git2::Error> {
     let mut files = Vec::new();
-    for c in repo.index()?.conflicts()? {
+    for c in index.conflicts()? {
         let c = c?;
         files.extend(c.our.or(c.their).or(c.ancestor).map(|e| String::from_utf8_lossy(&e.path).into_owned()));
     }

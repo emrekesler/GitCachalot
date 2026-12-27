@@ -870,6 +870,20 @@ fn revert_a_merge() {
     app.undo();
     assert!(repo.dir.join("feature.txt").exists());
 
+    // Changed again since the merge: the question names the file, and git stops there.
+    repo.commit("feature.txt", "changed later\n", "Later");
+    app.refresh();
+    app.menu(At::Middle, "Merge the feature", &["Revert merge…"]);
+    app.wait("the question", |a| a.mentions("These files were changed again after the merge."));
+    assert!(app.has(At::Middle, "feature.txt"));
+    app.click("Revert merge");
+    assert!(!app.mentions("hint:"));
+    app.failed("feature.txt deleted in");
+    app.sees("Revert in progress");
+    app.click("Abort");
+    app.click_nth(At::Any, "Abort", 1);
+    assert_eq!((repo.status(), repo.read("feature.txt")), (String::new(), "changed later\n".into()));
+
     app.double_click(At::Sidebar, "feature");
     app.menu(At::Middle, "Merge the feature", &["Revert merge…"]);
     app.wait("the reason", |a| a.mentions("This merge isn't in the history of the checked-out branch"));
