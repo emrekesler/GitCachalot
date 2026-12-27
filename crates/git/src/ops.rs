@@ -657,7 +657,7 @@ pub(crate) fn git_on_files(repo: &Path, env: &GitEnv, args: &[&str], paths: &[St
 }
 
 /// Splits the paths so that each part fits on a command line (32k characters on Windows).
-fn chunks(paths: &[String]) -> Vec<&[String]> {
+pub(crate) fn chunks(paths: &[String]) -> Vec<&[String]> {
     const MAX: usize = 16_000;
     let (mut out, mut start, mut len) = (Vec::new(), 0, 0);
     for (i, path) in paths.iter().enumerate() {

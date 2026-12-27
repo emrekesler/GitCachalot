@@ -1,12 +1,12 @@
 //! Discard every uncommitted change at once, optionally keeping it as a stash entry.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use git2::{Repository, RepositoryState};
 
 use crate::cli::{run, GitEnv};
-use crate::ops::{git_on_files, OpError};
+use crate::ops::{chunks, git_on_files, OpError};
 
 fn error(message: impl Into<String>) -> OpError {
     OpError { message: message.into(), rejected: false }
@@ -42,10 +42,15 @@ pub(crate) fn discard_all(workdir: &Path, env: &GitEnv, backup: Option<&str>) ->
     }
     let git = |args: &[&str]| stdout(workdir, env, args);
     let ignore_case = repo.config().and_then(|c| c.get_bool("core.ignorecase")).unwrap_or(false);
-    let head = git(&["ls-tree", "-r", "-z", "--name-only", "HEAD"])?;
+    let tree = git(&["ls-tree", "-r", "-z", "HEAD"])?;
+    // `<mode> <type> <id>\t<path>`
+    let committed: HashMap<&str, &str> = tree.split('\0').filter_map(|e| e.split_once('\t')).filter_map(|(info, path)| Some((path, info.rsplit(' ').next()?))).collect();
     let ignored = git(&["ls-files", "-z", "--others", "--ignored", "--exclude-standard"])?;
-    if let Some(path) = ignored_in_the_way(&head, &ignored, ignore_case) {
-        return Err(error(format!("Nothing was discarded: an ignored file would be overwritten. Move it away first.\n{path}")));
+    let same = unchanged(workdir, env, &committed, &ignored)?;
+    let others: Vec<&str> = ignored.split('\0').filter(|p| !same.contains(*p)).collect();
+    let head: Vec<&str> = committed.keys().copied().collect();
+    if let Some(path) = ignored_in_the_way(&head.join("\0"), &others.join("\0"), ignore_case) {
+        return Err(error(format!("Nothing was discarded: this ignored file differs from its committed version, which would replace it. Unstage it to discard its changes too, or move it away first.\n{path}")));
     }
     match backup {
         Some(message) => git(&["stash", "push", "--include-untracked", "-m", message]),
@@ -55,6 +60,19 @@ pub(crate) fn discard_all(workdir: &Path, env: &GitEnv, backup: Option<&str>) ->
             git(&["reset", "--hard", "--quiet"])
         }
     }
+}
+
+/// The ignored files that are on disk just as they were committed, e.g. right after git stopped tracking them. Git
+/// compares them, so that converted line endings don't count.
+fn unchanged(workdir: &Path, env: &GitEnv, committed: &HashMap<&str, &str>, ignored: &str) -> Result<HashSet<String>, OpError> {
+    let paths: Vec<String> = ignored.split('\0').filter(|p| committed.contains_key(p)).map(str::to_owned).collect();
+    let mut same = HashSet::new();
+    for part in chunks(&paths) {
+        let args: Vec<&str> = ["hash-object", "--"].into_iter().chain(part.iter().map(String::as_str)).collect();
+        let ids = stdout(workdir, env, &args)?;
+        same.extend(part.iter().zip(ids.lines()).filter(|(p, id)| committed.get(p.as_str()) == Some(id)).map(|(p, _)| p.clone()));
+    }
+    Ok(same)
 }
 
 /// Discards the unstaged changes of exactly these files: `untracked` ones are deleted, `tracked` ones go back to
@@ -245,6 +263,37 @@ mod tests {
         }
         assert_eq!(f.read("config.ini"), "local\n");
         assert_eq!(f.git(&["stash", "list"]), "");
+    }
+
+    /// After "Stop tracking", before the commit: the file is only ignored, nobody has changed it.
+    #[test]
+    fn brings_back_a_file_git_just_stopped_tracking() {
+        for (name, backup) in [("untrack-stash", Some("x")), ("untrack-delete", None)] {
+            let f = Fixture::new(name);
+            // As on Windows: LF in the commit, CRLF on disk.
+            f.git(&["config", "core.autocrlf", "true"]);
+            f.write("şablon klasörü/çalışma notu.txt", "1\r\n");
+            f.write("bin/a.dll", "a\0");
+            f.commit();
+            f.git(&["rm", "-r", "-q", "--cached", "bin", "şablon klasörü"]);
+            f.write(".gitignore", "*.log\nbin/\nşablon klasörü/\n");
+            f.git(&["add", ".gitignore"]);
+            f.write("keep.log", "ignored\n");
+            f.discard(backup).unwrap();
+            assert_eq!(f.status(), "");
+            assert_eq!(f.git(&["ls-files", "bin"]), "bin/a.dll\n");
+            assert_eq!((f.read("şablon klasörü/çalışma notu.txt"), f.read("keep.log")), ("1\r\n".into(), "ignored\n".into()));
+
+            // Changed since: refused, until it is unstaged, as the message says.
+            f.git(&["rm", "-r", "-q", "--cached", "bin"]);
+            f.write(".gitignore", "*.log\nbin/\n");
+            f.write("bin/a.dll", "b\0");
+            assert!(f.discard(backup).unwrap_err().message.ends_with("\nbin/a.dll"));
+            assert_eq!(f.read("bin/a.dll"), "b\0");
+            run_op(&f.dir, &f.env, &Op::UnstageAll).unwrap();
+            f.discard(backup).unwrap();
+            assert_eq!((f.status(), f.read("bin/a.dll")), (String::new(), "a\0".into()));
+        }
     }
 
     #[test]

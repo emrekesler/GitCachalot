@@ -827,7 +827,7 @@
 "The changes are deleted permanently; this can't be undone." = "Değişiklikler kalıcı olarak silinir; bu işlem geri alınamaz."
 "Discarded changes" = "Discard edilen değişiklikler"
 "Changes can't be discarded all at once while there are conflicts or a merge, cherry-pick or revert is in progress." = "Conflict varken ya da merge, cherry-pick veya revert sürerken değişiklikler toplu discard edilemez."
-"Nothing was discarded: an ignored file would be overwritten. Move it away first." = "Hiçbir şey discard edilmedi: ignore edilen bir dosyanın üzerine yazılacaktı. Önce onu başka yere taşı."
+"Nothing was discarded: this ignored file differs from its committed version, which would replace it. Unstage it to discard its changes too, or move it away first." = "Hiçbir şey discard edilmedi: ignore edilen bu dosya commit'teki halinden farklı ve üzerine o yazılacaktı. Değişikliklerini de discard etmek için unstage et ya da dosyayı başka yere taşı."
 
 "Fetching" = "Fetch yapılıyor"
 "Edit remote" = "Remote'u düzenle"
