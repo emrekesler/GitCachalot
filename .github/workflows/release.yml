@@ -59,14 +59,24 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - uses: Swatinem/rust-cache@v2
+      # No cache for the build itself: one saved on a tag can't be read by the next tag, and those filled up the space
+      # that the caches of CI need.
 
       - name: Linux dependencies
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev
 
+      # Compiled by CI on master (see ci.yml); here only if that cache is gone.
+      - name: Look for cargo-packager
+        id: packager
+        uses: actions/cache/restore@v5
+        with:
+          path: ~/.cargo/bin/cargo-packager*
+          key: cargo-packager-0.11.8-${{ runner.os }}-${{ runner.arch }}
+
       - name: Install cargo-packager
-        run: cargo install cargo-packager --locked
+        if: steps.packager.outputs.cache-hit != 'true'
+        run: cargo install cargo-packager --version 0.11.8 --locked
 
       - name: Check signing secrets
         if: env.CARGO_PACKAGER_SIGN_PRIVATE_KEY != '' && env.CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD == ''

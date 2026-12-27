@@ -30,6 +30,13 @@ jobs:
           components: clippy
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          # A failed test doesn't make the compiled dependencies wrong; without this the next run starts from nothing.
+          cache-on-failure: true
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
 
       - name: Linux dependencies
         if: runner.os == 'Linux'
@@ -38,15 +45,34 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+      # The UI tests take turns within one process. nextest gives every test its own, so they run side by side.
       - name: Tests
         shell: bash
         run: |
           # On failure, put the failed tests in a public annotation: job logs need a signed-in user to read.
           set +e
-          cargo test --workspace --no-fail-fast 2>&1 | tee test.log
+          cargo nextest run --workspace --no-fail-fast 2>&1 | tee test.log
           status=${PIPESTATUS[0]}
           if [ "$status" -ne 0 ]; then
-            grep -E -A8 "^error|panicked at|^test .*FAILED" test.log | tail -n 80 | sed -e "s/%/%25/g" -e "s/\r/%0D/g" | awk "BEGIN{ORS=\"%0A\"} {print}" | sed "s/^/::error title=Tests failed::/"
+            grep -E -A8 "^error|panicked at|^ +(FAIL|ABORT|SIG[A-Z]+|TIMEOUT) " test.log | tail -n 80 | sed -e "s/%/%25/g" -e "s/\r/%0D/g" | awk "BEGIN{ORS=\"%0A\"} {print}" | sed "s/^/::error title=Tests failed::/"
             echo
           fi
           exit "$status"
+
+      # nextest leaves these out.
+      - name: Documentation tests
+        run: cargo test --workspace --doc
+
+      # Releases run on a tag and can only read caches made on master, so the tool they need is compiled here, once per
+      # version. Keep the version and the key the same as in release.yml.
+      - name: Look for cargo-packager
+        if: github.event_name == 'push'
+        id: packager
+        uses: actions/cache@v5
+        with:
+          path: ~/.cargo/bin/cargo-packager*
+          key: cargo-packager-0.11.8-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Install cargo-packager
+        if: github.event_name == 'push' && steps.packager.outputs.cache-hit != 'true'
+        run: cargo install cargo-packager --version 0.11.8 --locked
