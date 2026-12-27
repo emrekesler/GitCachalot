@@ -956,3 +956,5 @@
 "Close without saving" = "Kaydetmeden kapat"
 "What you chose and typed for the conflicts in this file will be lost." = "Bu dosyadaki conflict'ler için seçtiklerin ve yazdıkların kaybolacak."
 "Not available for merge commits and the first commit." = "Merge commit'lerinde ve ilk commit'te kullanılamaz."
+"Merge over ignored files?" = "Merge, ignore edilen dosyaların üzerine yazsın mı?"
+"Merge anyway" = "Yine de merge et"

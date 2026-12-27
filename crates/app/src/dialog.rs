@@ -4,6 +4,7 @@
 use eframe::egui::{self, vec2, Align, Layout, RichText};
 
 use crate::i18n::t;
+use crate::tf;
 use crate::theme;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -39,6 +40,19 @@ pub fn head(ui: &mut egui::Ui, icon: &str, title: &str, sub: Option<&str>) {
 /// Warning line (e.g. commits that will be lost).
 pub fn warning(ui: &mut egui::Ui, text: &str) {
     ui.label(RichText::new(format!("{}  {text}", theme::icons::WARNING)).color(theme::c().yellow));
+}
+
+/// A warning about some files, with the first few named.
+pub fn files(ui: &mut egui::Ui, text: &str, paths: &[&str]) {
+    const NAMED: usize = 5;
+    ui.add_space(8.0);
+    warning(ui, text);
+    for path in paths.iter().take(NAMED) {
+        ui.add(egui::Label::new(RichText::new(*path).color(theme::c().text)).truncate());
+    }
+    if paths.len() > NAMED {
+        ui.label(RichText::new(tf!("and {n} more", n = paths.len() - NAMED)).color(theme::c().text_dim));
+    }
 }
 
 /// The bottom of a dialog that only informs: one button to close it. Returns whether it was clicked.

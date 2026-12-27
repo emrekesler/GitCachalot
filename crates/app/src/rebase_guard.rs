@@ -143,6 +143,12 @@ pub fn question(ui: &mut egui::Ui, op: &Op, check: &Check, wip: bool, avatars: &
             dialog::warning(ui, t("If they do, a rebase breaks the history of their copies."));
             dialog::foot(ui, &[(anyway, Kind::Danger, true)], false)
         }
+        Check::Overwrites(files) => {
+            dialog::head(ui, icons::WARNING, t("Merge over ignored files?"), None);
+            let paths: Vec<&str> = files.iter().map(String::as_str).collect();
+            dialog::files(ui, t("The merge writes over these ignored files on your disk, and your version is lost. Copy them first if you need them:"), &paths);
+            dialog::foot(ui, &[(t("Merge anyway"), Kind::Danger, true)], false)
+        }
         Check::Clear => return false,
     };
     match foot {

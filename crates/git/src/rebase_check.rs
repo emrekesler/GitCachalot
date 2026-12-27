@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use git2::{BranchType, Commit, ErrorCode, Oid, Repository, RepositoryState, Sort};
+use git2::{BranchType, Commit, Delta, ErrorCode, Oid, Repository, RepositoryState, Sort};
 
 use crate::ops::{Op, TodoAction};
 
@@ -98,6 +98,8 @@ pub enum Check {
     Clear,
     Shared(Pushed),
     RebaseInstead(RebaseAdvice),
+    /// Ignored files on disk that the merge would write over, sorted; git doesn't ask.
+    Overwrites(Vec<String>),
     /// It couldn't be found out whether the branch is shared.
     Unknown(String),
 }
@@ -125,7 +127,11 @@ pub fn check_op(path: &Path, me: &Me, op: &Op) -> Check {
     };
     match op {
         // Only advice is lost if this fails; the merge itself reports what is wrong with the repository.
-        Op::Merge(source) => merge(None, source).unwrap_or(Check::Clear),
+        Op::Merge(source) => match overwritten(path, source) {
+            // Losing a file weighs more than an extra merge commit.
+            Ok(files) if !files.is_empty() => Check::Overwrites(files),
+            _ => merge(None, source).unwrap_or(Check::Clear),
+        },
         Op::CheckoutAndMerge { target, source } => merge(Some(target), source).unwrap_or(Check::Clear),
         _ if needs_check(op) => match rewritten_and_pushed(path, me, op) {
             Ok(Some(p)) if !p.people.is_empty() => Check::Shared(p),
@@ -134,6 +140,25 @@ pub fn check_op(path: &Path, me: &Me, op: &Op) -> Check {
         },
         _ => Check::Clear,
     }
+}
+
+/// Ignored files on disk that merging `source` into the checked-out branch adds. The same ones as in `merge_preview`,
+/// which also tries the merge.
+fn overwritten(path: &Path, source: &str) -> Result<Vec<String>, git2::Error> {
+    let repo = Repository::open(path)?;
+    let (ours, theirs) = (repo.head()?.peel_to_commit()?, repo.revparse_single(source)?.peel_to_commit()?);
+    let base = repo.find_commit(repo.merge_base(ours.id(), theirs.id())?)?;
+    let diff = repo.diff_tree_to_tree(Some(&base.tree()?), Some(&theirs.tree()?), None)?;
+    let mut files = Vec::new();
+    for d in diff.deltas().filter(|d| d.status() == Delta::Added) {
+        let Some(file) = d.new_file().path_bytes().map(|p| String::from_utf8_lossy(p).into_owned()) else { continue };
+        let tracked = ours.tree()?.get_path(Path::new(&file)).is_ok();
+        if !tracked && path.join(&file).symlink_metadata().is_ok() && repo.is_path_ignored(&file)? {
+            files.push(file);
+        }
+    }
+    files.sort_unstable();
+    Ok(files)
 }
 
 /// Whether the checked-out branch has fallen far enough behind the branch it came from to suggest a rebase.
@@ -633,6 +658,28 @@ mod tests {
             Check::Clear => Vec::new(),
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn a_merge_that_writes_over_ignored_files_is_asked_about() {
+        let r = Repo::new("overwrites");
+        r.write(".gitignore", "*.env\n");
+        r.git(&["add", "-A"]);
+        r.git(&["commit", "-q", "-m", "Ignore"]);
+        r.git(&["switch", "-q", "-c", "side"]);
+        r.write("local.env", "theirs");
+        r.write("new.env", "theirs");
+        r.git(&["add", "-f", "local.env", "new.env"]);
+        r.git(&["commit", "-q", "-m", "Track them"]);
+        r.git(&["switch", "-q", "main"]);
+        assert_eq!(r.check(Op::Merge("side".into())), Check::Clear, "nothing is on disk");
+        r.write("local.env", "mine");
+        r.write("other.env", "mine");
+        for _ in 0..2 {
+            assert_eq!(r.check(Op::Merge("side".into())), Check::Overwrites(vec!["local.env".into()]), "every time");
+        }
+        r.run(Op::Merge("side".into()));
+        assert_eq!(r.check(Op::Merge("side".into())), Check::Clear);
     }
 
     #[test]

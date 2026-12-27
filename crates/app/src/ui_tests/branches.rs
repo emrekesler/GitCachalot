@@ -577,4 +577,25 @@ fn a_merge_preview_warns_about_ignored_files_it_writes_over() {
     assert!(app.has(At::Middle, "local.env"));
     app.click("Cancel");
     assert_eq!(repo.read("local.env"), "mine\n");
+
+    // The plain merge asks as well, each time.
+    for _ in 0..2 {
+        app.menu(At::Sidebar, "side", &["Merge 'side' into 'main'"]);
+        app.sees("Merge over ignored files?");
+        assert!(app.has(At::Middle, "local.env"));
+        app.click("Cancel");
+        assert_eq!((repo.read("local.env"), repo.log("main").len()), ("mine\n".into(), 2));
+    }
+    app.menu(At::Sidebar, "side", &["Merge 'side' into 'main'"]);
+    app.click("Merge anyway");
+    app.done("Merge side done");
+    assert_eq!(repo.read("local.env"), "theirs\n");
+
+    // Agreed to in the preview: no second question.
+    app.undo();
+    repo.write("local.env", "mine\n");
+    app.menu(At::Sidebar, "side", &["Preview merge into 'main'…"]);
+    app.wait("the result", |a| a.mentions("The merge writes over these ignored files"));
+    app.click_at(At::Middle, "Merge");
+    app.done("Merge side done");
 }

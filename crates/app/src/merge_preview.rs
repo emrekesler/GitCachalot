@@ -12,8 +12,6 @@ use crate::theme::{self, icons};
 
 const ROW_SIZE: f32 = 13.0;
 const LIST_H: f32 = 230.0;
-/// How many files a warning names.
-const NAMED: usize = 5;
 
 /// Previews merging a branch into the checked-out one. Kept by name, so it follows both when they move.
 pub struct MergePreview {
@@ -73,14 +71,18 @@ impl MergePreview {
             }
             Some(Ok(gc_git::MergePreview::Trial(trial))) => Some(trial),
         };
-        let mut ready = false;
+        let (mut ready, mut overwritten) = (false, Vec::new());
         if let Some(trial) = trial {
             outcome(ui, trial, name, cur);
             ready = blockers(ui, trial, snap);
+            overwritten.clone_from(&trial.overwritten);
         }
         match dialog::foot(ui, &[(t("Merge"), Kind::Primary, ready)], false) {
             Foot::Pick(_) => {
-                actions.push(Action::Op(Op::Merge(self.name.clone())));
+                let op = Op::Merge(self.name.clone());
+                // The user has just been told about these files; don't ask again.
+                overwritten.sort_unstable();
+                actions.push(if overwritten.is_empty() { Action::Op(op) } else { Action::Confirmed(op, gc_git::Check::Overwrites(overwritten)) });
                 false
             }
             Foot::Cancel => false,
@@ -140,22 +142,11 @@ fn blockers(ui: &mut egui::Ui, trial: &MergeTrial, snap: &RepoSnapshot) -> bool 
     }
     if !trial.overwritten.is_empty() {
         let paths: Vec<&str> = trial.overwritten.iter().map(String::as_str).collect();
-        files(ui, t("The merge writes over these ignored files on your disk, and your version is lost. Copy them first if you need them:"), &paths);
+        dialog::files(ui, t("The merge writes over these ignored files on your disk, and your version is lost. Copy them first if you need them:"), &paths);
     }
     let paths = trial.in_the_way(&snap.staged, &snap.unstaged);
     if !paths.is_empty() {
-        files(ui, t("These uncommitted changes are in the way of the merge. Commit or stash them first:"), &paths);
+        dialog::files(ui, t("These uncommitted changes are in the way of the merge. Commit or stash them first:"), &paths);
     }
     paths.is_empty()
-}
-
-fn files(ui: &mut egui::Ui, warning: &str, paths: &[&str]) {
-    ui.add_space(8.0);
-    dialog::warning(ui, warning);
-    for path in paths.iter().take(NAMED) {
-        ui.add(egui::Label::new(RichText::new(*path).color(theme::c().text)).truncate());
-    }
-    if paths.len() > NAMED {
-        ui.label(RichText::new(tf!("and {n} more", n = paths.len() - NAMED)).color(theme::c().text_dim));
-    }
 }
