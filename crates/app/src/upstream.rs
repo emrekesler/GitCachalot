@@ -24,14 +24,10 @@ pub struct UpstreamDialog {
 }
 
 impl UpstreamDialog {
+    /// Starts with what is configured now.
     pub fn new(snap: &RepoSnapshot, branch: &str) -> Self {
         let current = gc_git::configured_upstream(&snap.workdir, branch).map_err(|e| e.message().to_owned());
-        let pick = match &current {
-            Ok(Some(up)) => Some(up.name.clone()),
-            // Tracks nothing: most often the branch of the same name is wanted.
-            Ok(None) => same_name(snap, branch),
-            Err(_) => None,
-        };
+        let pick = current.as_ref().ok().and_then(|up| up.as_ref()).map(|up| up.name.clone());
         Self { branch: branch.to_owned(), current, pick, filter: String::new() }
     }
 
@@ -120,7 +116,7 @@ impl UpstreamDialog {
                 }
             }
         });
-        let label = if self.pick.is_some() { t("Set upstream") } else { t("Stop tracking") };
+        let label = if self.pick.is_none() && self.current().is_some() { t("Stop tracking") } else { t("Set upstream") };
         match dialog::foot(ui, &[(label, Kind::Primary, ok)], true) {
             Foot::Pick(_) => {
                 actions.push(Action::Op(Op::SetUpstream { branch: self.branch.clone(), upstream: self.pick.clone() }));
@@ -196,11 +192,12 @@ mod tests {
         let snap = gc_git::load(&dir, 10).unwrap();
         let some = |name: &str| Some(format!("refs/remotes/{name}"));
 
-        // Nothing tracked: the branch of the same name on the main remote comes first and is chosen.
+        // Nothing tracked: that is what is chosen; the branch of the same name on the main remote comes first.
         let mut d = UpstreamDialog::new(&snap, "topic/x");
         let all = d.choices(&snap);
         assert_eq!(all, [None, some("origin/topic/x"), some("fork/topic/x"), some("origin/dev"), some("origin/main")]);
-        assert_eq!(d.pick, some("origin/topic/x"));
+        assert!(d.pick.is_none() && !d.can_apply(&all));
+        d.pick = some("origin/topic/x");
         assert!(d.can_apply(&all));
 
         // Typing chooses the first match; without one nothing can be applied.

@@ -90,6 +90,9 @@ fn choose_and_remove_an_upstream() {
     let mut app = home.open(&[&repo]);
     app.menu_first(At::Sidebar, "topic", &["Set upstream…"]);
     app.sees("It has no upstream now.");
+    assert!(!app.mentions("It will track"), "nothing else is chosen yet");
+    assert!(app.items().iter().any(|i| i.text == "Set upstream" && !i.enabled));
+    app.click_at(At::Middle, "origin/topic");
     app.sees("It will track origin/topic.");
     app.type_text("dev");
     app.steps(2);
