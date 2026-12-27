@@ -21,7 +21,7 @@ pub struct GitEnv {
     pub ssh_key: Option<PathBuf>,
     /// Our own exe, used as GIT_ASKPASS and GIT_SEQUENCE_EDITOR.
     pub helper_exe: PathBuf,
-    /// Not started by the user: fail instead of opening a sign-in or passphrase window.
+    /// Fail instead of opening a sign-in or passphrase window: not started by the user, or the app asks itself.
     pub background: bool,
 }
 

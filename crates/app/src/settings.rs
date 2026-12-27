@@ -41,6 +41,8 @@ pub struct SettingsPage {
     pub connecting: bool,
     browser: Option<(Host, Arc<()>)>,
     pub oauth_error: Option<String>,
+    /// Why the user was sent to Integrations.
+    pub reason: Option<String>,
     bb_email: String,
     bb_token: String,
     pub bb_connecting: bool,
@@ -51,7 +53,7 @@ pub struct SettingsPage {
 
 impl SettingsPage {
     pub fn new(profile: usize, section: Section) -> Self {
-        Self { section, profile, browser: None, oauth_error: None, token: String::new(), connecting: false, bb_token: String::new(), bb_email: String::new(), bb_connecting: false, bb_error: None, confirm_delete: None }
+        Self { section, profile, browser: None, oauth_error: None, reason: None, token: String::new(), connecting: false, bb_token: String::new(), bb_email: String::new(), bb_connecting: false, bb_error: None, confirm_delete: None }
     }
 
     pub fn clear_credentials(&mut self) {
@@ -573,6 +575,10 @@ fn browser_login(ui: &mut egui::Ui, page: &mut SettingsPage, host: Host, id: &st
 fn integrations_section(ui: &mut egui::Ui, page: &mut SettingsPage, config: &mut Config, has_token: bool, out: &mut Vec<SettingsAction>) {
     let p = &config.profiles[page.profile];
     title(ui, t("Integrations"), &tf!("Accounts connected to the '{name}' profile. Each profile uses its own account, so work and personal accounts never mix.", name = p.name));
+    if let Some(reason) = &page.reason {
+        crate::dialog::warning(ui, reason);
+        ui.add_space(6.0);
+    }
     if let Some(error) = &page.oauth_error {
         ui.label(RichText::new(error).color(theme::c().red));
     }

@@ -959,3 +959,4 @@
 "These files were changed again after the merge. Git will stop there and you resolve them next, or abort:" = "Bu dosyalar merge'den sonra yeniden değişmiş. Git orada duracak; ardından onları sen çözersin ya da işlemi abort edersin:"
 "Merge over ignored files?" = "Merge, ignore edilen dosyaların üzerine yazsın mı?"
 "Merge anyway" = "Yine de merge et"
+"To clone this repo, connect your {host} account first. You then return to the clone window." = "Bu repo'yu clone etmek için önce {host} hesabını bağla. Sonra clone penceresine dönersin."

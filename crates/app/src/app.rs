@@ -438,12 +438,20 @@ pub struct GcApp {
     avatars: Avatars,
     /// When open, the settings screen is drawn in place of the tab's content.
     settings: Option<SettingsPage>,
+    /// A clone that needs an account first: its address and folder come back after the settings.
+    clone_waiting: Option<CloneWaiting>,
     /// The latest scan results of the workspace folders, and the ones being scanned.
     ws_repos: HashMap<PathBuf, Vec<RepoInfo>>,
     ws_scanning: HashSet<PathBuf>,
     update: UpdateState,
     /// UI preferences changed during a drag and not written to disk yet.
     ui_unsaved: bool,
+}
+
+struct CloneWaiting {
+    host: Host,
+    url: String,
+    parent: String,
 }
 
 /// State of the automatic update (shown at the bottom right).
@@ -485,6 +493,7 @@ impl GcApp {
             start_focus: true,
             avatars: Avatars::new(),
             settings: None,
+            clone_waiting: None,
             ws_repos: HashMap::new(),
             ws_scanning: HashSet::new(),
             update: UpdateState::None,
@@ -830,9 +839,42 @@ impl GcApp {
         self.settings = Some(SettingsPage::new(self.config.active, section));
     }
 
+    /// Sends the user to Integrations, because this clone needs an account.
+    fn sign_in_to_clone(&mut self, waiting: CloneWaiting) {
+        self.open_settings(Section::Integrations);
+        if let Some(page) = &mut self.settings {
+            page.reason = Some(tf!("To clone this repo, connect your {host} account first. You then return to the clone window.", host = waiting.host.label()));
+        }
+        self.clone_waiting = Some(waiting);
+    }
+
+    /// Back to the clone the settings were opened for.
+    fn resume_clone(&mut self) {
+        if let Some(CloneWaiting { url, parent, .. }) = self.clone_waiting.take() {
+            self.settings = None;
+            self.dialog = Some((0, Dialog::Clone { url, parent, sending: false }));
+        }
+    }
+
+    fn connected(&mut self, host: Host) {
+        if self.clone_waiting.as_ref().is_some_and(|w| w.host == host) {
+            self.resume_clone();
+        }
+    }
+
+    /// Ends the running clone the way git would when it lacks credentials; the real one needs the network.
+    #[cfg(test)]
+    pub fn refuse_clone(&self) {
+        let error = "fatal: could not read Username for 'https://github.com': terminal prompts disabled";
+        let _ = self.tx.send(Msg::RepoReady { path: PathBuf::new(), result: Err(error.into()) });
+    }
+
     fn settings_action(&mut self, ctx: &egui::Context, action: SettingsAction) {
         match action {
-            SettingsAction::Exit => self.settings = None,
+            SettingsAction::Exit => {
+                self.settings = None;
+                self.resume_clone();
+            }
             SettingsAction::Changed => self.save_config(),
             SettingsAction::OpenUrl(url) => self.open_external(&url),
             SettingsAction::Browser { host, id, session } => {
@@ -929,6 +971,9 @@ impl GcApp {
         p.bitbucket_email = email;
         p.bitbucket_name = name;
         self.save_config();
+        if !token.is_empty() {
+            self.connected(Host::Bitbucket);
+        }
         if self.config.profile().id == id {
             for i in 0..self.tabs.len() {
                 if matches!(self.tabs[i].snap.as_deref().and_then(hosting::repository), Some((Host::Bitbucket, ..))) {
@@ -975,6 +1020,7 @@ impl GcApp {
         }
         self.status = Some((tf!("GitHub connected: @{login} → {profile}", login = acc.login, profile = profile_name), false));
         self.save_config();
+        self.connected(Host::GitHub);
         // For the active profile, reload the PR lists with the new token.
         if self.config.profile().id == profile_id {
             for i in 0..self.tabs.len() {
@@ -1587,8 +1633,14 @@ impl GcApp {
                         self.open_repo(ctx, path);
                     }
                     Err(e) => {
-                        if let Some((_, Dialog::Clone { sending, .. })) = &mut self.dialog {
+                        if let Some((_, Dialog::Clone { url, parent, sending })) = &mut self.dialog {
                             *sending = false;
+                            if let Some(host) = hosting::sign_in_for(url, &e) {
+                                let waiting = CloneWaiting { host, url: std::mem::take(url), parent: std::mem::take(parent) };
+                                self.dialog = None;
+                                self.sign_in_to_clone(waiting);
+                                continue;
+                            }
                         }
                         self.status = Some((e, true));
                     }
@@ -3256,7 +3308,8 @@ impl GcApp {
             self.finish_gitkraken_import(items);
         }
         if let Some((parent, url, name)) = submit_clone {
-            let env = self.git_env();
+            // For these the app has its own sign-in; the window of git's credential manager would bypass the profile.
+            let env = GitEnv { background: hosting::web_host(&url).is_some(), ..self.git_env() };
             self.spawn(ctx, move || {
                 let result = gc_git::clone_repo(&parent, &env, &url, &name).map(|_| ()).map_err(|e| e.message);
                 Msg::RepoReady { path: parent.join(name), result }
@@ -3353,6 +3406,10 @@ impl eframe::App for GcApp {
 
         let mut actions = Vec::new();
         self.tab_bar(ui, &ctx);
+        if self.settings.is_none() {
+            // Left through a tab: the user went on with something else.
+            self.clone_waiting = None;
+        }
         if let Some(mut page) = self.settings.take() {
             self.status_bar(ui);
             let id = self.config.profiles[page.profile.min(self.config.profiles.len() - 1)].id.clone();
@@ -4061,6 +4118,7 @@ mod tests {
             start_focus: false,
             avatars: Avatars::new(),
             settings: None,
+            clone_waiting: None,
             ws_repos: HashMap::new(),
             ws_scanning: HashSet::new(),
             update: UpdateState::None,

@@ -18,6 +18,18 @@ impl Host {
     }
 }
 
+/// The service to sign in to when git couldn't clone `url` for lack of credentials. Not for SSH, which uses a key.
+pub fn sign_in_for(url: &str, error: &str) -> Option<Host> {
+    web_host(url).filter(|_| gc_git::FetchProblem::of(error) == gc_git::FetchProblem::SignIn)
+}
+
+/// The service behind an address that is reached with an account.
+pub fn web_host(url: &str) -> Option<Host> {
+    let url = clone_url(url);
+    let (scheme, _) = url.split_once("://")?;
+    parse(&url).map(|(host, ..)| host).filter(|_| scheme.starts_with("http"))
+}
+
 pub fn primary(snap: &RepoSnapshot) -> Option<&(String, String)> {
     snap.remotes.iter().find(|(name, _)| name == "origin").or(snap.remotes.first())
 }
@@ -153,6 +165,19 @@ fn cloud_remotes() {
         "https://github.com/a/b/extra", "https://bitbucket.org/../user", "https://other.test/bitbucket.org/a/b"] {
         assert_eq!(parse(remote), None);
     }
+}
+
+#[test]
+fn a_clone_without_credentials_leads_to_the_right_service() {
+    // What git says when no window may open, with and without Git Credential Manager.
+    let refused = "Cloning into 'web'...\nfatal: Cannot prompt because user interactivity has been disabled.\nfatal: could not read Username for 'https://github.com': terminal prompts disabled";
+    assert_eq!(sign_in_for("https://github.com/acme/web.git", refused), Some(Host::GitHub));
+    assert_eq!(sign_in_for("https://bitbucket.org/acme/web/src/main/", refused), Some(Host::Bitbucket));
+    assert_eq!(sign_in_for("https://github.com/acme/web.git", "fatal: Authentication failed for 'https://github.com/acme/web.git/'"), Some(Host::GitHub));
+    // No account helps here.
+    assert_eq!(sign_in_for("https://github.com/acme/web.git", "fatal: unable to access 'https://github.com/': Could not resolve host: github.com"), None);
+    assert_eq!(sign_in_for("git@github.com:acme/web.git", "git@github.com: Permission denied (publickey)."), None);
+    assert_eq!(sign_in_for("https://git.example.com/acme/web.git", refused), None);
 }
 
 #[test]

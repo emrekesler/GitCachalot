@@ -245,6 +245,44 @@ fn github_with_a_token() {
     assert_eq!(saved("github:work"), None);
 }
 
+/// A repository that isn't public: the way in is the profile's own account, not a window of git's.
+#[test]
+fn a_clone_that_needs_an_account_leads_to_integrations_and_back() {
+    const URL: &str = "https://github.com/acme/private.git";
+    let home = Home::new();
+    let _server = Server::start();
+    let folder = home.path().to_str().unwrap().to_owned();
+    let mut app = home.open(&[]);
+    let refused = |app: &mut App| {
+        app.state().refuse_clone();
+        app.wait("the settings", |a| a.mentions("To clone this repo, connect your GitHub account first."));
+    };
+    app.click("Clone");
+    app.fill(At::Any, 1, URL);
+    app.fill(At::Any, 2, &folder);
+    refused(&mut app);
+    app.sees_not("Clone repo");
+
+    // Thought better of it: the clone window is back as it was.
+    app.click("Exit settings");
+    app.sees("Clone repo");
+    assert!(app.has(At::Any, URL) && app.has(At::Any, &folder));
+
+    // Connected: back without another click.
+    refused(&mut app);
+    app.click("Use a GitHub personal access token");
+    app.fill(At::Any, 0, GITHUB_TOKEN);
+    app.click("Connect to GitHub");
+    app.done("GitHub connected: @octo → Work");
+    app.sees("Clone repo");
+    assert!(app.has(At::Any, URL) && app.items().iter().any(|i| i.text == "Clone" && i.enabled));
+
+    // Going elsewhere from the settings drops it.
+    refused(&mut app);
+    app.click_at(At::Toolbar, "New tab");
+    app.sees_not("Clone repo");
+}
+
 #[test]
 fn github_in_the_browser() {
     let home = Home::new();
