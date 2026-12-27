@@ -262,6 +262,14 @@ fn stage_a_hunk_and_a_line() {
     assert!(staged.contains("+added top") && !staged.contains("+added a"));
 
     app.click_at(At::Middle, "added b");
+    // As after a fetch in the background: the diff is read again, but it is the same.
+    app.refresh();
+    let start = std::time::Instant::now();
+    while start.elapsed() < std::time::Duration::from_millis(600) {
+        app.steps(1);
+        assert!(app.has(At::Any, "Stage 1 lines"), "the line is still selected");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     app.click("Stage 1 lines");
     let staged = repo.git(&["diff", "--cached"]);
     assert!(staged.contains("+added b") && !staged.contains("+added a\n"));

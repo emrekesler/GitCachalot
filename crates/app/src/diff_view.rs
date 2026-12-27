@@ -162,8 +162,12 @@ impl DiffView {
         };
         self.error = None;
         self.binary = fd.binary;
+        // The file watcher reads the diff again after every fetch or change elsewhere. Selected lines are kept if it is
+        // the same: without them "Stage File" takes the place of "Stage {n} lines", right under the pointer.
+        if self.patch != fd.patch {
+            self.selected.clear();
+        }
         self.patch = fd.patch.clone();
-        self.selected.clear();
         self.longest = fd.hunks.iter().flat_map(|h| &h.lines).map(|l| columns(&l.text)).max().unwrap_or(0);
         // File View has a single hunk; no need to show its header.
         let keep_headers = !self.full_file;
