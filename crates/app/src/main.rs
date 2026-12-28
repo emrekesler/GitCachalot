@@ -69,11 +69,27 @@ fn main() {
         centered: true,
         persist_window: true,
         persistence_path: system::config_dir().map(|d| d.join("GitCachalot").join("window.ron")),
+        wgpu_options: graphics(cfg!(windows)),
         ..Default::default()
     };
     if let Err(e) = eframe::run_native("GitCachalot", options, Box::new(|cc| Ok(Box::new(app::GcApp::new(cc))))) {
         eprintln!("Couldn't start GitCachalot: {e}");
     }
+}
+
+/// How the window is drawn. On Windows without Vulkan: it would be chosen before DirectX 12, and Intel's Vulkan driver
+/// (igvk64.dll) can crash the whole app. OpenGL stays for computers without DirectX 12. The environment variable
+/// `WGPU_BACKEND` still overrides this.
+fn graphics(windows: bool) -> eframe::egui_wgpu::WgpuConfiguration {
+    use eframe::{egui_wgpu::WgpuSetup, wgpu::Backends};
+    let mut options = eframe::egui_wgpu::WgpuConfiguration::default();
+    if windows
+        && Backends::from_env().is_none()
+        && let WgpuSetup::CreateNew(setup) = &mut options.wgpu_setup
+    {
+        setup.instance_descriptor.backends = Backends::DX12 | Backends::GL;
+    }
+    options
 }
 
 /// Window and taskbar icon: `logo/Logo.svg`, drawn centered in a 256 px square.
@@ -96,6 +112,19 @@ fn app_icon() -> Option<egui::IconData> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn windows_does_not_use_vulkan() {
+        use eframe::{egui_wgpu::WgpuSetup, wgpu::Backends};
+        let backends = |windows| match super::graphics(windows).wgpu_setup {
+            WgpuSetup::CreateNew(s) => s.instance_descriptor.backends,
+            WgpuSetup::Existing(_) => unreachable!(),
+        };
+        if Backends::from_env().is_none() {
+            assert_eq!(backends(true), Backends::DX12 | Backends::GL);
+            assert!(backends(false).contains(Backends::VULKAN | Backends::METAL));
+        }
+    }
+
     #[test]
     fn logo_renders_to_square_icon() {
         let icon = super::app_icon().expect("Logo.svg render edilemedi");
