@@ -10,6 +10,7 @@ pub use real::*;
 #[cfg(not(test))]
 mod real {
     use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     pub use crate::profile::{read_token, store_token};
     pub use dirs::{cache_dir, config_dir, home_dir};
@@ -60,6 +61,20 @@ mod real {
         cmd.map(|_| ()).map_err(|e| e.to_string())
     }
 
+    static RESTART: AtomicBool = AtomicBool::new(false);
+
+    /// Starts the app again once this one has ended and saved everything.
+    pub fn restart_after_exit() {
+        RESTART.store(true, Ordering::SeqCst);
+    }
+
+    /// The very last thing the app does.
+    pub fn restart_if_asked() {
+        if RESTART.load(Ordering::SeqCst) {
+            let _ = std::process::Command::new(helper_exe()).spawn();
+        }
+    }
+
     /// The program git calls back as askpass and sequence editor: this app.
     pub fn helper_exe() -> PathBuf {
         std::env::current_exe().unwrap_or_default()
@@ -78,6 +93,8 @@ mod fake {
         pub keychain: HashMap<String, String>,
         /// Everything the app asked the system to open, in order.
         pub opened: Vec<String>,
+        /// How often the app asked to be started again.
+        pub restarts: usize,
         /// Answers for the folder and file pickers; none left means the user cancelled.
         pub picks: VecDeque<PathBuf>,
         /// Address of the fake online services.
@@ -89,6 +106,7 @@ mod fake {
             home: std::env::temp_dir().join(format!("gc-test-home-{}", std::process::id())),
             keychain: HashMap::new(),
             opened: Vec::new(),
+            restarts: 0,
             picks: VecDeque::new(),
             // Nothing listens there: a test that needs a service starts one.
             server: "http://127.0.0.1:9".into(),
@@ -154,6 +172,12 @@ mod fake {
         let to = state().picks.pop_front()?;
         Some(if to.is_dir() { to.join(name) } else { to })
     }
+
+    pub fn restart_after_exit() {
+        state().restarts += 1;
+    }
+
+    pub fn restart_if_asked() {}
 
     pub fn open(target: &str) -> Result<(), String> {
         state().opened.push(target.to_owned());

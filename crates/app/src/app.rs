@@ -41,7 +41,7 @@ use crate::move_commits::MoveCommits;
 use crate::tf;
 use crate::theme::icons;
 use crate::system;
-use crate::{arrow_keys, graph_view, panel, rebase_guard, rows, sidebar, theme};
+use crate::{arrow_keys, graph_view, graphics, panel, rebase_guard, rows, sidebar, theme};
 
 const INITIAL_COMMITS: usize = 2000;
 const PAGE_COMMITS: usize = 200;
@@ -75,6 +75,8 @@ pub enum Action {
     InstallUpdate,
     /// Restart into the installed update.
     Relaunch,
+    /// Close and start again, for a setting that is only read at the start.
+    Restart,
     Quit,
     CloseDiff,
     /// Load the history / blame of the open diff's file.
@@ -447,6 +449,8 @@ pub struct GcApp {
     dialog: Option<(u64, Dialog)>,
     cloning: Option<Cloning>,
     status: Option<(String, bool)>,
+    /// A warning about something the app did by itself; shown when there is no other notification.
+    notice: Option<String>,
     /// Text of the notification on screen and when it was first seen (success notifications close by themselves).
     status_seen: Option<(String, f64)>,
     tokens: HashMap<String, bool>,
@@ -521,6 +525,7 @@ impl GcApp {
             dialog: None,
             cloning: None,
             status: None,
+            notice: None,
             status_seen: None,
             tokens: HashMap::new(),
             exe: system::helper_exe(),
@@ -545,6 +550,13 @@ impl GcApp {
         if let Some(w) = warning {
             app.status = Some((w, true));
         }
+        let drawing = graphics::running();
+        // Acceleration was turned off, or the card is known by something else now, such as another slot.
+        if drawing.software && app.config.graphics.hardware && app.config.graphics != drawing.choice {
+            app.config.graphics = drawing.choice;
+            app.save_config();
+        }
+        app.notice = drawing.fallback.map(|why| why.message());
         if let Some(name) = app.config.theme.clone() {
             match theme::load(&name) {
                 Ok(p) => theme::set(&cc.egui_ctx, p),
@@ -996,6 +1008,7 @@ impl GcApp {
             }
             SettingsAction::Activate(i) => self.switch_profile(ctx, i),
             SettingsAction::CheckUpdates => self.check_updates(ctx, true),
+            SettingsAction::Restart => self.restart(ctx),
             SettingsAction::Failed(msg) => self.status = Some((msg, true)),
             SettingsAction::OpenThemesFolder => {
                 if let Some(dir) = theme::themes_dir() {
@@ -2067,6 +2080,7 @@ impl GcApp {
             Action::FinishImport(items) => self.finish_gitkraken_import(ctx, items),
             Action::InstallUpdate => self.install_update(ctx),
             Action::Relaunch => self.relaunch(ctx),
+            Action::Restart => self.restart(ctx),
             Action::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Action::Failed(why) => self.status = Some((why, true)),
             Action::SaveResolved { path, content } => match std::fs::write(t.workdir().join(&path), content) {
@@ -2545,27 +2559,37 @@ impl GcApp {
         update::relaunch();
     }
 
-    /// Notification at the bottom left, like GitKraken: success is green and closes after 4 s; an error is red and
-    /// stays with its full text until it is closed.
+    /// Closes the app and starts it again. An unsaved conflict is asked about here, so that nothing stops the closing.
+    fn restart(&mut self, ctx: &egui::Context) {
+        if let Some(i) = self.unsaved_conflict() {
+            return self.ask_about_conflict(ctx, i, Action::Restart);
+        }
+        system::restart_after_exit();
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
+    /// Notification at the bottom left, like GitKraken: success is green and closes after 4 s, a warning is yellow and
+    /// stays a little longer; an error is red and stays with its full text until it is closed.
     fn toast(&mut self, ctx: &egui::Context) {
-        const SUCCESS_SECS: f64 = 4.0;
-        let Some((msg, err)) = self.status.clone() else {
+        let warn = self.status.is_none();
+        let Some((msg, err)) = self.status.clone().or_else(|| Some((self.notice.clone()?, false))) else {
             self.status_seen = None;
             return;
         };
+        let secs = if warn { 12.0 } else { 4.0 };
         let now = ctx.input(|i| i.time);
         if self.status_seen.as_ref().is_none_or(|(m, _)| *m != msg) {
             self.status_seen = Some((msg.clone(), now));
         }
         let age = now - self.status_seen.as_ref().map_or(now, |(_, t)| *t);
-        if !err && age > SUCCESS_SECS {
-            self.status = None;
+        if !err && age > secs {
+            if warn { self.notice = None } else { self.status = None }
             return;
         }
         if !err {
-            ctx.request_repaint_after(std::time::Duration::from_secs_f64(SUCCESS_SECS - age + 0.05));
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(secs - age + 0.05));
         }
-        let (accent, icon) = if err { (theme::c().red, icons::WARNING_CIRCLE) } else { (theme::c().green, icons::CHECK_CIRCLE) };
+        let (accent, icon) = if err { (theme::c().red, icons::WARNING_CIRCLE) } else if warn { (theme::c().yellow, icons::WARNING) } else { (theme::c().green, icons::CHECK_CIRCLE) };
         let mut lines = msg.lines().filter(|l| !l.trim().is_empty());
         let title = lines.next().unwrap_or_default().to_owned();
         // Details aren't cut off: long git output scrolls and can be selected and copied.
@@ -2629,7 +2653,7 @@ impl GcApp {
                 ui.painter().text(bar.center(), egui::Align2::CENTER_CENTER, icon, egui::FontId::proportional(22.0), Color32::WHITE);
             });
         if close {
-            self.status = None;
+            if warn { self.notice = None } else { self.status = None }
         }
     }
 
@@ -3558,6 +3582,7 @@ impl eframe::App for GcApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        graphics::drawn(&ctx);
 
         // The actual refresh comes from the file watcher; returning to the window and F5 remain as a fallback.
         let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
@@ -4321,6 +4346,7 @@ mod tests {
             dialog: None,
             cloning: None,
             status: None,
+            notice: None,
             status_seen: None,
             // Known, so that the tests don't ask the credential store.
             tokens: HashMap::from([("work".to_owned(), false)]),

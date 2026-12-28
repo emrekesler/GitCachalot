@@ -4,6 +4,7 @@
 use eframe::egui::{self, pos2, vec2, Align2, Rect, Stroke, Frame, Margin, RichText, Sense, TextEdit};
 
 use crate::github;
+use crate::graphics::{self, Kind};
 use crate::hosting::Host;
 use std::sync::{Arc, Weak};
 use crate::i18n::{self, t, Lang};
@@ -91,6 +92,8 @@ pub enum SettingsAction {
     Activate(usize),
     OpenUrl(String),
     CheckUpdates,
+    /// Start the app again, for the settings that need it.
+    Restart,
     OpenThemesFolder,
     /// A message to show the user as an error.
     Failed(String),
@@ -371,6 +374,7 @@ fn general_section(ui: &mut egui::Ui, config: &mut Config, out: &mut Vec<Setting
         ui.add_space(4.0);
         ui.separator();
         ui.add_space(4.0);
+        graphics_setting(ui, config, out);
         ui.horizontal(|ui| {
             ui.label(RichText::new("GitCachalot").font(theme::semibold(14.0)));
             ui.label(RichText::new(theme::VERSION).color(theme::c().text_dim));
@@ -381,6 +385,87 @@ fn general_section(ui: &mut egui::Ui, config: &mut Config, out: &mut Vec<Setting
             });
         });
     });
+}
+
+/// Everything keeps its place, whatever is chosen: what can't be used is only grayed out.
+fn graphics_setting(ui: &mut egui::Ui, config: &mut Config, out: &mut Vec<SettingsAction>) {
+    let running = graphics::running();
+    if !running.software {
+        return;
+    }
+    let choice = &mut config.graphics;
+    let right = |ui: &mut egui::Ui, add: &mut dyn FnMut(&mut egui::Ui)| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| add(ui));
+    };
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(t("Hardware acceleration")).font(theme::semibold(14.0)));
+        let about = if running.cards.is_empty() { t("No graphics card was found.") } else { t("Draws the window with a graphics card instead of the processor.") };
+        ui.label(RichText::new(about).color(theme::c().text_dim));
+        right(ui, &mut |ui| {
+            ui.add_enabled_ui(!running.cards.is_empty(), |ui| {
+                if switch(ui, &mut choice.hardware, t("Hardware acceleration")) {
+                    if choice.card.as_ref().is_none_or(|c| running.cards.iter().all(|(card, _)| card != c)) {
+                        choice.card = graphics::first(&running.cards).cloned();
+                    }
+                    out.push(SettingsAction::Changed);
+                }
+            });
+        });
+    });
+    let name = |i: usize| {
+        let (card, kind) = &running.cards[i];
+        let kind = if *kind == Kind::Integrated { t("integrated") } else { t("dedicated") };
+        // Two cards of the same model.
+        let twin = running.cards[..i].iter().filter(|(c, _)| c.name == card.name).count();
+        if twin == 0 { format!("{}  ·  {kind}", card.name) } else { format!("{} ({})  ·  {kind}", card.name, twin + 1) }
+    };
+    ui.horizontal(|ui| {
+        ui.label(t("Hardware to use"));
+        right(ui, &mut |ui| {
+            ui.add_enabled_ui(choice.hardware, |ui| {
+                let selected = running.cards.iter().position(|(c, _)| choice.hardware && choice.card.as_ref() == Some(c));
+                let combo = egui::ComboBox::from_id_salt("graphics_card").width(360.0).truncate().selected_text(selected.map(name).unwrap_or_default());
+                let combo = combo.show_ui(ui, |ui| {
+                    for (i, (card, _)) in running.cards.iter().enumerate() {
+                        if ui.selectable_label(selected == Some(i), name(i)).clicked() && selected != Some(i) {
+                            choice.card = Some(card.clone());
+                            out.push(SettingsAction::Changed);
+                        }
+                    }
+                });
+                let label = selected.map(name).unwrap_or_default();
+                combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, ui.is_enabled(), format!("{}: {label}", t("Hardware to use"))));
+            });
+        });
+    });
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(t("Changes apply after a restart.")).color(theme::c().text_dim));
+        right(ui, &mut |ui| {
+            if ui.add_enabled(!choice.same(&running.choice), egui::Button::new(t("Restart"))).clicked() {
+                out.push(SettingsAction::Restart);
+            }
+        });
+    });
+    ui.add_space(4.0);
+    ui.separator();
+    ui.add_space(4.0);
+}
+
+/// An on/off switch. Returns whether it was clicked.
+fn switch(ui: &mut egui::Ui, on: &mut bool, label: &str) -> bool {
+    let (rect, mut resp) = ui.allocate_exact_size(vec2(40.0, 22.0), Sense::click());
+    if resp.clicked() {
+        *on = !*on;
+        resp.mark_changed();
+    }
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), *on, label));
+    let c = theme::c();
+    let fill = if *on { c.accent } else { c.panel_hi };
+    let stroke = Stroke::new(1.0, if resp.hovered() || resp.has_focus() || *on { c.accent } else { c.text_disabled });
+    ui.painter().rect(rect, 11.0, fill, stroke, egui::StrokeKind::Inside);
+    let x = if *on { rect.right() - 11.0 } else { rect.left() + 11.0 };
+    ui.painter().circle_filled(pos2(x, rect.center().y), 7.0, if *on { egui::Color32::WHITE } else { c.text_dim });
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).changed()
 }
 
 fn profile_section(ui: &mut egui::Ui, page: &mut SettingsPage, config: &mut Config, out: &mut Vec<SettingsAction>) {

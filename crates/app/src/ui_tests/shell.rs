@@ -363,3 +363,80 @@ fn a_commit_message_is_kept_until_the_repository_opens_again() {
     assert!(app.has(At::Panel, "Stage Changes to Commit"));
     assert!(!app.has(At::Panel, "Half a thought"), "only the commit has it now");
 }
+
+/// A laptop with two cards, drawn by the processor or by what the settings say.
+fn two_cards(choice: crate::graphics::Choice, fallback: Option<crate::graphics::Fallback>) -> crate::graphics::Running {
+    use crate::graphics::{Card, Kind, Running};
+    let card = |name: &str| Card { name: name.into(), ..Default::default() };
+    Running { cards: vec![(card("NVIDIA RTX"), Kind::Dedicated), (card("Intel Iris"), Kind::Integrated)], software: true, choice, fallback }
+}
+
+#[test]
+fn hardware_acceleration_can_be_turned_on() {
+    let home = Home::new();
+    crate::graphics::set_running(Some(two_cards(Default::default(), None)));
+    let mut app = home.open(&[]);
+    app.click("Settings");
+    let place = |app: &App| ["Hardware acceleration", "Hardware to use", "Restart", "Check for updates"].map(|t| app.items().into_iter().find(|i| i.text.starts_with(t)).unwrap().rect);
+    let before = place(&app);
+    // Off: nothing chosen, nothing to choose, nothing to restart for.
+    assert!(!app.item(At::Any, "Hardware to use:").enabled && !app.item(At::Any, "Restart").enabled);
+
+    app.click("Hardware acceleration");
+    assert!(app.item(At::Any, "Hardware to use: Intel Iris  ·  integrated").enabled, "the built-in one first");
+    assert!(app.item(At::Any, "Restart").enabled);
+    app.click("Hardware to use: Intel Iris  ·  integrated");
+    app.click("NVIDIA RTX  ·  dedicated");
+    assert_eq!(app.state().config().graphics.card.as_ref().unwrap().name, "NVIDIA RTX");
+    assert_eq!(place(&app), before, "nothing moves");
+
+    app.click("Restart");
+    assert_eq!(system::state().restarts, 1);
+
+    // Off again: as it runs now, so there is nothing to restart for. The card is remembered.
+    app.click("Hardware acceleration");
+    app.item(At::Any, "Hardware to use:");
+    assert!(!app.item(At::Any, "Restart").enabled);
+    app.click("Hardware acceleration");
+    app.item(At::Any, "Hardware to use: NVIDIA RTX  ·  dedicated");
+}
+
+#[test]
+fn a_missing_card_is_reported_and_forgotten() {
+    use crate::graphics::Fallback;
+    let home = Home::new();
+    crate::graphics::set_running(Some(two_cards(Default::default(), Some(Fallback::Gone("Radeon".into())))));
+    let mut app = home.open_with(&[], "[graphics]\nhardware = true\n");
+    app.sees("Hardware acceleration was turned off");
+    app.sees("Radeon was not found.");
+    assert!(!app.state().config().graphics.hardware);
+    // It goes away by itself.
+    app.wait("the warning to close", |a| !a.mentions("Hardware acceleration was turned off"));
+}
+
+#[test]
+fn the_settings_show_the_card_in_use() {
+    use crate::graphics::{Card, Choice};
+    let home = Home::new();
+    let mut running = two_cards(Default::default(), None);
+    // Found again in another slot than the one that was saved.
+    running.cards[0].0.slot = "0000:09:00.0".into();
+    running.choice = Choice { hardware: true, card: Some(running.cards[0].0.clone()) };
+    crate::graphics::set_running(Some(running));
+    let mut app = home.open_with(&[], "[graphics]\nhardware = true\ncard = { name = \"NVIDIA RTX\", slot = \"0000:01:00.0\" }\n");
+    let card: &Card = app.state().config().graphics.card.as_ref().unwrap();
+    assert_eq!(card.slot, "0000:09:00.0");
+    app.sees_not("Hardware acceleration was turned off");
+    app.click("Settings");
+    app.item(At::Any, "Hardware to use: NVIDIA RTX  ·  dedicated");
+    assert!(!app.item(At::Any, "Restart").enabled);
+}
+
+/// macOS, and Linux without a software driver.
+#[test]
+fn without_a_choice_there_is_no_setting() {
+    let mut app = Home::new().open(&[]);
+    app.click("Settings");
+    app.sees("Auto fetch");
+    app.sees_not("Hardware acceleration");
+}

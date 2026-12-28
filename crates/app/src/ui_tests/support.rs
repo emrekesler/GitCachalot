@@ -173,6 +173,8 @@ impl Home {
         std::fs::create_dir_all(&s.home).unwrap();
         s.keychain.clear();
         s.opened.clear();
+        s.restarts = 0;
+        crate::graphics::set_running(None);
         s.picks.clear();
         s.server = "http://127.0.0.1:9".into();
         drop(s);

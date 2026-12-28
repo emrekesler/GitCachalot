@@ -142,6 +142,9 @@ pub struct Config {
     /// Commit messages being written, per repository folder.
     #[serde(default)]
     pub drafts: std::collections::BTreeMap<String, crate::draft::Draft>,
+    /// What draws the window; read before the rest, see `graphics`.
+    #[serde(default)]
+    pub graphics: crate::graphics::Choice,
 }
 
 fn auto_fetch_default() -> u32 {
@@ -151,12 +154,12 @@ fn auto_fetch_default() -> u32 {
 impl Default for Config {
     fn default() -> Self {
         let p = |id: &str, name: &str| Profile { id: id.into(), name: name.into(), ..Default::default() };
-        Self { active: 0, profiles: vec![p("work", t("Work")), p("personal", t("Personal"))], workspaces: Vec::new(), ui: UiState::default(), language: None, theme: None, auto_fetch_minutes: auto_fetch_default(), rebase_asked: Default::default(), drafts: Default::default() }
+        Self { active: 0, profiles: vec![p("work", t("Work")), p("personal", t("Personal"))], workspaces: Vec::new(), ui: UiState::default(), language: None, theme: None, auto_fetch_minutes: auto_fetch_default(), rebase_asked: Default::default(), drafts: Default::default(), graphics: Default::default() }
     }
 }
 
 impl Config {
-    fn path() -> Option<PathBuf> {
+    pub fn path() -> Option<PathBuf> {
         Some(system::config_dir()?.join("GitCachalot").join("config.toml"))
     }
 
