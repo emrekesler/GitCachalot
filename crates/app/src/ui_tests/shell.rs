@@ -1,6 +1,6 @@
 //! Start page, tabs, profiles, workspaces and settings.
 
-use eframe::egui::{Key, Modifiers};
+use eframe::egui::{pos2, CursorIcon, Key, Modifiers, Rect};
 
 use super::support::{At, App, Home, Repo};
 use crate::i18n::Lang;
@@ -85,14 +85,64 @@ fn a_failed_clone_can_be_corrected() {
 
 #[test]
 fn the_start_page_buttons_keep_their_place_under_the_pointer() {
-    const BUTTONS: [&str; 3] = ["Create", "Clone", "Open repo"];
     let mut app = Home::new().open(&[]);
-    // The tab bar has an "Open repo" too.
-    let rects = |app: &mut App| BUTTONS.map(|b| app.items().iter().rfind(|i| i.text == b && i.rect.top() > 82.0).unwrap().rect);
-    let before = rects(&mut app);
-    for (b, rect) in BUTTONS.iter().zip(before) {
+    let before = start_buttons(&app);
+    for (b, rect) in START_BUTTONS.iter().zip(before) {
         app.point_at(rect.center());
-        assert_eq!(rects(&mut app), before, "{b}");
+        assert_eq!(start_buttons(&app), before, "{b}");
+    }
+}
+
+const START_BUTTONS: [&str; 3] = ["Create", "Clone", "Open repo"];
+
+/// Where the buttons at the top of the start page are. The tab bar has an "Open repo" too.
+fn start_buttons(app: &App) -> [Rect; 3] {
+    START_BUTTONS.map(|b| app.items().iter().rfind(|i| i.text == b && i.rect.top() > 82.0).unwrap().rect)
+}
+
+#[test]
+fn the_start_page_button_under_the_pointer_stands_out() {
+    // One with white text on the accent color and one with dark text.
+    for theme in ["Studio Light", "Studio Dark"] {
+        let mut app = Home::new().open_with(&[], &format!("theme = {theme:?}\n"));
+        let rects = start_buttons(&app);
+        // Beside the text, which is drawn over the fill.
+        let fills = |app: &App| rects.map(|r| app.fill_at(pos2(r.left() + 5.0, r.center().y)));
+        let empty = pos2(rects[0].left() - 60.0, rects[0].center().y);
+        app.point_at(empty);
+        let rest = fills(&app);
+        assert_eq!(app.cursor(), CursorIcon::Default);
+        for (i, rect) in rects.iter().enumerate() {
+            app.point_at(rect.center());
+            let hovered = fills(&app);
+            for (j, name) in START_BUTTONS.iter().enumerate() {
+                assert_eq!(hovered[j] != rest[j], i == j, "{theme}: {name} with the pointer on {}", START_BUTTONS[i]);
+            }
+            assert_eq!(app.cursor(), CursorIcon::PointingHand);
+            app.hold(rect.center());
+            let pressed = fills(&app)[i];
+            assert!(pressed != rest[i] && pressed != hovered[i], "{theme}: {} looks pressed", START_BUTTONS[i]);
+            // Letting go elsewhere changes nothing.
+            app.release(empty);
+            assert_eq!(fills(&app), rest);
+            app.sees("No repos opened yet.");
+            app.sees_not("Clone repo");
+        }
+        // The keyboard shows where it is, too: one step back from the search box.
+        let search = app.fields(At::Any)[0];
+        app.click_pos(search.center());
+        app.key(Modifiers::SHIFT, Key::Tab);
+        let focused = fills(&app);
+        assert_eq!([0, 1, 2].map(|i| focused[i] != rest[i]), [true, false, false], "{theme}");
+        // Behind a window they can't be clicked, so they don't light up.
+        app.click("Clone");
+        app.sees("Clone repo");
+        app.point_at(empty);
+        let behind = fills(&app);
+        for rect in rects {
+            app.point_at(rect.center());
+            assert_eq!(fills(&app), behind);
+        }
     }
 }
 

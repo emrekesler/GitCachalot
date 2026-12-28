@@ -62,11 +62,10 @@ pub fn show(ui: &mut egui::Ui, cx: &StartCtx, search: &mut String, focus: &mut b
                 ] {
                     let primary = matches!(a, StartAction::Browse);
                     let color = if primary { theme::lane_ink(c.accent) } else { c.text };
+                    button_colors(ui.visuals_mut(), primary);
                     let btn = egui::Button::new(RichText::new(format!("{icon}  {label}")).color(color).font(theme::semibold(14.0)))
-                        .fill(if primary { c.accent } else { c.header })
-                        .stroke(egui::Stroke::new(1.0, if primary { c.accent } else { c.border }))
                         .corner_radius(7).min_size(vec2(0.0, 36.0));
-                    if ui.add(btn).clicked() { action = Some(a); }
+                    if ui.add(btn).on_hover_cursor(CursorIcon::PointingHand).clicked() { action = Some(a); }
                 }
             });
         });
@@ -121,6 +120,32 @@ pub fn show(ui: &mut egui::Ui, cx: &StartCtx, search: &mut String, focus: &mut b
         });
     });
     action
+}
+
+/// Another tone of a button's fill, away from the color of its text (`ink`) so that the text stays readable.
+fn shade(fill: Color32, ink: Color32, by: f32) -> Color32 {
+    let (away, back) = if ink == Color32::WHITE { (Color32::BLACK, Color32::WHITE) } else { (Color32::WHITE, Color32::BLACK) };
+    // A theme's accent can be nearly black or white already; going further wouldn't show.
+    let room = (0..3).map(|i| fill[i].abs_diff(away[i])).max().unwrap_or(0);
+    fill.lerp_to_gamma(if room < 90 { back } else { away }, by)
+}
+
+/// Colors of the buttons at the top, `primary` for the filled one. They are set here because a color given to the
+/// button itself stays the same under the pointer, while pressed and with the keyboard focus.
+fn button_colors(v: &mut egui::Visuals, primary: bool) {
+    let c = theme::c();
+    let shade = |by: f32| shade(c.accent, theme::lane_ink(c.accent), by);
+    let w = &mut v.widgets;
+    let states = if primary {
+        [(&mut w.inactive, c.accent, c.accent), (&mut w.hovered, shade(0.22), shade(0.22)), (&mut w.active, shade(0.36), shade(0.36))]
+    } else {
+        [(&mut w.inactive, c.header, c.border), (&mut w.hovered, c.row_selected, c.accent), (&mut w.active, c.panel_hi, c.accent)]
+    };
+    for (state, fill, outline) in states {
+        state.weak_bg_fill = fill;
+        // The same width in every state: another one would move the neighbors.
+        state.bg_stroke = egui::Stroke::new(1.0, outline);
+    }
 }
 
 fn section_title(ui: &mut egui::Ui, icon: &str, text: &str, controls: impl FnOnce(&mut egui::Ui)) {
@@ -350,4 +375,24 @@ fn ws_row(ui: &mut egui::Ui, r: &RepoInfo, open: bool) -> Option<StartAction> {
         }
     });
     action
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_shade_shows_on_any_accent() {
+        let dark_ink = Color32::from_rgb(14, 18, 27);
+        for (hex, ink) in [
+            ([0x35, 0x58, 0xb3], Color32::WHITE), ([0, 0, 0], Color32::WHITE), ([0x20, 0x20, 0x22], Color32::WHITE), ([0, 0, 0x60], Color32::WHITE),
+            ([0xb7, 0xbc, 0xff], dark_ink), ([0xff, 0xff, 0xff], dark_ink), ([0xf0, 0xf0, 0xf0], dark_ink),
+        ] {
+            let fill = Color32::from_rgb(hex[0], hex[1], hex[2]);
+            let differs = |a: Color32, b: Color32| (0..3).map(|i| a[i].abs_diff(b[i])).max().unwrap();
+            let (hovered, pressed) = (shade(fill, ink, 0.22), shade(fill, ink, 0.36));
+            assert!(differs(fill, hovered) >= 15 && differs(hovered, pressed) >= 8, "{fill:?}: {hovered:?}, {pressed:?}");
+            assert!(differs(hovered, ink) > 100 && differs(pressed, ink) > 100, "{fill:?}: the text stays readable");
+        }
+    }
 }

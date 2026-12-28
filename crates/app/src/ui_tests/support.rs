@@ -479,6 +479,33 @@ impl App {
         self.steps(5);
     }
 
+    /// The fill of the smallest box drawn around this point, such as the button there.
+    pub fn fill_at(&self, pos: Pos2) -> egui::Color32 {
+        let boxes = self.h.output().shapes.iter().filter_map(|s| match &s.shape {
+            egui::Shape::Rect(r) if r.rect.contains(pos) && r.fill != egui::Color32::TRANSPARENT => Some(r),
+            _ => None,
+        });
+        boxes.min_by(|a, b| a.rect.area().total_cmp(&b.rect.area())).expect("nothing is drawn there").fill
+    }
+
+    pub fn cursor(&self) -> egui::CursorIcon {
+        self.h.output().platform_output.cursor_icon
+    }
+
+    /// Presses the mouse button here and keeps it down.
+    pub fn hold(&mut self, pos: Pos2) {
+        self.point_at(pos);
+        self.h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+        self.steps(2);
+    }
+
+    /// Lets go of the mouse button after moving here.
+    pub fn release(&mut self, pos: Pos2) {
+        self.point_at(pos);
+        self.h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+        self.settle();
+    }
+
     #[track_caller]
     pub fn drag(&mut self, from: Pos2, to: Pos2) {
         let press = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
