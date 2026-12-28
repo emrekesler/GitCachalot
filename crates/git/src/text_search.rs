@@ -4,7 +4,7 @@ use std::path::Path;
 
 use git2::Oid;
 
-use crate::cli::{run, GitEnv};
+use crate::cli::{run_while, GitEnv};
 
 /// A commit that changes how often the text occurs, and the files it does that in.
 pub type TextMatch = (Oid, Vec<String>);
@@ -15,9 +15,11 @@ pub type TextMatch = (Oid, Vec<String>);
 ///
 /// Reads the content of every changed file, so pass a limited number of commits at a time. They also have to fit in
 /// a pipe, because git writes its answers while it is still reading them.
-pub fn commits_changing_text(repo: &Path, commits: &[Oid], text: &str) -> Result<Vec<TextMatch>, String> {
+///
+/// Git is stopped as soon as `wanted` says no; the answer is `None` then.
+pub fn commits_changing_text(repo: &Path, commits: &[Oid], text: &str, wanted: impl Fn() -> bool) -> Result<Option<Vec<TextMatch>>, String> {
     if commits.is_empty() || text.is_empty() {
-        return Ok(Vec::new());
+        return Ok(Some(Vec::new()));
     }
     let mut cmd = GitEnv::default().command(repo, false);
     // In a partial clone git would otherwise download old versions one by one.
@@ -25,12 +27,12 @@ pub fn commits_changing_text(repo: &Path, commits: &[Oid], text: &str) -> Result
     cmd.args(["diff-tree", "--stdin", "-r", "-c", "-M", "--root", "--no-ext-diff", "--no-textconv", "--name-only", "-z", "--format=%x01%H", "--regexp-ignore-case"]);
     cmd.arg(format!("-S{text}"));
     let ids: String = commits.iter().map(|id| format!("{id}\n")).collect();
-    let out = run(cmd, Some(ids.as_bytes())).map_err(|e| format!("Couldn't run git: {e}"))?;
+    let Some(out) = run_while(cmd, Some(ids.as_bytes()), wanted).map_err(|e| format!("Couldn't run git: {e}"))? else { return Ok(None) };
     if !out.ok {
         let why = out.stderr.trim();
         return Err(if why.is_empty() { "Git failed without saying why.".into() } else { why.into() });
     }
-    Ok(parse(&out.stdout))
+    Ok(Some(parse(&out.stdout)))
 }
 
 fn parse(out: &str) -> Vec<TextMatch> {
@@ -98,7 +100,7 @@ mod tests {
             let mut walk = repo.revwalk().unwrap();
             walk.push_head().unwrap();
             let ids: Vec<Oid> = walk.flatten().collect();
-            let mut found = commits_changing_text(&self.0, &ids, text).unwrap();
+            let mut found = commits_changing_text(&self.0, &ids, text, || true).unwrap().unwrap();
             found.sort();
             found
         }
@@ -131,7 +133,7 @@ mod tests {
         assert_eq!(r.find("total[1].*(X)"), sorted(vec![at(root, "a.txt"), at(removed, "b.txt")]));
         assert_eq!(r.find("-Snothing"), [at(removed, "b.txt")]);
         assert_eq!(r.find("Total.1"), []);
-        assert_eq!(commits_changing_text(&r.0, &[removed], "total").unwrap(), [at(removed, "b.txt")], "looks only in the given commits");
+        assert_eq!(commits_changing_text(&r.0, &[removed], "total", || true).unwrap().unwrap(), [at(removed, "b.txt")], "looks only in the given commits");
     }
 
     #[test]
@@ -166,6 +168,6 @@ mod tests {
         let hidden = r.0.join("hidden"); // read-only files can be renamed on Windows, but not deleted
         std::fs::rename(&object, &hidden).unwrap();
         std::fs::remove_file(r.0.join("a.txt")).unwrap(); // git would read the unchanged file instead
-        assert!(!commits_changing_text(&r.0, &[id], "needle").unwrap_err().is_empty());
+        assert!(!commits_changing_text(&r.0, &[id], "needle", || true).unwrap_err().is_empty());
     }
 }

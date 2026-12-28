@@ -188,7 +188,7 @@ fn percentage(line: &str) -> Option<(&str, u8, &str)> {
 /// Tells git and everything it started to stop. The programs that talk to the server are not always stopped by git
 /// itself and would go on downloading.
 #[cfg(unix)]
-fn stop(pid: u32, force: bool) {
+pub(crate) fn stop(pid: u32, force: bool) {
     let list = Command::new("ps").args(["-A", "-o", "pid=", "-o", "ppid="]).stderr(Stdio::null()).output();
     let list = list.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
     let mut cmd = Command::new("sh");
@@ -199,7 +199,7 @@ fn stop(pid: u32, force: bool) {
 
 /// `git` is often a small launcher on Windows; ending only that would leave the real git running.
 #[cfg(windows)]
-fn stop(pid: u32, _force: bool) {
+pub(crate) fn stop(pid: u32, _force: bool) {
     use std::os::windows::process::CommandExt;
     let mut cmd = Command::new("taskkill");
     cmd.args(["/T", "/F", "/PID", &pid.to_string()]).creation_flags(0x0800_0000); // CREATE_NO_WINDOW

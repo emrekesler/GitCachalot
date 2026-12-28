@@ -909,11 +909,14 @@ fn find_commits_by_a_changed_text() {
     app.key(Modifiers::COMMAND, Key::F);
     app.click("Changed text");
     app.type_text("TOTAL()");
+    // It starts by itself.
+    app.wait("the matches", |a| a.mentions("1 / 2"));
     app.settle();
-    app.sees("Press Enter to search");
-    app.key(Modifiers::NONE, Key::Enter);
-    app.sees("1 / 2");
     assert!(app.has(At::Panel, "Remove the sum"), "selected the newest match");
+    app.key(Modifiers::NONE, Key::Enter);
+    app.sees("2 / 2");
+    app.key(Modifiers::SHIFT, Key::Enter);
+    app.sees("1 / 2");
     app.key(Modifiers::NONE, Key::Enter);
     app.sees("2 / 2");
     assert!(app.has(At::Panel, "Add the sum"));
@@ -952,11 +955,9 @@ fn a_changed_text_search_can_be_changed_or_closed() {
     app.sees("1 / 4");
 
     app.fill(At::Middle, 0, "nowhere");
-    app.settle();
     app.sees_not("1 / 4");
-    app.sees("Press Enter to search");
-    app.key(Modifiers::NONE, Key::Enter);
-    app.sees("No matches");
+    app.sees_not("No matches");
+    app.wait("the end of the search", |a| a.mentions("No matches"));
     // The same words, looked up in the commits' own details.
     app.click("Commit info");
     app.fill(At::Middle, 0, "third");
@@ -964,6 +965,75 @@ fn a_changed_text_search_can_be_changed_or_closed() {
     app.sees("1 / 1");
     app.key(Modifiers::NONE, Key::Escape);
     app.sees_not("Changed text");
+}
+
+#[test]
+fn a_changed_text_search_waits_for_a_pause_and_for_more_than_a_letter() {
+    let home = Home::new();
+    let repo = Repo::new("changed-text-pause");
+    repo.commit("b.txt", "xylophone\n", "Second");
+    repo.commit("b.txt", "xy\n", "Third");
+    repo.commit("a.txt", "two\n", "Fourth");
+    let mut app = home.open(&[&repo]);
+    app.key(Modifiers::COMMAND, Key::F);
+    app.click("Changed text");
+    app.type_text("x");
+    app.steps(20);
+    app.sees("Press Enter to search");
+    app.sees_not(" / ");
+    // Each letter comes before the pause is over.
+    for letter in ["y", "l", "o", "p"] {
+        app.type_text(letter);
+        app.steps(1);
+        assert!(app.state().idle(), "not searching yet");
+        app.sees_not("Press Enter to search");
+    }
+    app.wait("the matches", |a| a.mentions("1 / 2"));
+    app.settle();
+    assert!(app.has(At::Panel, "Third"));
+
+    // Enter doesn't wait, and is the way to look for a single letter.
+    app.fill(At::Middle, 0, "x");
+    app.key(Modifiers::NONE, Key::Enter);
+    app.sees("1 / 1");
+    assert!(app.has(At::Panel, "Second"));
+
+    // What was typed for the commits' details is looked up in the changes too.
+    app.click("Commit info");
+    app.fill(At::Middle, 0, "two");
+    app.click("Changed text");
+    app.wait("the match", |a| a.mentions("1 / 1"));
+    app.settle();
+    assert!(app.has(At::Panel, "Fourth"));
+
+    // Closed during the pause: nothing starts.
+    app.fill(At::Middle, 0, "xylophone");
+    app.press_only(Key::Escape);
+    app.steps(10);
+    app.sees_not("Changed text");
+    assert!(app.has(At::Panel, "Fourth"));
+}
+
+#[test]
+fn a_changed_text_search_leaves_a_commit_picked_meanwhile_alone() {
+    let home = Home::new();
+    let repo = Repo::new("changed-text-away");
+    repo.commit("b.txt", "needle\n", "Second");
+    repo.commit("a.txt", "two\n", "Third");
+    let mut app = home.open(&[&repo]);
+    app.key(Modifiers::COMMAND, Key::F);
+    app.click("Changed text");
+    let first = app.item(At::Middle, "First").rect.center();
+    app.type_text("needle");
+    // Within the pause.
+    app.click_pos(first);
+    app.wait("the match", |a| a.mentions("1 matches"));
+    app.settle();
+    assert!(app.has(At::Panel, "First"));
+    let field = app.fields(At::Middle)[0];
+    app.click_pos(field.center());
+    app.key(Modifiers::NONE, Key::Enter);
+    assert!(app.has(At::Panel, "Second"));
 }
 
 #[test]
@@ -981,8 +1051,7 @@ fn a_changed_text_search_reports_what_git_cant_read() {
     app.key(Modifiers::COMMAND, Key::F);
     app.click("Changed text");
     app.type_text("needle");
-    app.key(Modifiers::NONE, Key::Enter);
-    app.sees("The search stopped: ");
+    app.wait("the error", |a| a.mentions("The search stopped: "));
     app.sees_not("No matches");
     // Enter tries again.
     std::fs::rename(&hidden, &object).unwrap();

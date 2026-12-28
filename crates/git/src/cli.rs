@@ -1,6 +1,8 @@
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::thread::ScopedJoinHandle;
+use std::time::Duration;
 
 /// Constants that select the modes of our own exe when git calls it.
 pub const ASKPASS_USER_ENV: &str = "GC_ASKPASS_USER";
@@ -74,15 +76,55 @@ impl GitEnv {
 /// Runs it while reading stdout and stderr together (so a full pipe can't cause a deadlock).
 pub fn run(cmd: Command, input: Option<&[u8]>) -> std::io::Result<Output> {
     let out = run_raw(cmd, input)?;
-    Ok(Output {
-        ok: out.status.success(),
-        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+    Ok(output(out.status, &out.stdout, &out.stderr))
+}
+
+fn output(status: ExitStatus, stdout: &[u8], stderr: &[u8]) -> Output {
+    Output {
+        ok: status.success(),
+        stdout: String::from_utf8_lossy(stdout).into_owned(),
+        stderr: String::from_utf8_lossy(stderr).into_owned(),
+    }
+}
+
+/// As `run`, but ends git as soon as `wanted` says no; the answer is `None` then. Only for commands that change
+/// nothing, because git gets no chance to clean up.
+pub(crate) fn run_while(cmd: Command, input: Option<&[u8]>, wanted: impl Fn() -> bool) -> std::io::Result<Option<Output>> {
+    let mut child = start(cmd, input)?;
+    let (out, err) = (child.stdout.take(), child.stderr.take());
+    std::thread::scope(|s| {
+        let out = s.spawn(|| read_all(out));
+        let err = s.spawn(|| read_all(err));
+        while !(out.is_finished() && err.is_finished()) {
+            if !wanted() {
+                crate::clone::stop(child.id(), true);
+                let _ = child.kill();
+                child.wait()?;
+                return Ok(None);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let status = child.wait()?;
+        let text = |t: ScopedJoinHandle<std::io::Result<Vec<u8>>>| t.join().unwrap_or_else(|_| Err(std::io::ErrorKind::Other.into()));
+        Ok(Some(output(status, &text(out)?, &text(err)?)))
     })
 }
 
+fn read_all(from: Option<impl Read>) -> std::io::Result<Vec<u8>> {
+    let mut all = Vec::new();
+    if let Some(mut from) = from {
+        from.read_to_end(&mut all)?;
+    }
+    Ok(all)
+}
+
 /// As `run`, with the output as git wrote it.
-pub(crate) fn run_raw(mut cmd: Command, input: Option<&[u8]>) -> std::io::Result<std::process::Output> {
+pub(crate) fn run_raw(cmd: Command, input: Option<&[u8]>) -> std::io::Result<std::process::Output> {
+    start(cmd, input)?.wait_with_output()
+}
+
+/// Starts it and hands over the input.
+fn start(mut cmd: Command, input: Option<&[u8]>) -> std::io::Result<Child> {
     cmd.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -94,7 +136,7 @@ pub(crate) fn run_raw(mut cmd: Command, input: Option<&[u8]>) -> std::io::Result
         // say why; the closed pipe doesn't.
         stdin.write_all(data).or_else(|e| if e.kind() == std::io::ErrorKind::BrokenPipe { Ok(()) } else { Err(e) })?;
     }
-    child.wait_with_output()
+    Ok(child)
 }
 
 pub fn slash(p: &Path) -> String {
@@ -139,6 +181,9 @@ pub fn sequence_editor_main(args: &[String]) -> i32 {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use std::time::{Duration, Instant};
+
     use super::prompt_host;
 
     /// More than fits in a pipe, for a command that never reads it.
@@ -154,6 +199,24 @@ mod tests {
         assert!(out.ok && out.stdout.starts_with("git version"), "{}", out.stdout);
         let out = run(&["no-such-command"]);
         assert!(!out.ok && out.stderr.contains("no-such-command"), "{}", out.stderr);
+    }
+
+    // Not on Windows: there the shell that git starts for the alias isn't always part of its process tree.
+    #[cfg(unix)]
+    #[test]
+    fn git_is_ended_when_nobody_waits_for_it() {
+        let run = |alias: &str, limit: Duration| {
+            let mut cmd = super::GitEnv::default().command(&std::env::temp_dir(), false);
+            cmd.args(["-c", &format!("alias.work={alias}"), "work"]);
+            let start = Instant::now();
+            let out = super::run_while(cmd, None, || start.elapsed() < limit).unwrap();
+            (out, start.elapsed())
+        };
+        let (out, took) = run("!sleep 60", Duration::from_millis(200));
+        assert!(out.is_none() && took < Duration::from_secs(30), "{took:?}");
+        let (out, _) = run("!echo out; echo err >&2; exit 3", Duration::from_secs(60));
+        let out = out.unwrap();
+        assert_eq!((out.ok, out.stdout.as_str(), out.stderr.trim()), (false, "out\n", "err"));
     }
 
     #[test]

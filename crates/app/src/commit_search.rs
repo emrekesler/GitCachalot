@@ -3,7 +3,7 @@
 //! so it works the same in both graph styles.
 //!
 //! It can also find the commits that add or remove a text in the files. Git has to read every
-//! changed file for that, so this search starts with Enter and runs in the background.
+//! changed file for that, so this search waits for a pause in the typing and runs in the background.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Weak};
@@ -21,9 +21,14 @@ pub const SHORTCUT: &str = if cfg!(target_os = "macos") { "⌘F" } else { "Ctrl+
 /// Shortest hex term that is also tried as a SHA prefix.
 const MIN_SHA: usize = 4;
 
-/// Commits looked at in one go when searching the changes: matches show up, and a search that is no longer wanted
-/// stops, after this many.
+/// Commits looked at in one go when searching the changes: matches show up after this many.
 const BATCH: usize = 200;
+
+/// Seconds without typing after which the changes are searched.
+const PAUSE: f64 = 0.5;
+
+/// Shortest text that the changes are searched for without pressing Enter; a single letter is in nearly every commit.
+const MIN_TEXT: usize = 2;
 
 #[derive(Default)]
 pub struct CommitSearch {
@@ -42,14 +47,19 @@ pub struct CommitSearch {
 /// history is reloaded, and only commits that weren't there before are searched then.
 #[derive(Default)]
 struct ChangeSearch {
-    /// The text searched for; empty until Enter is pressed.
+    /// The text in the field, without the spaces around it.
     text: String,
+    /// When it was typed.
+    typed: f64,
+    /// Whether the search for it has begun.
+    started: bool,
     found: HashMap<Oid, Vec<String>>,
     searched: HashSet<Oid>,
     /// Held while a search runs; dropping it stops the search.
     run: Option<Arc<()>>,
     error: Option<String>,
-    /// Jump to the first match, unless something other than this has been selected since Enter was pressed.
+    /// Jump to the first match, unless something other than this has been selected since the text was typed or Enter
+    /// was pressed.
     jump: Option<Option<Oid>>,
 }
 
@@ -77,7 +87,8 @@ impl Job {
             if self.run.strong_count() == 0 {
                 return;
             }
-            let result = gc_git::commits_changing_text(path, ids, &self.text);
+            let wanted = || self.run.strong_count() > 0;
+            let Some(result) = gc_git::commits_changing_text(path, ids, &self.text, wanted).transpose() else { return };
             let last = i + 1 == count || result.is_err();
             send(Batch { run: self.run.clone(), ids: ids.to_vec(), result, last });
             if last {
@@ -88,8 +99,14 @@ impl Job {
 }
 
 impl ChangeSearch {
+    /// Seconds until the search begins by itself; `None` if it has begun or only Enter starts it.
+    fn starts_in(&self, now: f64) -> Option<f64> {
+        (!self.started && self.text.chars().count() >= MIN_TEXT).then(|| (self.typed + PAUSE - now).max(0.0))
+    }
+
     /// Searches the loaded commits that haven't been searched yet.
     fn start(&mut self, commits: &[Commit]) -> Option<Job> {
+        self.started = true;
         let ids: Vec<Oid> = commits.iter().filter(|c| !c.is_wip() && !self.searched.contains(&c.id)).map(|c| c.id).collect();
         if ids.is_empty() {
             return None;
@@ -105,7 +122,7 @@ impl ChangeSearch {
     /// a commit message; selecting a commit would take that off the screen.
     fn take_jump(&mut self, selected: Option<Oid>, any: bool, away: bool) -> bool {
         let wanted = self.jump == Some(selected) && !away;
-        if !wanted || any || self.run.is_none() {
+        if !wanted || any || self.started && self.run.is_none() {
             self.jump = None;
         }
         wanted && any
@@ -167,20 +184,24 @@ fn step(rows: &[usize], selected: Option<usize>, forward: bool) -> Option<usize>
 
 impl CommitSearch {
     /// Recomputes the matches if the query or the repository changed; true if the view should move to a match.
-    /// `away`: see `take_jump`.
-    fn refresh(&mut self, snap: &Arc<RepoSnapshot>, selected: Option<Oid>, away: bool, actions: &mut Vec<Action>) -> bool {
+    /// `away`: see `take_jump`. `now`: seconds, to notice a pause in the typing.
+    fn refresh(&mut self, snap: &Arc<RepoSnapshot>, selected: Option<Oid>, away: bool, now: f64, actions: &mut Vec<Action>) -> bool {
         let weak = Arc::downgrade(snap);
         if let Some(changes) = &mut self.changes {
-            if !changes.text.is_empty() && changes.text != self.query.trim() {
+            let text = self.query.trim();
+            if changes.text != text {
                 // Another text: forget the old matches and stop looking for them.
-                *changes = ChangeSearch::default();
+                *changes = ChangeSearch { text: text.to_owned(), typed: now, jump: Some(selected), ..Default::default() };
                 self.cache = None;
+            }
+            if changes.starts_in(now) == Some(0.0) {
+                actions.extend(changes.start(&snap.commits).map(Action::SearchChanges));
             }
             if self.cache.as_ref().is_none_or(|(s, _)| !s.ptr_eq(&weak)) {
                 self.rows = snap.commits.iter().enumerate().filter(|(_, c)| changes.found.contains_key(&c.id)).map(|(i, _)| i).collect();
                 self.cache = Some((weak, self.query.clone()));
                 // Commits that were loaded since.
-                if !changes.text.is_empty() && changes.run.is_none() && changes.error.is_none() {
+                if changes.started && changes.run.is_none() && changes.error.is_none() {
                     actions.extend(changes.start(&snap.commits).map(Action::SearchChanges));
                 }
             }
@@ -197,14 +218,15 @@ impl CommitSearch {
     /// Whether the graph fades this row: there is a query and the row does not match it.
     pub fn fades(&self, row: usize) -> bool {
         // Nothing is known about the changes before the first match or the end of the search.
-        let known = self.changes.as_ref().is_none_or(|c| !self.rows.is_empty() || !c.text.is_empty() && c.run.is_none() && c.error.is_none());
+        let known = self.changes.as_ref().is_none_or(|c| !self.rows.is_empty() || c.started && c.run.is_none() && c.error.is_none());
         known && !self.query.trim().is_empty() && self.rows.binary_search(&row).is_err()
     }
 
-    /// Starts searching the changes for what is typed, or goes on after an error; `None` if there is nothing to start.
+    /// Starts searching the changes for what is typed without waiting for a pause, or goes on after an error; `None` if
+    /// there is nothing to start.
     fn search_changes(&mut self, snap: &RepoSnapshot, selected: Option<Oid>) -> Option<Job> {
         let text = self.query.trim();
-        let changes = self.changes.as_mut().filter(|c| !text.is_empty() && (c.text != text || c.error.is_some()))?;
+        let changes = self.changes.as_mut().filter(|c| !text.is_empty() && (c.text != text || !c.started || c.error.is_some()))?;
         if changes.text != text {
             *changes = ChangeSearch { text: text.to_owned(), ..Default::default() };
             self.cache = None;
@@ -312,7 +334,12 @@ pub fn show(ui: &mut egui::Ui, snap: &Arc<RepoSnapshot>, tab: &mut RepoTab, acti
                 && ui.input(|i| i.key_pressed(egui::Key::Escape));
 
             let away = ui.memory(|m| m.top_modal_layer().is_some() || m.focused().is_some_and(|id| id != field.id));
-            let typed = search.refresh(snap, selected_id, away, actions);
+            let now = ui.input(|i| i.time);
+            let typed = search.refresh(snap, selected_id, away, now, actions);
+            let starts_in = search.changes.as_ref().and_then(|c| c.starts_in(now));
+            if let Some(secs) = starts_in {
+                ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(secs));
+            }
             let rows = &search.rows;
             if typed && !rows.is_empty() {
                 // Stay on the selected commit if it still matches, otherwise jump downwards from it.
@@ -326,8 +353,8 @@ pub fn show(ui: &mut egui::Ui, snap: &Arc<RepoSnapshot>, tab: &mut RepoTab, acti
             }
             let running = search.changes.as_ref().is_some_and(|c| c.run.is_some());
             let failed = search.changes.as_ref().and_then(|c| c.error.as_deref());
-            if search.changes.as_ref().is_some_and(|c| c.text.is_empty()) {
-                if !search.query.trim().is_empty() {
+            if search.changes.as_ref().is_some_and(|c| !c.started) {
+                if starts_in.is_none() && !search.query.trim().is_empty() {
                     ui.label(RichText::new(t("Press Enter to search")).color(theme::c().text_dim));
                 }
             } else if !search.query.trim().is_empty() && !(rows.is_empty() && (running || failed.is_some())) {
@@ -443,7 +470,7 @@ mod tests {
     #[test]
     fn a_search_that_is_given_up_stops_and_its_late_results_are_ignored() {
         let (commits, _) = history();
-        let mut search = CommitSearch { query: "x".into(), changes: Some(ChangeSearch { text: "x".into(), ..Default::default() }), ..Default::default() };
+        let mut search = CommitSearch { query: "x".into(), changes: Some(ChangeSearch { text: "x".into(), started: true, ..Default::default() }), ..Default::default() };
         let job = search.changes.as_mut().unwrap().start(&commits).unwrap();
         assert_eq!(job.ids, commits[1..].iter().map(|c| c.id).collect::<Vec<_>>(), "without the WIP row");
         let batch = |run: &Weak<()>| Batch { run: run.clone(), ids: vec![commits[1].id], result: Ok(vec![(commits[1].id, vec!["a".into()])]), last: false };
@@ -452,7 +479,7 @@ mod tests {
         assert!(search.running());
 
         let old = job.run.clone();
-        search.changes = Some(ChangeSearch { text: "y".into(), ..Default::default() });
+        search.changes = Some(ChangeSearch { text: "y".into(), started: true, ..Default::default() });
         job.work(std::path::Path::new("nowhere"), |_| panic!("nobody waits for it"));
         let next = search.changes.as_mut().unwrap().start(&commits).unwrap();
         search.add(batch(&old));
@@ -461,10 +488,28 @@ mod tests {
     }
 
     #[test]
+    fn a_search_begins_after_a_pause_in_the_typing() {
+        let (commits, _) = history();
+        let typed = |text: &str| ChangeSearch { text: text.into(), typed: 10.0, ..Default::default() };
+        assert_eq!(typed("ab").starts_in(10.0), Some(PAUSE));
+        assert_eq!(typed("ab").starts_in(10.0 + PAUSE), Some(0.0));
+        assert_eq!(typed("ab").starts_in(99.0), Some(0.0));
+        for short in ["", "a", "ğ"] {
+            assert_eq!(typed(short).starts_in(99.0), None, "{short:?} waits for Enter");
+        }
+        let mut s = typed("ab");
+        s.jump = Some(None);
+        assert!(!s.take_jump(None, false, false));
+        assert!(s.jump.is_some(), "still wanted after the pause");
+        s.start(&commits).unwrap();
+        assert_eq!(s.starts_in(99.0), None, "only once");
+    }
+
+    #[test]
     fn a_search_goes_to_its_first_match_only_while_the_user_waits_for_it() {
         let (commits, _) = history();
         let (here, other) = (Some(commits[1].id), Some(commits[2].id));
-        let waiting = || ChangeSearch { jump: Some(here), run: Some(Arc::new(())), ..Default::default() };
+        let waiting = || ChangeSearch { jump: Some(here), started: true, run: Some(Arc::new(())), ..Default::default() };
         let mut s = waiting();
         assert!(!s.take_jump(here, false, false), "nothing found yet");
         assert!(s.take_jump(here, true, false));
