@@ -118,7 +118,7 @@ pub fn fold_char(c: char) -> std::char::ToLowercase {
     if matches!(c, 'İ' | 'ı') { 'i'.to_lowercase() } else { c.to_lowercase() }
 }
 
-fn fold(s: &str) -> String {
+pub fn fold(s: &str) -> String {
     s.chars().flat_map(fold_char).collect()
 }
 

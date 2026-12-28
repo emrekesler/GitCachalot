@@ -621,6 +621,7 @@ fn bitbucket_scopes(ui: &mut egui::Ui, out: &mut Vec<SettingsAction>) {
         for (scope, purpose) in [
             ("read:user:bitbucket", t("Verify account (required)")),
             ("read:repository:bitbucket", t("Clone and pull over HTTPS")),
+            ("read:workspace:bitbucket", t("Choose the repo to clone from a list")),
             ("write:repository:bitbucket", t("Push over HTTPS")),
             ("read:pullrequest:bitbucket", t("List pull requests")),
             ("write:pullrequest:bitbucket", t("Create pull requests")),

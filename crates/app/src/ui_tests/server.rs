@@ -18,12 +18,17 @@ pub const BITBUCKET_TOKEN: &str = "bb_test";
 /// Access tokens handed out by the sign-in service; a refresh gives the second one.
 pub const OAUTH_TOKENS: [&str; 2] = ["oauth-first", "oauth-second"];
 
+/// Lists of repositories come in pages this long.
+const PAGE: usize = 2;
+
 #[derive(Default)]
 pub struct Online {
     /// Open pull requests: number, title, source, target.
     pub prs: Vec<(u64, String, String, String)>,
     /// `owner/repo` of the pull requests that come from a fork, by number; empty if the fork was deleted.
     pub forks: BTreeMap<u64, String>,
+    /// `owner/repo` of every repository the accounts can reach.
+    pub repos: Vec<String>,
     /// Bodies of the pull requests the app created.
     pub created: Vec<Value>,
     /// Every request as `METHOD path`.
@@ -42,6 +47,17 @@ struct Request {
     path: String,
     auth: Option<String>,
     body: Value,
+}
+
+impl Request {
+    fn page(&self) -> usize {
+        let query = self.path.split_once('?').map_or("", |(_, q)| q);
+        query.split('&').find_map(|p| p.strip_prefix("page=")?.parse().ok()).unwrap_or(1)
+    }
+
+    fn page_of<T: Clone>(&self, all: &[T]) -> Vec<T> {
+        all.iter().skip((self.page() - 1) * PAGE).take(PAGE).cloned().collect()
+    }
 }
 
 impl Server {
@@ -114,7 +130,9 @@ impl Server {
         let request = Request { method, path, auth, body: serde_json::from_slice(&body).unwrap_or(Value::Null) };
         let (status, reply) = self.answer(&request);
         let reply = reply.to_string();
-        write!(stream, "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len())
+        let more = request.path.starts_with("/github/user/repos") && request.page() * PAGE < self.online().repos.len();
+        let link = if more { "Link: <https://api.github.com/user/repos?page=9>; rel=\"next\"\r\n" } else { "" };
+        write!(stream, "HTTP/1.1 {status} X\r\n{link}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len())
     }
 
     fn answer(&self, r: &Request) -> (u16, Value) {
@@ -141,6 +159,10 @@ impl Server {
                 {"email": "second@example.com", "verified": true, "primary": false},
                 {"email": "octo@example.com", "verified": true, "primary": true},
             ])),
+            ("GET", "/github/user/repos") => (200, r.page_of(&online.repos).iter().map(|full| {
+                let (owner, name) = full.split_once('/').unwrap();
+                json!({"name": name, "full_name": full, "owner": {"login": owner}})
+            }).collect()),
             // A private repository doesn't admit that it exists.
             (_, "/github/repos/acme/web/pulls") if !github => (404, json!({"message": "Not Found"})),
             ("GET", "/github/repos/acme/web/pulls") => (200, online.prs.iter().map(|(n, title, head, base)| json!({
@@ -158,6 +180,19 @@ impl Server {
             }
             (_, p) if p.starts_with("/bitbucket/") && !bitbucket => (401, json!({"error": {"message": "Unauthorized"}})),
             ("GET", "/bitbucket/user") => (200, json!({"display_name": "Bucket Bob"})),
+            ("GET", "/bitbucket/user/workspaces") => {
+                let owners: std::collections::BTreeSet<&str> = online.repos.iter().filter_map(|r| Some(r.split_once('/')?.0)).collect();
+                (200, json!({"values": owners.iter().map(|o| json!({"type": "workspace_access", "workspace": {"slug": o}})).collect::<Vec<_>>()}))
+            }
+            ("GET", p) if p.strip_prefix("/bitbucket/repositories/").is_some_and(|w| !w.contains('/')) => {
+                let start = format!("{}/", p.rsplit('/').next().unwrap());
+                let all: Vec<_> = online.repos.iter().filter_map(|r| r.strip_prefix(&start)).map(|slug| json!({"slug": slug, "name": slug.replace('-', " ")})).collect();
+                let mut reply = json!({"values": r.page_of(&all)});
+                if r.page() * PAGE < all.len() {
+                    reply["next"] = json!("https://api.bitbucket.org/2.0/elsewhere");
+                }
+                (200, reply)
+            }
             ("GET", "/bitbucket/repositories/acme/web/pullrequests") => (200, json!({"values": online.prs.iter().map(|(n, title, head, base)| json!({
                 "id": n, "title": title, "source": {"branch": {"name": head}, "repository": source(n)},
                 "destination": {"branch": {"name": base}, "repository": {"full_name": "acme/web"}}, "author": {"display_name": "Bob"}, "links": {"html": {"href": format!("https://bitbucket.org/acme/web/pull-requests/{n}")}},

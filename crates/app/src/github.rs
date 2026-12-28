@@ -157,6 +157,33 @@ pub fn list_prs(token: Option<&str>, owner: &str, repo: &str) -> Result<Vec<Pull
     }
 }
 
+/// Every repository the account can reach, as `(owner, name)`: its own, those of its organizations and those it was
+/// invited to. Asks for page after page for as long as they are `wanted`.
+pub fn list_repos(token: &str, wanted: impl Fn() -> bool) -> Result<Vec<(String, String)>, String> {
+    let mut out = Vec::new();
+    for page in 1.. {
+        if !wanted() {
+            break;
+        }
+        let url = format!("{}/user/repos?per_page=100&page={page}", github_api());
+        let mut resp = headers(api().get(&url), Some(token)).call().map_err(|e| e.to_string())?;
+        let status = resp.status().as_u16();
+        let more = resp.headers().get_all("link").iter().any(|l| l.to_str().is_ok_and(|l| l.contains("rel=\"next\"")));
+        let json: serde_json::Value = resp.body_mut().read_json().map_err(|_| format!("GitHub {status}"))?;
+        match status {
+            200 => {}
+            401 => return Err(t("The token is invalid or has expired").into()),
+            _ => return Err(format!("GitHub {status}: {}", json["message"].as_str().unwrap_or(t("unknown error")))),
+        }
+        let text = |v: &serde_json::Value| v.as_str().map(str::to_owned);
+        out.extend(json.as_array().into_iter().flatten().filter_map(|r| Some((text(&r["owner"]["login"])?, text(&r["name"])?))));
+        if !more {
+            break;
+        }
+    }
+    Ok(out)
+}
+
 fn parse_prs(json: &serde_json::Value) -> Vec<PullRequest> {
     let Some(list) = json.as_array() else { return Vec::new() };
     list.iter()

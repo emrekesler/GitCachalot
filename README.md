@@ -54,7 +54,7 @@ Open a file from the selected commit to compare both versions side by side. Here
 - **Branches** — checkout, create, rename, choose the upstream, delete (single, a whole folder, or on the remote), clean up merged and orphaned ones together, drag a branch onto another to merge or rebase.
 - **Pull or push another branch** — fast-forward or push a branch from its menu without leaving the one you are on.
 - **Push up to a commit** — push the finished commits of your branch and keep the later ones to yourself, from the commit menu.
-- **Clone** — watch the progress in percent, and cancel at any time; nothing half-finished stays behind.
+- **Clone** — choose a repository from your GitHub or Bitbucket account, or type any address; watch the progress in percent, and cancel at any time without anything half-finished staying behind.
 - **Worktrees** — open a branch in its own folder and tab without leaving the one you are on, and remove it when you are done.
 - **Your own sidebar order** — drag a section header (LOCAL, REMOTE, TAGS…) to where you want it; the order is remembered.
 - **Focus** — show the history of just one or a few branches in the graph.
@@ -134,7 +134,7 @@ For a direct connection without the OAuth service, expand **Use a GitHub persona
 
 #### Manual Bitbucket setup
 
-1. Create a [scoped Atlassian API token](https://id.atlassian.com/manage-profile/security/api-tokens) for Bitbucket. Select `read:user:bitbucket` for account verification. For private repositories and PRs, add `read:repository:bitbucket` and `read:pullrequest:bitbucket`. Add `write:repository:bitbucket` for HTTPS pushes and `write:pullrequest:bitbucket` to create PRs.
+1. Create a [scoped Atlassian API token](https://id.atlassian.com/manage-profile/security/api-tokens) for Bitbucket. Select `read:user:bitbucket` for account verification. For private repositories and PRs, add `read:repository:bitbucket` and `read:pullrequest:bitbucket`. Add `read:workspace:bitbucket` to choose the repository to clone from a list. Add `write:repository:bitbucket` for HTTPS pushes and `write:pullrequest:bitbucket` to create PRs.
 2. In **Settings → Integrations → Bitbucket Cloud → Use a Bitbucket API token**, enter your Atlassian account email and API token. Choose **Connect to Bitbucket**.
 3. Open or clone a repository using its HTTPS or SSH URL. SSH uses your existing key. Keep tokens out of clone URLs.
 4. Open **Pull Requests** in the sidebar or right-click a pushed local branch to create a PR. The list shows up to 100 open PRs from `origin` or the first remote when there is no `origin`.

@@ -6,6 +6,7 @@ mod bitbucket;
 mod hosting;
 mod avatar;
 mod change_author;
+mod clone_picker;
 mod commit_search;
 mod compare;
 mod conflict_view;

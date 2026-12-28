@@ -6,12 +6,13 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use eframe::egui::{self, vec2, Align, Color32, Frame, Layout, Margin, RichText, Sense, TextEdit};
 use gc_git::{short, CommitDetails, DiffSource, FileDiff, GitEnv, Oid, Op, OpError, RefKind, RepoOp, RepoSnapshot, ResetMode, TodoAction, TodoItem};
 
 use crate::change_author::ChangeAuthor;
+use crate::clone_picker::{self, ClonePicker};
 use crate::commit_search::{self, CommitSearch};
 use crate::compare::{self, Compare};
 use crate::conflict_view::{self, ConflictView};
@@ -219,7 +220,7 @@ pub enum Dialog {
     Workspace { edit: Option<usize>, name: String, folder: String, all_profiles: bool },
     /// Confirmation for installing a new version; the update itself is kept in `GcApp::update`.
     Update { version: String, notes: String },
-    Clone { url: String, parent: String },
+    Clone { url: String, parent: String, pick: ClonePicker },
     /// The checked-out branch fell behind the one it came from.
     SuggestRebase { advice: gc_git::RebaseAdvice, never: bool },
     MergePreview(MergePreview),
@@ -386,7 +387,7 @@ impl RepoTab {
 }
 
 enum Msg {
-    OAuth { id: String, session: std::sync::Weak<()>, result: Result<(oauth::Account, String), String> },
+    OAuth { id: String, session: Weak<()>, result: Result<(oauth::Account, String), String> },
     Loaded { tab: u64, result: Result<Arc<RepoSnapshot>, String> },
     Details { tab: u64, id: Oid, result: Result<CommitDetails, String> },
     MultiChanges { tab: u64, ids: Vec<Oid>, result: Result<gc_git::Changes, String> },
@@ -417,6 +418,8 @@ enum Msg {
     /// An init finished; if it succeeded, the repository opens in a tab.
     RepoReady { path: PathBuf, result: Result<(), String> },
     Cloned(Result<gc_git::CloneEnd, String>),
+    /// Workspaces or repositories for the clone window.
+    CloneChoices { session: Weak<()>, result: Result<clone_picker::Found, String> },
     AutoFetched { tab: u64, remotes: Vec<String>, error: Option<String> },
     /// File watcher: something changed in the repository.
     Changed { tab: u64 },
@@ -477,7 +480,8 @@ pub struct GcApp {
 }
 
 struct CloneWaiting {
-    host: Host,
+    /// The service it needs; `None` if any will do.
+    host: Option<Host>,
     url: String,
     parent: String,
 }
@@ -578,7 +582,9 @@ impl GcApp {
     /// Nothing is running in the background that would still change the screen.
     #[cfg(test)]
     pub fn idle(&self) -> bool {
-        let sending = matches!(self.dialog, Some((_, Dialog::CreatePr { sending: true, .. }))) || self.cloning.is_some();
+        let sending = matches!(&self.dialog, Some((_, Dialog::CreatePr { sending: true, .. })))
+            || matches!(&self.dialog, Some((_, Dialog::Clone { pick, .. })) if pick.loading())
+            || self.cloning.is_some();
         let settings = self.settings.as_ref().is_some_and(SettingsPage::waiting);
         let tab = self.tabs.get(self.active).filter(|_| !self.start_active);
         !sending && !settings && self.ws_scanning.is_empty() && tab.is_none_or(|t| {
@@ -813,7 +819,7 @@ impl GcApp {
                 let parent = self.config.profile().recent_repos.first().and_then(|p| p.parent().map(Path::to_path_buf));
                 let parent = parent.or_else(system::home_dir).unwrap_or_default();
                 let parent = parent.to_string_lossy().into_owned();
-                self.dialog = Some((0, Dialog::Clone { url: String::new(), parent }));
+                self.dialog = Some((0, Dialog::Clone { url: String::new(), parent, pick: ClonePicker::default() }));
             }
             StartAction::Create => {
                 let Some(dir) = system::pick_folder(tr("New repo folder")) else { return };
@@ -908,7 +914,10 @@ impl GcApp {
     fn sign_in_to_clone(&mut self, waiting: CloneWaiting) {
         self.open_settings(Section::Integrations);
         if let Some(page) = &mut self.settings {
-            page.reason = Some(tf!("To clone this repo, connect your {host} account first. You then return to the clone window.", host = waiting.host.label()));
+            page.reason = Some(match waiting.host {
+                Some(host) => tf!("To clone this repo, connect your {host} account first. You then return to the clone window.", host = host.label()),
+                None => tr("To choose a repo from a list, connect a GitHub or Bitbucket account. You then return to the clone window.").into(),
+            });
         }
         self.clone_waiting = Some(waiting);
     }
@@ -917,12 +926,12 @@ impl GcApp {
     fn resume_clone(&mut self) {
         if let Some(CloneWaiting { url, parent, .. }) = self.clone_waiting.take() {
             self.settings = None;
-            self.dialog = Some((0, Dialog::Clone { url, parent }));
+            self.dialog = Some((0, Dialog::Clone { url, parent, pick: ClonePicker::default() }));
         }
     }
 
     fn connected(&mut self, host: Host) {
-        if self.clone_waiting.as_ref().is_some_and(|w| w.host == host) {
+        if self.clone_waiting.as_ref().is_some_and(|w| w.host.is_none_or(|h| h == host)) {
             self.resume_clone();
         }
     }
@@ -930,7 +939,7 @@ impl GcApp {
     /// Ends the running clone the way git would when it lacks credentials; the real one needs the network.
     #[cfg(test)]
     pub fn refuse_clone(&mut self) {
-        let Some((_, Dialog::Clone { url, parent })) = self.dialog.take() else { panic!("the clone window isn't open") };
+        let Some((_, Dialog::Clone { url, parent, .. })) = self.dialog.take() else { panic!("the clone window isn't open") };
         self.cloning = Some(Cloning { run: Arc::default(), url, parent, dest: PathBuf::new() });
         let error = "fatal: could not read Username for 'https://github.com': terminal prompts disabled";
         let _ = self.tx.send(Msg::Cloned(Err(error.into())));
@@ -1788,13 +1797,18 @@ impl GcApp {
                             // Not over a question that came up meanwhile.
                             if !c.run.canceled() && self.dialog.is_none() {
                                 if let Some(host) = hosting::sign_in_for(&c.url, &e) {
-                                    self.sign_in_to_clone(CloneWaiting { host, url: c.url, parent: c.parent });
+                                    self.sign_in_to_clone(CloneWaiting { host: Some(host), url: c.url, parent: c.parent });
                                     continue;
                                 }
-                                self.dialog = Some((0, Dialog::Clone { url: c.url, parent: c.parent }));
+                                self.dialog = Some((0, Dialog::Clone { url: c.url, parent: c.parent, pick: ClonePicker::default() }));
                             }
                             self.status = Some((tr_error(&e), true));
                         }
+                    }
+                }
+                Msg::CloneChoices { session, result } => {
+                    if let Some((_, Dialog::Clone { pick, .. })) = &mut self.dialog {
+                        pick.receive(&session, result);
                     }
                 }
                 Msg::History { tab, file, result } => {
@@ -2715,6 +2729,10 @@ impl GcApp {
         let mut submit_pr = None;
         let mut save_ws = None;
         let mut submit_clone = None;
+        let mut clone_ask = None;
+        let accounts = if matches!(dialog, Dialog::Clone { .. }) { self.accounts() } else { Vec::new() };
+        // A click outside or Enter is for the open list, not for the window below it.
+        let list_open = egui::Popup::is_any_open(ctx);
         let mut finish_import = None;
         let mut start_update = false;
         let busy = self.tabs.iter().any(|t| t.busy.is_some());
@@ -3336,12 +3354,13 @@ impl GcApp {
                     let snap = self.tabs.iter().find(|t| t.id == tab_id).and_then(|t| t.snap.as_deref());
                     keep = d.show(ui, snap, actions);
                 }
-                Dialog::Clone { url, parent } => {
+                Dialog::Clone { url, parent, pick } => {
                     dialog::head(ui, icons::CLOUD_ARROW_DOWN, tr("Clone repo"), Some(tr("Private repos use the active profile's token or SSH key.")));
                     egui::Grid::new("clone_dialog").num_columns(2).spacing(vec2(10.0, 8.0)).show(ui, |ui| {
+                        clone_ask = pick.rows(ui, &accounts, url);
                         ui.label(tr("URL"));
                         let field = ui.add(TextEdit::singleline(url).hint_text("https://bitbucket.org/workspace/repo.git").desired_width(400.0));
-                        if ui.memory(|m| m.focused().is_none()) {
+                        if ui.memory(|m| m.focused().is_none()) && !egui::Popup::is_any_open(ui.ctx()) {
                             field.request_focus();
                         }
                         ui.end_row();
@@ -3356,6 +3375,7 @@ impl GcApp {
                         });
                         ui.end_row();
                     });
+                    pick.problem(ui);
                     let clone_url = hosting::clone_url(url);
                     let name = gc_git::repo_dir_name(&clone_url);
                     let dest = Path::new(parent.as_str()).join(&name);
@@ -3365,7 +3385,7 @@ impl GcApp {
                     ui.add_space(4.0);
                     ui.label(RichText::new(note).small().color(if exists || !parent_ok { theme::c().red } else { theme::c().text_dim }));
                     let ok = !name.is_empty() && !exists && parent_ok;
-                    match dialog::foot(ui, &[(tr("Clone"), Kind::Primary, ok)], true) {
+                    match dialog::foot(ui, &[(tr("Clone"), Kind::Primary, ok)], !list_open && !egui::Popup::is_any_open(ui.ctx())) {
                         Foot::Pick(_) => {
                             submit_clone = Some((clone_url, name, Cloning { run: Arc::default(), url: url.clone(), parent: parent.clone(), dest }));
                             keep = false;
@@ -3479,8 +3499,18 @@ impl GcApp {
                 }
             }
         });
-        if modal.should_close() {
+        if modal.should_close() && !list_open {
             keep = false;
+        }
+        match clone_ask {
+            Some(clone_picker::Ask::Load { host, workspace, session }) => self.load_clone_choices(ctx, host, workspace, session),
+            Some(clone_picker::Ask::Connect) => {
+                if let Dialog::Clone { url, parent, .. } = &dialog {
+                    self.sign_in_to_clone(CloneWaiting { host: None, url: url.clone(), parent: parent.clone() });
+                }
+                keep = false;
+            }
+            None => {}
         }
         if keep {
             self.dialog = Some((tab_id, dialog));
@@ -3526,6 +3556,32 @@ impl GcApp {
             }
             self.save_config();
         }
+    }
+
+    /// The services the active profile is connected to, with the account's name.
+    fn accounts(&mut self) -> Vec<(Host, String)> {
+        let github = self.has_token(&self.config.profile().id.clone());
+        let p = self.config.profile();
+        let mut out = Vec::new();
+        if github {
+            out.push((Host::GitHub, if p.github_user.is_empty() { Host::GitHub.label().into() } else { format!("@{}", p.github_user) }));
+        }
+        if p.has_bitbucket() {
+            out.push((Host::Bitbucket, if p.bitbucket_name.is_empty() { p.bitbucket_email.clone() } else { p.bitbucket_name.clone() }));
+        }
+        out
+    }
+
+    fn load_clone_choices(&mut self, ctx: &egui::Context, host: Host, workspace: Option<String>, session: Weak<()>) {
+        let p = self.config.profile();
+        let (id, user, email) = (p.id.clone(), p.github_user.clone(), p.bitbucket_email.clone());
+        self.spawn(ctx, move || {
+            let result = oauth::access(host, &id).and_then(|token| {
+                let token = token.ok_or(tr("This profile has no saved token"))?;
+                clone_picker::load(host, &token, &user, &email, workspace.as_deref(), &session)
+            });
+            Msg::CloneChoices { session, result }
+        });
     }
 
     fn load_prs(&mut self, ctx: &egui::Context, i: usize) {

@@ -2,6 +2,7 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 
+use crate::clone_picker::Choice;
 use crate::github::{PrRequest, PullRequest};
 use crate::i18n::t;
 
@@ -42,6 +43,9 @@ fn request(path: &str, auth: Option<(&str, &str)>, body: Option<Value>) -> Resul
     if path == "user" && matches!(status, 401 | 403) {
         return Err(format!("Bitbucket {status} · {}", t("Check your Atlassian email and make sure your scoped API token includes read:user:bitbucket.")));
     }
+    if path.starts_with("user/workspaces") && matches!(status, 401 | 403) {
+        return Err(format!("Bitbucket {status} · {}", t("Check that your scoped API token includes read:workspace:bitbucket.")));
+    }
     if matches!(status, 401 | 403 | 404) {
         return Err(format!("Bitbucket {status} · {}", t("Check the Atlassian email, API token and access permissions.")));
     }
@@ -56,6 +60,36 @@ pub fn account(email: &str, token: &str) -> Result<String, String> {
     let user = request("user", Some((email, token)), None)?;
     user["display_name"].as_str().or(user["nickname"].as_str()).map(str::to_owned)
         .ok_or_else(|| t("Invalid Bitbucket response").into())
+}
+
+/// All pages of a list, for as long as they are `wanted`.
+fn pages(path: &str, auth: (&str, &str), wanted: impl Fn() -> bool, parse: fn(&Value) -> Option<Choice>) -> Result<Vec<Choice>, String> {
+    let mut out = Vec::new();
+    for page in 1.. {
+        if !wanted() {
+            break;
+        }
+        let data = request(&format!("{path}?pagelen=100&page={page}"), Some(auth), None)?;
+        out.extend(data["values"].as_array().ok_or(t("Invalid Bitbucket response"))?.iter().filter_map(parse));
+        if data["next"].as_str().is_none() {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+fn parse_choice(v: &Value) -> Option<Choice> {
+    let id = v["slug"].as_str()?;
+    Some(Choice { id: id.into(), name: v["name"].as_str().unwrap_or(id).into() })
+}
+
+/// The workspaces the account is in. Each entry is a membership that holds the workspace.
+pub fn list_workspaces(email: &str, token: &str, wanted: impl Fn() -> bool) -> Result<Vec<Choice>, String> {
+    pages("user/workspaces", (email, token), wanted, |v| parse_choice(&v["workspace"]).or_else(|| parse_choice(v)))
+}
+
+pub fn list_repos(email: &str, token: &str, workspace: &str, wanted: impl Fn() -> bool) -> Result<Vec<Choice>, String> {
+    pages(&format!("repositories/{workspace}"), (email, token), wanted, parse_choice)
 }
 
 fn web_url(pr: &Value) -> Option<String> {

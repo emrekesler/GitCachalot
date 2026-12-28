@@ -283,6 +283,152 @@ fn a_clone_that_needs_an_account_leads_to_integrations_and_back() {
     app.sees_not("Clone repo");
 }
 
+/// The start page's search is the first text box, the address the second.
+const ADDRESS: usize = 1;
+
+fn connect_github(app: &mut App) {
+    app.click("Use a GitHub personal access token");
+    app.fill(At::Any, 0, GITHUB_TOKEN);
+    app.click("Connect to GitHub");
+}
+
+fn connect_bitbucket(app: &mut App) {
+    app.click("Use a Bitbucket API token");
+    app.fill(At::Any, 0, "me@example.com");
+    app.fill(At::Any, 1, BITBUCKET_TOKEN);
+    app.click("Connect to Bitbucket");
+}
+
+#[test]
+fn choose_the_repo_to_clone_from_github() {
+    let home = Home::new();
+    let server = Server::start();
+    server.online().repos = ["acme/api", "acme/web", "octo/dotfiles", "acme/website", "zeta/x"].map(str::to_owned).to_vec();
+    let mut app = home.open(&[]);
+    app.click("Clone");
+    app.sees("No GitHub or Bitbucket account");
+    app.fill(At::Any, ADDRESS, "git@example.com:mine/typed.git");
+
+    // Not connected: to Integrations, and back with what was typed.
+    app.click("Connect an account…");
+    app.sees("To choose a repo from a list, connect a GitHub or Bitbucket account.");
+    app.click("Exit settings");
+    assert!(app.has(At::Any, "git@example.com:mine/typed.git"));
+    app.click("Connect an account…");
+    connect_github(&mut app);
+    app.done("GitHub connected: @octo → Work");
+    app.sees("Clone repo");
+    assert!(app.has(At::Any, "GitHub") && !app.has(At::Any, "Bitbucket"), "only what is connected");
+    assert!(app.has(At::Any, "git@example.com:mine/typed.git"));
+    assert!(!app.item(At::Any, "Repo: Choose a repo").enabled, "first the workspace");
+
+    // The own account is first; the search finds an organization, and Enter takes it without starting the clone.
+    app.click("Workspace: Choose a workspace");
+    app.sees("It may have to approve GitCachalot first.");
+    let top = |app: &mut App, text: &str| app.item(At::Any, text).rect.top();
+    assert!(top(&mut app, "octo") < top(&mut app, "acme"));
+    app.key(Modifiers::NONE, Key::Enter);
+    assert!(app.has(At::Any, "zeta"), "nothing was typed, so nothing is chosen");
+    app.type_text("ACM");
+    app.steps(2);
+    assert!(!app.has(At::Any, "zeta"));
+    app.key(Modifiers::NONE, Key::Enter);
+    app.sees("Workspace: acme");
+    app.click("Repo: Choose a repo");
+    assert!(app.has(At::Any, "api") && !app.has(At::Any, "dotfiles"));
+    app.type_text("nothing like it");
+    app.steps(2);
+    app.sees("No matches");
+
+    // Esc and a click outside close the list, not the window.
+    app.key(Modifiers::NONE, Key::Escape);
+    app.sees_not("No matches");
+    app.click("Repo: Choose a repo");
+    app.click_pos(eframe::egui::pos2(30.0, 900.0));
+    assert!(!app.has(At::Any, "api"));
+    app.sees("Clone repo");
+
+    app.click("Repo: Choose a repo");
+    app.click("website");
+    app.sees("Repo: website");
+    assert!(app.has(At::Any, "https://github.com/acme/website.git"));
+    app.sees("Target: ");
+    assert!(app.items().iter().any(|i| i.text == "Clone" && i.enabled));
+
+    // Another workspace: the address chosen before doesn't stay behind.
+    app.click("Workspace: acme");
+    app.click("octo");
+    app.sees_not("acme/website.git");
+    app.click("Repo: Choose a repo");
+    app.type_text("dot");
+    app.steps(2);
+    app.key(Modifiers::NONE, Key::Enter);
+    assert!(app.has(At::Any, "https://github.com/octo/dotfiles.git"));
+    // A changed address is no longer that repository.
+    app.fill(At::Any, ADDRESS, "https://github.com/octo/other.git");
+    app.sees("Repo: Choose a repo");
+    app.click("Cancel");
+    app.sees_not("Clone repo");
+    assert!(server.online().requests.contains(&"GET /github/user/repos?per_page=100&page=3".into()));
+}
+
+#[test]
+fn choose_the_repo_to_clone_from_bitbucket() {
+    let home = Home::new();
+    let server = Server::start();
+    server.online().repos = ["acme/web-app", "acme/api", "acme/last-one"].map(str::to_owned).to_vec();
+    let mut app = home.open(&[]);
+    app.click("Clone");
+    app.click("Connect an account…");
+    connect_bitbucket(&mut app);
+    app.sees("Clone repo");
+    // The only workspace is chosen by itself.
+    app.sees("Workspace: acme");
+    app.click("Repo: Choose a repo");
+    app.type_text("web-a");
+    app.steps(2);
+    app.click("web app");
+    app.sees("Repo: web app");
+    assert!(app.has(At::Any, "https://bitbucket.org/acme/web-app.git"));
+    app.click("Repo: web app");
+    app.click("last one");
+    assert!(app.has(At::Any, "https://bitbucket.org/acme/last-one.git"));
+    app.click("Cancel");
+
+    // With both connected nothing is chosen in advance.
+    integrations(&mut app);
+    connect_github(&mut app);
+    app.click("Exit settings");
+    app.click("Clone");
+    app.sees("Workspace: Choose a workspace");
+    app.click("GitHub");
+    app.click("Workspace: Choose a workspace");
+    app.click("acme");
+    app.click("Bitbucket");
+    app.sees("Workspace: acme");
+    assert!(app.item(At::Any, "Repo: Choose a repo").enabled);
+}
+
+#[test]
+fn a_repo_list_that_cannot_be_loaded_says_why() {
+    let home = Home::new();
+    let server = Server::start();
+    system::state().keychain.insert("github:work".into(), GITHUB_TOKEN.into());
+    server.online().repos = vec!["acme/web".into()];
+    server.online().outage = Some(503);
+    let mut app = home.open(&[]);
+    app.click("Clone");
+    app.sees("Couldn't load the list: GitHub 503: Down for maintenance");
+    // An address typed by hand still works.
+    app.fill(At::Any, ADDRESS, "https://github.com/acme/web.git");
+    assert!(app.items().iter().any(|i| i.text == "Clone" && i.enabled));
+    server.online().outage = None;
+    app.click("Try again");
+    app.sees_not("Couldn't load the list");
+    app.sees("Workspace: acme");
+    app.sees("Repo: web");
+}
+
 #[test]
 fn github_in_the_browser() {
     let home = Home::new();
