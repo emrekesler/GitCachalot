@@ -90,7 +90,9 @@ pub(crate) fn run_raw(mut cmd: Command, input: Option<&[u8]>) -> std::io::Result
     if let (Some(data), Some(mut stdin)) = (input, child.stdin.take()) {
         // For small inputs (a commit message) and commands that read everything first (a patch); git stops reading
         // when stdin is closed.
-        stdin.write_all(data)?;
+        // Git may end before it has read everything, for example when a hook refuses a commit. Its exit code and output
+        // say why; the closed pipe doesn't.
+        stdin.write_all(data).or_else(|e| if e.kind() == std::io::ErrorKind::BrokenPipe { Ok(()) } else { Err(e) })?;
     }
     child.wait_with_output()
 }
@@ -138,6 +140,21 @@ pub fn sequence_editor_main(args: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::prompt_host;
+
+    /// More than fits in a pipe, for a command that never reads it.
+    #[test]
+    fn git_ending_before_it_read_everything_is_not_a_failure_of_its_own() {
+        let input = vec![b'x'; 4 * 1024 * 1024];
+        let run = |args: &[&str]| {
+            let mut cmd = super::GitEnv::default().command(&std::env::temp_dir(), false);
+            cmd.args(args);
+            super::run(cmd, Some(&input)).unwrap()
+        };
+        let out = run(&["--version"]);
+        assert!(out.ok && out.stdout.starts_with("git version"), "{}", out.stdout);
+        let out = run(&["no-such-command"]);
+        assert!(!out.ok && out.stderr.contains("no-such-command"), "{}", out.stderr);
+    }
 
     #[test]
     fn askpass_receives_profile_ids_only_for_network_commands() {

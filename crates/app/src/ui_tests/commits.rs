@@ -93,6 +93,29 @@ fn a_commit_refused_by_a_hook_can_be_made_without_it() {
     assert_eq!(repo.log("main"), ["From outside", "First"]);
 }
 
+/// The message is kept as a draft after the refusal, and gone for good once it is committed without the hook.
+#[test]
+fn a_message_refused_by_a_hook_is_a_draft_until_it_is_committed() {
+    let home = Home::new();
+    let repo = Repo::new("hook-draft");
+    hook(&repo, "pre-commit", "exit 1");
+    repo.write("a.txt", "two\n");
+    let mut app = home.open(&[&repo]);
+    app.commit("Second", "Stage Changes to Commit");
+    app.wait("the dialog", |a| a.has(At::Middle, "Commit without hooks"));
+    app.click_at(At::Middle, "Cancel");
+
+    let mut app = app.restart();
+    app.wait("the draft", |a| a.has(At::Panel, "Second"));
+    app.click_at(At::Panel, "Commit changes to 1 files");
+    app.click("Commit without hooks");
+    app.done("Commit done");
+    assert_eq!(repo.log("main"), ["Second", "First"]);
+
+    let app = app.restart();
+    assert!(app.state().config().drafts.is_empty());
+}
+
 #[test]
 fn a_message_refused_by_a_hook_can_be_corrected() {
     let home = Home::new();
