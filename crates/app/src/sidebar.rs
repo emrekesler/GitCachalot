@@ -10,6 +10,7 @@ use crate::app::{branch_dnd, Action, Dialog, DragBranch, DragSection, TabUi, TAG
 use crate::compare;
 use crate::patch;
 use crate::remote_status::Failing;
+use crate::reset_upstream;
 use crate::rows::Row;
 use crate::theme::{self, icons};
 use crate::merge_preview::MergePreview;
@@ -858,6 +859,7 @@ pub fn branch_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, b: &Branch, actions: 
             actions.push(Action::Dialog(Dialog::Upstream(UpstreamDialog::new(snap, name))));
             ui.close();
         }
+        reset_upstream::menu_item(ui, snap, b, actions);
     }
     if is_local {
         let delete = ui.add_enabled(!b.is_head && elsewhere.is_none(), egui::Button::new(t("Delete…")));

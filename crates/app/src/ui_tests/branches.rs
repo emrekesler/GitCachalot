@@ -761,3 +761,136 @@ fn a_merge_preview_warns_about_ignored_files_it_writes_over() {
     app.click_at(At::Middle, "Merge");
     app.done("Merge side done");
 }
+
+/// `topic`, checked out, with `Shared` and `Mine`; a colleague rebased `Shared` onto something newer and force pushed.
+fn rewritten_by_a_colleague(name: &str) -> Repo {
+    let repo = Repo::new(name).with_origin();
+    repo.git(&["switch", "-qc", "topic"]);
+    repo.commit("shared.txt", "shared\n", "Shared");
+    repo.git(&["push", "-q", "-u", "origin", "topic"]);
+    let colleague = repo.colleague();
+    colleague.git(&["switch", "-q", "topic"]);
+    colleague.git(&["reset", "-q", "--hard", "main"]);
+    colleague.commit("theirs.txt", "theirs\n", "Theirs");
+    colleague.commit("shared.txt", "shared\n", "Shared");
+    colleague.git(&["push", "-qf"]);
+    repo.commit("a.txt", "mine\n", "Mine");
+    repo.git(&["fetch", "-q"]);
+    repo
+}
+
+const RESET_TOPIC: &str = "Reset 'topic' to 'origin/topic'…";
+
+#[test]
+fn a_branch_goes_back_to_the_remote_version() {
+    let home = Home::new();
+    let repo = rewritten_by_a_colleague("reset-upstream");
+    let (mine, theirs) = (repo.sha("topic"), repo.sha("origin/topic"));
+    repo.write("new.txt", "not committed\n");
+    let mut app = home.open(&[&repo]);
+    app.menu_first(At::Sidebar, "topic", &[RESET_TOPIC]);
+    app.wait("the dialog", |a| a.mentions("Commits that leave the branch: 2"));
+    // `Shared` is there in a rebased version.
+    app.sees("on no other branch or tag: 1. Undo brings them back.");
+    app.sees("Your uncommitted changes are kept.");
+    app.key(Modifiers::NONE, Key::Enter);
+    app.sees("Commits that leave the branch");
+    app.click("Cancel");
+    app.sees_not("Commits that leave the branch");
+    assert_eq!(repo.sha("topic"), mine);
+
+    app.menu_first(At::Sidebar, "topic", &[RESET_TOPIC]);
+    app.click("Reset branch");
+    app.done("Reset topic to origin/topic done");
+    assert_eq!((repo.sha("topic"), repo.head(), repo.status()), (theirs.clone(), "topic".into(), "?? new.txt".into()));
+    app.undo();
+    assert_eq!(repo.sha("topic"), mine);
+    app.redo();
+    assert_eq!(repo.sha("topic"), theirs);
+}
+
+#[test]
+fn a_branch_that_is_not_checked_out_goes_back_to_the_remote_version() {
+    let home = Home::new();
+    let repo = rewritten_by_a_colleague("reset-upstream-other");
+    repo.git(&["reset", "-q", "--hard", "HEAD~1"]);
+    repo.git(&["switch", "-q", "main"]);
+    let mut app = home.open(&[&repo]);
+    app.menu_first(At::Sidebar, "topic", &[RESET_TOPIC]);
+    app.wait("the dialog", |a| a.mentions("Nothing is lost"));
+    app.click("Reset branch");
+    assert_eq!((repo.sha("topic"), repo.head()), (repo.sha("origin/topic"), "main".into()));
+    // Nothing to reset any more, and a branch that follows another name is never offered it.
+    repo.git(&["switch", "-qc", "fresh", "--track", "origin/main"]);
+    repo.commit("b.txt", "b\n", "Fresh work");
+    app.refresh();
+    for branch in ["topic", "fresh"] {
+        app.menu_first(At::Sidebar, branch, &[]);
+        app.sees("Rename…");
+        app.sees_not("Reset '");
+        app.key(Modifiers::NONE, Key::Escape);
+    }
+}
+
+#[test]
+fn a_reset_to_the_remote_version_is_refused_when_something_is_in_the_way() {
+    let home = Home::new();
+    let repo = rewritten_by_a_colleague("reset-upstream-refused");
+    let mine = repo.sha("topic");
+    repo.write("a.txt", "not committed\n");
+    let mut app = home.open(&[&repo]);
+    app.menu_first(At::Sidebar, "topic", &[RESET_TOPIC]);
+    app.click("Reset branch");
+    app.failed("your uncommitted changes in these files are in the way");
+    assert_eq!((repo.sha("topic"), repo.read("a.txt")), (mine, "not committed\n".into()));
+
+    // A commit made while the dialog is open.
+    app.menu_first(At::Sidebar, "topic", &[RESET_TOPIC]);
+    app.wait("the dialog", |a| a.mentions("Commits that leave the branch: 2"));
+    repo.git(&["commit", "-qam", "Late"]);
+    app.click("Reset branch");
+    app.failed("The branch changed in the meantime");
+    assert_eq!(repo.log("topic")[0], "Late");
+
+    // Not during a merge.
+    repo.try_git(&["merge", "-q", "--no-commit", "origin/topic"]).unwrap();
+    app.refresh();
+    app.menu_first(At::Sidebar, "topic", &[]);
+    assert!(!app.item(At::Any, RESET_TOPIC).enabled);
+}
+
+#[test]
+fn the_list_of_leaving_commits_scrolls_evenly() {
+    let home = Home::new();
+    let repo = rewritten_by_a_colleague("reset-upstream-long");
+    for n in 1..=20 {
+        repo.commit("mine.txt", &format!("{n}\n"), &format!("Step {n}"));
+    }
+    let fourth = format!("{}  Step 17", &repo.sha("topic~3")[..7]);
+    let mut app = home.open(&[&repo]);
+    app.menu_first(At::Sidebar, "topic", &[RESET_TOPIC]);
+    let before = app.item(At::Middle, &fourth).rect;
+    app.scroll(before.center(), 50.0);
+    let moved = before.top() - app.item(At::Middle, &fourth).rect.top();
+    assert!((moved - 50.0).abs() < 1.0, "moved by {moved}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_reset_can_be_undone_even_if_a_hook_failed_after_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = Home::new();
+    let repo = rewritten_by_a_colleague("reset-upstream-hook");
+    let mine = repo.sha("topic");
+    let hook = repo.dir.join(".git/hooks/post-checkout");
+    repo.write(".git/hooks/post-checkout", "#!/bin/sh\nexit 1\n");
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut app = home.open(&[&repo]);
+    app.menu_first(At::Sidebar, "topic", &[RESET_TOPIC]);
+    app.click("Reset branch");
+    app.failed("The branch was reset, but the post-checkout hook failed afterwards.");
+    assert_eq!(repo.sha("topic"), repo.sha("origin/topic"));
+    std::fs::remove_file(hook).unwrap();
+    app.undo();
+    assert_eq!(repo.sha("topic"), mine);
+}

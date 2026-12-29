@@ -105,6 +105,8 @@ pub enum Action {
     StartChangeAuthor(Vec<Oid>),
     /// Look up what would leave the checked-out branch from this commit on, then ask for the new branch's name.
     StartMoveCommits(Oid),
+    /// Look up what would leave this local branch, then ask whether to make it the same as its remote branch.
+    StartUpstreamReset(String),
     StartInteractive(String),
     /// Ask where to save these commits (oldest first) as a patch file.
     SavePatch(Vec<Oid>),
@@ -217,6 +219,7 @@ pub enum Dialog {
     ApplyPatch(Arc<gc_git::PatchFile>),
     ChangeAuthor(ChangeAuthor),
     MoveCommits(MoveCommits),
+    UpstreamReset(gc_git::UpstreamReset),
     CreatePr { head: String, base: String, title: String, body: String, sending: bool },
     /// A new (`edit: None`) or an existing workspace; unless `all_profiles`, it is visible only in the active
     /// profile.
@@ -377,6 +380,21 @@ impl RepoTab {
         }
     }
 
+    /// Adds what `op` did to the Undo list; `before`: the branches as they were when it started.
+    fn remember(&mut self, op: &Op, before: Option<gc_git::RefState>) {
+        if let Some(before) = before
+            && let Some(after) = gc_git::ref_state(&self.workdir())
+            && before != after
+        {
+            let rename = match op {
+                Op::RenameBranch(r) => Some(r.clone()),
+                _ => None,
+            };
+            self.undo.push(UndoEntry { label: op_label(op), before, after, soft: op.soft_undo(), rename });
+            self.redo.clear();
+        }
+    }
+
     fn remote_names(&self) -> Vec<String> {
         self.snap.iter().flat_map(|s| s.remotes.iter().map(|(name, _)| name.clone())).collect()
     }
@@ -406,6 +424,7 @@ enum Msg {
     Checked { tab: u64, op: Op, confirmed: Option<gc_git::Check>, check: gc_git::Check },
     RebaseAdvice { tab: u64, key: u64, result: Result<Option<gc_git::RebaseAdvice>, String> },
     MoveInfo { tab: u64, result: Result<gc_git::CommitMove, OpError> },
+    UpstreamReset { tab: u64, result: Result<gc_git::UpstreamReset, OpError> },
     RebaseList { tab: u64, onto: String, result: Result<Vec<(Oid, String, String)>, String> },
     RecentMessages { tab: u64, result: Result<Vec<gc_git::RecentMessage>, String> },
     LostCommits { tab: u64, result: Result<Vec<gc_git::LostCommit>, String> },
@@ -1597,6 +1616,12 @@ impl GcApp {
                     Ok(info) => self.dialog = Some((tab, Dialog::MoveCommits(MoveCommits::new(info)))),
                     Err(e) => self.status = Some((tr_error(&e.message), true)),
                 },
+                Msg::UpstreamReset { tab, result } => match result {
+                    // Not over another tab or a dialog opened in the meantime: the answer would go to the wrong place.
+                    _ if self.tab_index(tab) != Some(self.active) || self.start_active || self.dialog.is_some() => {}
+                    Ok(info) => self.dialog = Some((tab, Dialog::UpstreamReset(info))),
+                    Err(e) => self.status = Some((tr_error(&e.message), true)),
+                },
                 Msg::Details { tab, id, result } => {
                     let Some(i) = self.tab_index(tab) else { continue };
                     match result {
@@ -1654,16 +1679,8 @@ impl GcApp {
                             if let Op::Restore { undo, .. } | Op::RestoreRename { undo, .. } = &op {
                                 let (from, to) = if *undo { (&mut t.undo, &mut t.redo) } else { (&mut t.redo, &mut t.undo) };
                                 to.extend(from.pop());
-                            } else if let Some(before) = before
-                                && let Some(after) = gc_git::ref_state(&t.workdir())
-                                && before != after
-                            {
-                                let rename = match &op {
-                                    Op::RenameBranch(r) => Some(r.clone()),
-                                    _ => None,
-                                };
-                                t.undo.push(UndoEntry { label: op_label(&op), before, after, soft: op.soft_undo(), rename });
-                                t.redo.clear();
+                            } else {
+                                t.remember(&op, before);
                             }
                             match &updates {
                                 Some(updates) => (self.status, self.notice) = update_branches::report(updates),
@@ -1705,6 +1722,10 @@ impl GcApp {
                             }
                             let mut why = tr_error(&e.message);
                             let t = &mut self.tabs[i];
+                            // A hook that fails after the branch was reset must not take the promised Undo away.
+                            if matches!(op, Op::ResetToUpstream { .. }) {
+                                t.remember(&op, before);
+                            }
                             if e.rejected
                                 && matches!(op, Op::Commit { .. } | Op::RewordHead(_) | Op::MergeContinue | Op::SequenceContinue { .. })
                                 && let Some(head) = gc_git::head_state(&t.workdir())
@@ -2199,6 +2220,12 @@ impl GcApp {
             Action::StartMoveCommits(from) => {
                 let (tab, path) = (t.id, t.workdir());
                 self.spawn(ctx, move || Msg::MoveInfo { tab, result: gc_git::commit_move(&path, from) });
+            }
+            Action::StartUpstreamReset(branch) => {
+                let env = self.git_env();
+                let t = &self.tabs[i];
+                let (tab, path) = (t.id, t.workdir());
+                self.spawn(ctx, move || Msg::UpstreamReset { tab, result: gc_git::upstream_reset(&path, &env, &branch) });
             }
             Action::StartInteractive(onto) => {
                 let (tab, path) = (t.id, t.workdir());
@@ -3337,6 +3364,10 @@ impl GcApp {
                     let snap = self.tabs.iter().find(|t| t.id == tab_id).and_then(|t| t.snap.as_deref());
                     keep = d.show(ui, snap, actions);
                 }
+                Dialog::UpstreamReset(info) => {
+                    let snap = self.tabs.iter().find(|t| t.id == tab_id).and_then(|t| t.snap.as_deref());
+                    keep = crate::reset_upstream::show(ui, info, snap, actions);
+                }
                 Dialog::CreatePr { head, base, title, body, sending } => {
                     dialog::head(ui, icons::GIT_PULL_REQUEST, tr("Create pull request"), Some(&format!("{head}  →  {base}")));
                     let bases: Vec<String> = self
@@ -4065,6 +4096,7 @@ fn op_label(op: &Op) -> String {
             };
             tf!("Reset ({mode}) to {sha}", mode, sha = short(*to))
         }
+        Op::ResetToUpstream { branch, upstream: up, .. } => tf!("Reset {branch} to {upstream}", branch, upstream = upstream::plain(up)),
         Op::Stage(_) | Op::StageAll | Op::ApplyPatch { cached: true, reverse: false, .. } => tr("Stage").into(),
         Op::Unstage(_) | Op::UnstageAll | Op::ApplyPatch { cached: true, .. } => tr("Unstage").into(),
         Op::SavePatch { to, .. } => tf!("Save patch: {name}", name = to.file_name().unwrap_or_default().to_string_lossy()),
@@ -4131,7 +4163,7 @@ fn overlay_text(op: &Op) -> Option<&'static str> {
         Op::Rebase(_) | Op::RebaseBranch { .. } | Op::InteractiveRebase { .. } | Op::RebaseContinue | Op::RebaseSkip => tr("Rebasing"),
         Op::SquashMerge { .. } => tr("Merging"),
         Op::RebaseAbort | Op::MergeAbort | Op::SequenceAbort { .. } => tr("Aborting"),
-        Op::Reset { .. } => tr("Resetting"),
+        Op::Reset { .. } | Op::ResetToUpstream { .. } => tr("Resetting"),
         Op::AddToCommit(_) | Op::ChangeAuthor { .. } => tr("Rewriting commits"),
         Op::DeleteRemoteBranch { .. } => tr("Deleting remote branch"),
         Op::Pull { .. } | Op::UpdateBranch(_) => tr("Pulling"),

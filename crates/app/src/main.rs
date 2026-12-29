@@ -29,6 +29,7 @@ mod graphics;
 mod oauth;
 mod panel;
 mod patch;
+mod reset_upstream;
 mod revert_merge;
 mod merge_preview;
 mod profile;

@@ -134,6 +134,9 @@ pub enum Op {
     SequenceAbort { revert: bool },
     /// Moves the checked-out branch (or HEAD) to the commit.
     Reset { to: Oid, mode: ResetMode },
+    /// Moves the local `branch` from its commit `from` to `to`, the commit of its remote branch `upstream` (a full ref).
+    /// Refused if one of them has moved. Uncommitted changes are kept.
+    ResetToUpstream { branch: String, from: Oid, upstream: String, to: Oid },
     Stage(Vec<String>),
     StageAll,
     Unstage(Vec<String>),
@@ -259,6 +262,7 @@ impl Op {
                 | Op::Revert(_)
                 | Op::RevertMerge { .. }
                 | Op::Reset { .. }
+                | Op::ResetToUpstream { .. }
                 | Op::RewordHead(_)
                 | Op::AddToCommit(_)
                 | Op::ChangeAuthor { .. }
@@ -497,6 +501,7 @@ pub fn run_op(repo: &Path, env: &GitEnv, op: &Op) -> Result<String, OpError> {
         }
         Op::AddToCommit(id) => crate::fixup::add_to_commit(repo, env, *id),
         Op::ChangeAuthor { ids, name, email } => crate::change_author::change_author(repo, env, ids, name, email),
+        Op::ResetToUpstream { branch, from, upstream, to } => crate::reset_upstream::reset_to_upstream(repo, env, branch, *from, upstream, *to),
         Op::MoveToNewBranch { name, branch, head, base } => crate::move_commits::move_commits(repo, env, name, branch, *head, *base),
         Op::StashPush(msg) => match msg {
             Some(m) => git(&["stash", "push", "-u", "-m", m]),

@@ -481,6 +481,19 @@ impl App {
         self.point_at(pos);
     }
 
+    /// Scrolls whatever is at `pos` down by this much.
+    pub fn scroll(&mut self, pos: Pos2, down: f32) {
+        self.point_at(pos);
+        self.h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, -down),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: Modifiers::NONE,
+        });
+        self.steps(20);
+    }
+
     pub fn point_at(&mut self, pos: Pos2) {
         self.h.event(egui::Event::PointerMoved(pos));
         self.steps(5);

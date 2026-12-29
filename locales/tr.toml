@@ -1042,3 +1042,16 @@
 "Welcome to GitCachalot" = "GitCachalot'a hoş geldin"
 "Choose a language and a theme. You can change both later in the settings." = "Bir dil ve tema seç. İkisini de sonra ayarlardan değiştirebilirsin."
 "Get started" = "Başla"
+
+# ---- Reset to the remote branch ----
+"Reset '{name}' to '{upstream}'…" = "'{name}' branch'ini '{upstream}' haline döndür…"
+"Reset '{name}' to '{upstream}'?" = "'{name}' branch'i '{upstream}' haline döndürülsün mü?"
+"Reset {branch} to {upstream}" = "{branch} → {upstream} reset"
+"Reset branch" = "Branch'i döndür"
+"Your branch becomes the same as '{upstream}' was at the last fetch. This helps after someone rewrote it with a force push." = "Branch'in, '{upstream}' branch'inin son fetch'teki haliyle aynı olur. Biri onu force push ile yeniden yazdıysa işe yarar."
+"Commits that leave the branch: {n}" = "Branch'ten çıkacak commit'ler: {n}"
+"Commits whose changes are on no other branch or tag: {n}. Undo brings them back." = "Değişiklikleri başka hiçbir branch'te ya da tag'de olmayan commit'ler: {n}. Undo onları geri getirir."
+"Nothing is lost: the changes of these commits are also on the remote branch, another branch or a tag." = "Hiçbir şey kaybolmuyor: bu commit'lerin değişiklikleri remote branch'te, başka bir branch'te ya da bir tag'de de var."
+"Your uncommitted changes are kept. If one of them is in the way, nothing is changed." = "Commit'lenmemiş değişikliklerin korunur. Biri engel olursa hiçbir şey değiştirilmez."
+"Nothing was changed: your uncommitted changes in these files are in the way. Commit, stash or discard them first." = "Hiçbir şey değiştirilmedi: bu dosyalardaki commit'lenmemiş değişikliklerin engel oluyor. Önce commit'le, stash'le ya da discard et."
+"The branch was reset, but the post-checkout hook failed afterwards." = "Branch döndürüldü, ama ardından post-checkout hook'u hata verdi."
