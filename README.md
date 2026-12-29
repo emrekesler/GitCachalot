@@ -96,6 +96,7 @@ Open a file from the selected commit to compare both versions side by side. Here
 - **Patch files** — save one or several commits as a patch, and see what is in a patch or diff file before you apply it.
 - **Ignore files** — add an untracked file, its extension or its folder to `.gitignore` from the file menu.
 - **Filter changed files** — type part of a name to find a file among many changes, and stage or unstage just the ones shown.
+- **Select several files** — pick changed files with `Ctrl` (`⌘` on macOS) or `Shift` and stage, unstage or discard them together.
 - **Stage by folder** — stage, unstage or discard everything in a folder from the file tree.
 - **Diff viewer** — split and inline views, syntax highlighting, full-file view, an ignore-whitespace toggle, blame and file history.
 - **Blame, step by step** — point at a line to read why it was changed, click to go to that commit, or see the blame as it was before it, also through a rename.

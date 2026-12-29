@@ -334,10 +334,10 @@ fn row(
     handle_row(ui, snap, c, &resp, cols.refs, false, color, multi, actions);
 }
 
-fn select_action(ui: &egui::Ui, id: Oid) -> Action {
-    // The keys at the moment of the click: read correctly even if Ctrl/Shift is released in the same frame (a quick
-    // click).
-    let m = ui.input(|i| {
+/// The keys at the moment of the click: read correctly even if Ctrl/Shift is released in the same frame (a quick
+/// click).
+pub fn click_keys(ui: &egui::Ui) -> egui::Modifiers {
+    ui.input(|i| {
         i.events
             .iter()
             .rev()
@@ -346,7 +346,11 @@ fn select_action(ui: &egui::Ui, id: Oid) -> Action {
                 _ => None,
             })
             .unwrap_or(i.modifiers)
-    });
+    })
+}
+
+fn select_action(ui: &egui::Ui, id: Oid) -> Action {
+    let m = click_keys(ui);
     if m.shift {
         Action::SelectMore { id, range: true }
     } else if m.command {

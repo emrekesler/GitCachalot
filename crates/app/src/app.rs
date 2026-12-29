@@ -20,6 +20,7 @@ use crate::containing::Containing;
 use crate::diff_view::{self, DiffView};
 use crate::dialog::{self, Foot, Kind};
 use crate::draft::Draft;
+use crate::file_picks::FilePicks;
 use crate::github::{self, PrRequest};
 use crate::{oauth, bitbucket, hosting::{self, Host}};
 use crate::gk_import::{self, GkProfile};
@@ -278,6 +279,7 @@ pub struct TabUi {
     pub file_filter: String,
     pub file_filter_list: u64,
     pub file_rows: arrow_keys::FileRows,
+    pub picks: FilePicks,
     /// Keys of the closed sections and folders; everything is open by default (except TAGS, see `is_open`).
     pub collapsed: HashSet<String>,
     /// Content height of the left panel's sections in the previous frame (for sharing out the space).

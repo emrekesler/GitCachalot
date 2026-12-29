@@ -24,6 +24,7 @@ mod move_commits;
 mod diff_search;
 mod diff_select;
 mod diff_view;
+mod file_picks;
 mod github;
 mod gk_import;
 mod rebase_guard;

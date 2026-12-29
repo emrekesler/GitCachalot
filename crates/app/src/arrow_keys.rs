@@ -15,6 +15,10 @@ pub struct FileRows {
 }
 
 impl FileRows {
+    pub fn rows(&self) -> &[(DiffSource, String)] {
+        &self.rows
+    }
+
     pub fn clear(&mut self) {
         self.rows.clear();
     }

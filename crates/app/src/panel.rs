@@ -10,6 +10,7 @@ use gc_git::{ignore_patterns, short, Change, Commit, CommitDetails, DiffSource, 
 use crate::app::{Action, Dialog, RepoTab, TabUi};
 use crate::arrow_keys::FileRows;
 use crate::avatar::{self, Avatars};
+use crate::file_picks::FilePicks;
 use crate::profile::Profile;
 use crate::rows::{name, Row};
 use crate::i18n::t;
@@ -29,12 +30,14 @@ const COMMIT_SHORTCUT: &str = if cfg!(target_os = "macos") { "⌘Enter" } else {
 
 pub fn show(ui: &mut egui::Ui, tab: &mut RepoTab, snap: &RepoSnapshot, profile: &Profile, avatars: &mut Avatars, actions: &mut Vec<Action>) {
     let open = tab.diff.as_ref().map(|d| (d.source, d.path.clone()));
+    tab.ui.picks.update(ui, tab.ui.file_rows.rows(), &open);
     tab.ui.file_rows.clear();
     // A filter typed for one list must not quietly hide files of the next one.
     let list = list_key(tab);
     if tab.ui.file_filter_list != list {
         tab.ui.file_filter_list = list;
         tab.ui.file_filter.clear();
+        tab.ui.picks.clear();
     }
     if let Some(c) = &tab.compare {
         crate::compare::show(ui, &mut tab.ui, c, avatars, open, actions);
@@ -172,8 +175,11 @@ fn wip(ui: &mut egui::Ui, st: &mut TabUi, snap: &RepoSnapshot, open: Open, profi
             let shown: Vec<String> = files.iter().filter(|f| filtering && matches(f)).map(|f| f.path.clone()).collect();
             let n = shown.len();
             let title = if filtering { format!("{title} ({n}/{})", files.len()) } else { format!("{title} ({})", files.len()) };
-            // With a filter on, the button is only about the files it shows.
+            let source = if unstaged { DiffSource::WorkTree } else { DiffSource::Index };
+            let picked: Vec<&FileChange> = st.picks.among(source, files).into_iter().filter(|f| matches(f)).collect();
+            // With several files picked the button is about those, with a filter on about the files it shows.
             let (label, op) = match key {
+                _ if picked.len() > 1 => stage_picked(&picked, unstaged),
                 "x" if filtering => (tf!("Mark {n} resolved", n), Op::Stage(shown)),
                 "u" if filtering => (tf!("Stage {n} files", n), Op::Stage(shown)),
                 _ if filtering => (tf!("Unstage {n} files", n), Op::Unstage(shown)),
@@ -219,14 +225,15 @@ fn wip(ui: &mut egui::Ui, st: &mut TabUi, snap: &RepoSnapshot, open: Open, profi
                 }
             }
             if open_section {
-                let source = if unstaged { DiffSource::WorkTree } else { DiffSource::Index };
                 let mut rows = std::mem::take(&mut st.file_rows);
+                let mut picks = std::mem::take(&mut st.picks);
                 let mut row = |ui: &mut egui::Ui, f: &FileChange, name: &str, depth: usize, actions: &mut Vec<Action>| {
                     let selected = open.as_ref().is_some_and(|(s, p)| *s == source && *p == f.path);
-                    file_row(ui, f, name, depth, selected, Some(unstaged), source, &mut rows, actions);
+                    file_row(ui, f, name, depth, selected, Some(unstaged), source, &mut picks, &picked, &mut rows, actions);
                 };
                 files_view(ui, files, st, key, 1, Some(unstaged), actions, &mut row);
-                st.file_rows = rows;
+                picks.list_drawn(ui.ctx(), source, files, rows.rows());
+                (st.file_rows, st.picks) = (rows, picks);
             }
             ui.add_space(10.0);
         }
@@ -342,8 +349,8 @@ fn commit_box(ui: &mut egui::Ui, st: &mut TabUi, snap: &RepoSnapshot, profile: &
     let all = staged == 0 && !st.amend;
     let label = match (st.amend, all) {
         (true, _) => t("Amend previous commit").to_owned(),
-        // The files hidden by the filter are committed too.
-        (false, true) if st.filters_files() => tf!("Stage all {n} files and commit", n = snap.unstaged.len()),
+        // The files hidden by the filter or not picked are committed too.
+        (false, true) if st.filters_files() || !st.picks.is_empty() => tf!("Stage all {n} files and commit", n = snap.unstaged.len()),
         (false, true) => t("Stage Changes to Commit").to_owned(),
         (false, false) => tf!("Commit changes to {staged} files", staged),
     };
@@ -565,7 +572,7 @@ pub fn changes(ui: &mut egui::Ui, st: &mut TabUi, files: &[FileChange], (additio
         let mut rows = std::mem::take(&mut st.file_rows);
         let mut row = |ui: &mut egui::Ui, f: &FileChange, name: &str, depth: usize, actions: &mut Vec<Action>| {
             let selected = open.as_ref().is_some_and(|(s, p)| *s == source && *p == f.path);
-            file_row(ui, f, name, depth, selected, None, source, &mut rows, actions);
+            file_row(ui, f, name, depth, selected, None, source, &mut FilePicks::default(), &[], &mut rows, actions);
         };
         files_view(ui, files, st, "c", 0, None, actions, &mut row);
         st.file_rows = rows;
@@ -583,6 +590,7 @@ pub(crate) fn change_icon(c: Change) -> (&'static str, Color32) {
 }
 
 /// `stage`: `Some(true)` for an unstaged file, `Some(false)` for a staged one, `None` for a commit's file.
+/// `picked`: the files of this list that are picked.
 #[allow(clippy::too_many_arguments)]
 fn file_row(
     ui: &mut egui::Ui,
@@ -592,6 +600,8 @@ fn file_row(
     selected: bool,
     stage: Option<bool>,
     source: DiffSource,
+    picks: &mut FilePicks,
+    picked: &[&FileChange],
     rows: &mut FileRows,
     actions: &mut Vec<Action>,
 ) {
@@ -601,13 +611,17 @@ fn file_row(
     row.tip = false;
     row.icon = icon;
     row.icon_color = color;
-    if selected {
+    let is_picked = picks.has(source, &f.path);
+    if is_picked || (selected && picks.is_empty()) {
         row.bg = Some(theme::c().row_selected);
         row.text_color = theme::c().selected_text;
+    } else if selected {
+        // Open, but not one of the picked files.
+        row.bg = Some(theme::c().row_hover);
     }
     let r = row.show(ui).on_hover_text(&f.path);
     rows.drawn(f, source, selected, &r);
-    if r.clicked() {
+    if r.clicked() && !(stage.is_some() && picks.click(f, crate::graph_view::click_keys(ui))) {
         // A conflicted file opens in the resolution screen, the others in the diff.
         actions.push(if f.change == Change::Conflicted {
             Action::OpenConflict(f.path.clone())
@@ -617,6 +631,9 @@ fn file_row(
     }
     let path = vec![f.path.clone()];
     r.context_menu(|ui| {
+        if let Some(unstaged) = stage.filter(|_| is_picked && picked.len() > 1) {
+            return picked_menu(ui, picked, unstaged, actions);
+        }
         let mut item = |ui: &mut egui::Ui, text: &str, a: Action| {
             if ui.button(text).clicked() {
                 actions.push(a);
@@ -678,8 +695,9 @@ fn file_row(
             }
         }
     });
-    // The Stage button appears only while hovering over the row (like GitKraken).
+    // The Stage button appears only while hovering over the row (like GitKraken), and not in the way of picking files.
     if let Some(unstaged) = stage
+        && !ui.input(|i| i.modifiers.command || i.modifiers.shift)
         && ui.rect_contains_pointer(r.rect)
     {
         let (label, op) = if unstaged { (t("Stage File"), Op::Stage(path)) } else { (t("Unstage File"), Op::Unstage(path)) };
@@ -716,6 +734,30 @@ impl<'a> Dir<'a> {
     }
 }
 
+/// Stages the picked files, or unstages them: (label, operation).
+fn stage_picked(picked: &[&FileChange], unstaged: bool) -> (String, Op) {
+    let (n, paths) = (picked.len(), picked.iter().map(|f| f.path.clone()).collect());
+    if unstaged { (tf!("Stage {n} files", n), Op::Stage(paths)) } else { (tf!("Unstage {n} files", n), Op::Unstage(paths)) }
+}
+
+/// Right-click menu of a file when several are picked.
+fn picked_menu(ui: &mut egui::Ui, picked: &[&FileChange], unstaged: bool, actions: &mut Vec<Action>) {
+    let mut item = |ui: &mut egui::Ui, text: &str, a: Action| {
+        if ui.button(text).clicked() {
+            actions.push(a);
+            ui.close();
+        }
+    };
+    let (label, op) = stage_picked(picked, unstaged);
+    item(ui, &label, Action::Op(op));
+    if unstaged {
+        let what = |n: usize, new: usize| tf!("Unstaged changes in the selected files (changed files: {n}, untracked files that will be deleted: {new})", n, new);
+        item(ui, &tf!("Discard changes in {n} files…", n = picked.len()), Action::Dialog(discard_files(picked, what)));
+    }
+    let paths: Vec<&str> = picked.iter().map(|f| f.path.as_str()).collect();
+    item(ui, t("Copy paths"), Action::Copy(paths.join("\n")));
+}
+
 /// Right-click menu of a folder; `stage` as in `file_row`.
 fn folder_menu(ui: &mut egui::Ui, path: &str, files: &[&FileChange], stage: Option<bool>, actions: &mut Vec<Action>) {
     let mut item = |ui: &mut egui::Ui, text: &str, a: Action| {
@@ -730,7 +772,8 @@ fn folder_menu(ui: &mut egui::Ui, path: &str, files: &[&FileChange], stage: Opti
     match stage {
         Some(true) if !files.is_empty() => {
             item(ui, t("Stage folder"), Action::Op(Op::Stage(paths())));
-            item(ui, t("Discard changes in folder…"), Action::Dialog(discard_folder(path, &files)));
+            let what = |n: usize, new: usize| tf!("Unstaged changes in {path} (changed files: {n}, untracked files that will be deleted: {new})", path, n, new);
+            item(ui, t("Discard changes in folder…"), Action::Dialog(discard_files(&files, what)));
         }
         Some(false) if !files.is_empty() => item(ui, t("Unstage folder"), Action::Op(Op::Unstage(paths()))),
         _ => {}
@@ -741,12 +784,13 @@ fn folder_menu(ui: &mut egui::Ui, path: &str, files: &[&FileChange], stage: Opti
     }
 }
 
-/// Asks before discarding the unstaged changes of exactly these files.
-fn discard_folder(path: &str, files: &[&FileChange]) -> Dialog {
+/// Asks before discarding the unstaged changes of exactly these files. `what`: names them, given the number of changed
+/// and of untracked files.
+fn discard_files(files: &[&FileChange], what: impl Fn(usize, usize) -> String) -> Dialog {
     // Unstaged "Added" = untracked, as in `file_row`.
     let (untracked, tracked): (Vec<_>, Vec<_>) = files.iter().map(|f| (f.change == Change::Added, f.path.clone())).partition(|(new, _)| *new);
     let list = |v: Vec<(bool, String)>| v.into_iter().map(|(_, p)| p).collect::<Vec<_>>();
-    let what = tf!("Unstaged changes in {path} (changed files: {n}, untracked files that will be deleted: {new})", path, n = tracked.len(), new = untracked.len());
+    let what = what(tracked.len(), untracked.len());
     Dialog::ConfirmDiscard { what, op: Op::DiscardFiles { tracked: list(tracked), untracked: list(untracked) } }
 }
 

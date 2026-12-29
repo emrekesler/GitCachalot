@@ -4,6 +4,7 @@ mod arrow_keys;
 mod branches;
 mod commits;
 mod copy_diff;
+mod file_picks;
 mod online;
 mod server;
 mod shell;
