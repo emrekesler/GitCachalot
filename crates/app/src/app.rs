@@ -1463,6 +1463,10 @@ impl GcApp {
                                 t.scroll_to = Some(0);
                                 details_for = None;
                             }
+                            // Several commits were selected, whose own details aren't loaded, and only this one is left.
+                            if t.multi.is_empty() && t.compare.is_none() && t.details.is_none() {
+                                details_for = t.selected.filter(|id| !id.is_zero());
+                            }
                             if t.watcher.is_none() {
                                 let ctx = ctx.clone();
                                 let notify = move || {

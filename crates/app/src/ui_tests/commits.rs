@@ -1222,6 +1222,25 @@ fn select(app: &mut App, summaries: &[&str]) {
     }
 }
 
+/// The end of an operation leaves only HEAD selected, which was one of several before.
+#[test]
+fn the_panel_is_filled_after_several_commits_were_selected() {
+    let home = Home::new();
+    let repo = Repo::new("panel-filled");
+    repo.git(&["switch", "-qc", "side"]);
+    repo.commit("s.txt", "s\n", "Side work");
+    repo.git(&["switch", "-q", "main"]);
+    repo.commit("b.txt", "1\n", "Add b");
+    repo.commit("c.txt", "1\n", "Add c");
+    repo.git(&["merge", "-q", "--no-commit", "--no-ff", "side"]);
+    let mut app = home.open(&[&repo]);
+    select(&mut app, &["Add b", "Add c"]);
+    repo.git(&["merge", "--abort"]);
+    app.refresh();
+    app.wait("the commit's file", |a| a.has(At::Panel, "c.txt"));
+    assert!(!app.has(At::Panel, "b.txt"));
+}
+
 #[test]
 fn revert_several_commits() {
     let home = Home::new();
