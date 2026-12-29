@@ -12,6 +12,7 @@ use crate::patch;
 use crate::remote_status::Failing;
 use crate::reset_upstream;
 use crate::rows::Row;
+use crate::tag_details::TagDetails;
 use crate::theme::{self, icons};
 use crate::merge_preview::MergePreview;
 use crate::github::{self, PullRequest};
@@ -506,6 +507,10 @@ fn tag_list(ui: &mut egui::Ui, snap: &RepoSnapshot, tags: &[(&str, Oid)], select
 
 /// Right-click menu of a tag (shared by the left panel and the graph).
 pub fn tag_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, name: &str, target: Oid, actions: &mut Vec<Action>) {
+    if ui.button(t("Tag details…")).clicked() {
+        actions.push(Action::Dialog(Dialog::TagDetails(TagDetails::new(snap, name))));
+        ui.close();
+    }
     let remote = crate::hosting::primary(snap).map(|(remote, _)| remote.clone());
     let mut item = |ui: &mut egui::Ui, text: String, a: Action| {
         if ui.button(text).clicked() {

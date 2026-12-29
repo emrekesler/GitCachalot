@@ -44,6 +44,7 @@ use crate::move_commits::MoveCommits;
 use crate::tf;
 use crate::theme::icons;
 use crate::system;
+use crate::tag_details::TagDetails;
 use crate::{arrow_keys, graph_view, graphics, panel, rebase_guard, rows, sidebar, theme};
 
 const INITIAL_COMMITS: usize = 2000;
@@ -213,6 +214,7 @@ pub enum Dialog {
     CleanupBranches(Result<Vec<(gc_git::StaleBranch, bool)>, String>),
     LostCommits(LostCommits),
     Containing(Containing),
+    TagDetails(TagDetails),
     InteractiveRebase { onto: String, items: Vec<TodoItem> },
     SquashMerge(SquashMerge),
     RevertMerge(RevertMerge),
@@ -3347,6 +3349,7 @@ impl GcApp {
                     let snap = self.tabs.iter().find(|t| t.id == tab_id).and_then(|t| t.snap.as_deref());
                     keep = d.show(ui, snap, actions);
                 }
+                Dialog::TagDetails(d) => keep = d.show(ui, &mut self.avatars, actions),
                 Dialog::InteractiveRebase { onto, items } => {
                     keep = interactive_rebase_dialog(ui, onto, items, actions);
                 }

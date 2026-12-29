@@ -482,6 +482,65 @@ fn find_the_branches_and_tags_with_a_commit() {
 }
 
 #[test]
+fn read_what_an_annotated_tag_says() {
+    let home = Home::new();
+    let repo = Repo::new("tag-details");
+    repo.git(&["tag", "-a", "v1", "-m", "Version one", "-m", "Opens whales faster"]);
+    repo.commit("b.txt", "b", "Second");
+    repo.git(&["tag", "light"]);
+    let notes = repo.dir.with_extension("notes");
+    std::fs::write(&notes, format!("Signed notes\n{}-----BEGIN SSH SIGNATURE-----\nU1NIU0lH\n-----END SSH SIGNATURE-----\n", "a line\n".repeat(200))).unwrap();
+    repo.git(&["tag", "-a", "--cleanup=verbatim", "-F", notes.to_str().unwrap(), "signed"]);
+    let mut app = home.open(&[&repo]);
+    app.click_at(At::Sidebar, "TAGS");
+
+    app.menu(At::Sidebar, "v1", &["Tag details…"]);
+    assert!(app.has(At::Middle, "v1") && app.has(At::Middle, "Tagged commit"));
+    app.sees("Opens whales faster");
+    app.sees("tagged");
+    app.sees_not("This tag is signed.");
+    app.click_at(At::Middle, "Copy message");
+    assert_eq!(app.copied(), "Version one\n\nOpens whales faster");
+    app.key(Modifiers::NONE, Key::Escape);
+    app.sees_not("Tagged commit");
+
+    app.menu(At::Sidebar, "light", &["Tag details…"]);
+    app.sees("A lightweight tag");
+    assert!(!app.has(At::Middle, "Copy message"), "there is nothing to copy");
+    app.click_at(At::Middle, "Close");
+    app.sees_not("A lightweight tag");
+
+    // The signature is left out, and the notes scroll instead of pushing the buttons off the screen.
+    app.menu(At::Sidebar, "signed", &["Tag details…"]);
+    app.sees("This tag is signed.");
+    app.sees_not("BEGIN SSH SIGNATURE");
+    app.click_at(At::Middle, "Close");
+
+    // The commit leads to its place in the graph.
+    app.menu(At::Sidebar, "v1", &["Tag details…"]);
+    let card = app.items().into_iter().filter(|i| i.text == "First").max_by(|a, b| a.rect.height().total_cmp(&b.rect.height())).unwrap();
+    app.click_pos(card.rect.center());
+    app.sees_not("Tagged commit");
+    assert!(app.has(At::Panel, "a.txt"), "its commit is selected");
+    assert_eq!(repo.head(), "main");
+}
+
+#[test]
+fn a_tag_deleted_from_outside_says_so() {
+    let home = Home::new();
+    let repo = Repo::new("tag-gone");
+    repo.git(&["tag", "-a", "v1", "-m", "Version one"]);
+    let mut app = home.open(&[&repo]);
+    app.click_at(At::Sidebar, "TAGS");
+    let row = app.item(At::Sidebar, "v1").rect;
+    app.menu_pos(row.left_center() + eframe::egui::vec2(60.0, 0.0), &[]);
+    repo.git(&["tag", "-d", "v1"]);
+    app.click_only("Tag details…");
+    app.wait("the reason", |a| a.mentions("This tag no longer exists."));
+    app.sees_not("Tagged commit");
+}
+
+#[test]
 fn a_commit_missing_from_the_branch_or_from_all_of_them() {
     const ASK: &str = "Which branches and tags have it?";
     let home = Home::new();

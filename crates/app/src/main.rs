@@ -41,6 +41,7 @@ mod squash_merge;
 mod start_page;
 mod switch_branch;
 mod system;
+mod tag_details;
 mod theme;
 #[cfg(test)]
 mod ui_tests;
