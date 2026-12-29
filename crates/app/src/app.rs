@@ -23,6 +23,7 @@ use crate::draft::Draft;
 use crate::github::{self, PrRequest};
 use crate::{oauth, bitbucket, hosting::{self, Host}};
 use crate::gk_import::{self, GkProfile};
+use crate::reopen_conflicts::ReopenConflicts;
 use crate::revert_merge::RevertMerge;
 use crate::merge_preview::MergePreview;
 use crate::profile::{self, Config, Profile, UiState, Workspace};
@@ -221,6 +222,7 @@ pub enum Dialog {
     TagDetails(TagDetails),
     InteractiveRebase { onto: String, items: Vec<TodoItem> },
     SquashMerge(SquashMerge),
+    ReopenConflicts(ReopenConflicts),
     RevertMerge(RevertMerge),
     ApplyPatch(Arc<gc_git::PatchFile>),
     ChangeAuthor(ChangeAuthor),
@@ -2589,6 +2591,14 @@ impl GcApp {
                     }
                     _ => {}
                 }
+                // Here and not in the file list: a file resolved to our side has no changes left to list.
+                if !snap.resolved.is_empty() {
+                    let label = format!("{}  {}", icons::ARROW_COUNTER_CLOCKWISE, tf!("Resolved conflicts ({n})…", n = snap.resolved.len()));
+                    let tip = tr("Bring back a conflict you want to resolve differently");
+                    if ui.add_enabled(free, egui::Button::new(label)).on_hover_text(tip).clicked() {
+                        actions.push(Action::Dialog(Dialog::ReopenConflicts(ReopenConflicts::default())));
+                    }
+                }
             });
         });
     }
@@ -3386,6 +3396,10 @@ impl GcApp {
                     let snap = self.tabs.iter().find(|t| t.id == tab_id).and_then(|t| t.snap.as_deref());
                     keep = d.show(ui, snap, busy, actions);
                 }
+                Dialog::ReopenConflicts(d) => {
+                    let snap = self.tabs.iter().find(|t| t.id == tab_id).and_then(|t| t.snap.as_deref());
+                    keep = d.show(ui, snap, busy, actions);
+                }
                 Dialog::RevertMerge(r) => keep = r.show(ui, actions),
                 Dialog::ApplyPatch(patch) => {
                     let snap = self.tabs.iter().find(|t| t.id == tab_id).and_then(|t| t.snap.as_deref());
@@ -4136,6 +4150,7 @@ fn op_label(op: &Op) -> String {
         Op::ApplyPatchFile(patch) => tf!("Apply patch: {name}", name = patch.name),
         Op::TakeSide { ours: true, .. } => tr("Took ours").into(),
         Op::TakeSide { .. } => tr("Took theirs").into(),
+        Op::ReopenConflicts(_) => tr("Bring back conflicts").into(),
         Op::ApplyPatch { .. } | Op::Discard { .. } | Op::DiscardFiles { .. } => tr("Discard").into(),
         Op::DiscardAll { .. } => tr("Discard all").into(),
         Op::Commit { amend: true, .. } => tr("Amend").into(),

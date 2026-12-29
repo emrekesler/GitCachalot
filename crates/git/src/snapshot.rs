@@ -132,6 +132,8 @@ pub struct RepoSnapshot {
     pub op: RepoOp,
     /// Several commits being cherry-picked or reverted; `op` says which.
     pub sequence: Option<Sequence>,
+    /// Files of the operation in progress whose conflict is already resolved and can be brought back.
+    pub resolved: Vec<crate::ResolvedConflict>,
     /// Full names of the refs whose history alone was loaded; empty when everything is shown.
     pub focused_refs: Vec<String>,
 }
@@ -301,6 +303,7 @@ pub fn load_focused(path: &Path, limit: usize, focused_refs: &[String]) -> Resul
         RepositoryState::Revert | RepositoryState::RevertSequence => RepoOp::Revert,
         _ => RepoOp::Other,
     };
+    let resolved = crate::reopen_conflict::resolved_conflicts(&repo).map_err(|e| git2::Error::from_str(&e))?;
 
     Ok(RepoSnapshot {
         workdir,
@@ -326,6 +329,7 @@ pub fn load_focused(path: &Path, limit: usize, focused_refs: &[String]) -> Resul
         staged,
         op,
         sequence,
+        resolved,
         focused_refs,
     })
 }

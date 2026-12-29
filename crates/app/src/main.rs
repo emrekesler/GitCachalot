@@ -31,6 +31,7 @@ mod oauth;
 mod panel;
 mod patch;
 mod reset_upstream;
+mod reopen_conflicts;
 mod revert_merge;
 mod merge_preview;
 mod profile;

@@ -777,6 +777,80 @@ fn abort_or_take_one_side() {
 }
 
 #[test]
+fn a_resolved_conflict_can_be_brought_back() {
+    let home = Home::new();
+    let repo = conflicting("reopen");
+    let mut app = home.open(&[&repo]);
+    app.menu(At::Sidebar, "other", &["Merge 'other' into 'main'"]);
+    app.sees_not("Resolved conflicts");
+    // The same as before the merge: no file is listed as changed any more.
+    app.menu(At::Panel, "a.txt", &["Take ours"]);
+    assert_eq!(repo.status(), "");
+    app.click("Resolved conflicts (1)…");
+    app.sees("How you resolved them, and anything you changed in them since, is lost.");
+    app.sees("changed on both sides");
+    assert!(!app.item(At::Middle, "Bring back").enabled, "nothing is ticked at first");
+    app.click_at(At::Middle, "a.txt");
+    app.key(Modifiers::NONE, Key::Enter);
+    app.click("Cancel");
+    assert_eq!((repo.status(), repo.read("a.txt")), (String::new(), "ours\n".into()));
+
+    app.click("Resolved conflicts (1)…");
+    app.click_at(At::Middle, "a.txt");
+    app.click_at(At::Middle, "Bring back");
+    app.done("Bring back conflicts done");
+    assert_eq!(repo.status(), "UU a.txt");
+    app.sees_not("Resolved conflicts");
+    assert!(!app.item(At::Any, "Commit merge").enabled);
+    app.click_at(At::Panel, "a.txt");
+    app.sees("0/1 conflicts chosen");
+    assert!(app.has(At::Middle, "theirs") && !app.mentions("theirs: theirs"));
+    app.click("All theirs");
+    app.click("Save and mark resolved");
+    app.click("Commit merge");
+    assert_eq!(repo.read("a.txt"), "theirs\n");
+    app.sees_not("Resolved conflicts");
+}
+
+#[test]
+fn bringing_a_conflict_back_refuses_what_it_would_overwrite() {
+    let home = Home::new();
+    let repo = Repo::new("reopen-refused");
+    repo.write("a.txt", "one\n");
+    repo.commit("b.txt", "one\n", "Second");
+    repo.git(&["switch", "-qc", "other"]);
+    repo.write("a.txt", "theirs\n");
+    repo.commit("b.txt", "theirs\n", "Their change");
+    repo.git(&["switch", "-q", "main"]);
+    repo.git(&["rm", "-q", "a.txt"]);
+    repo.commit("b.txt", "ours\n", "Our change");
+    repo.try_git(&["merge", "other"]).unwrap_err();
+    repo.git(&["rm", "-q", "a.txt"]);
+    repo.write("a.txt", "a note of mine\n");
+    let mut app = home.open(&[&repo]);
+    app.click_at(At::Panel, "Mark All Resolved");
+    app.click("Resolved conflicts (2)…");
+    app.sees("deleted on one side");
+    app.click("Select all");
+    app.click_at(At::Middle, "Bring back");
+    app.failed("something else is in this file's place now");
+    assert_eq!((repo.git(&["ls-files", "-u"]), repo.read("a.txt")), (String::new(), "a note of mine\n".into()));
+
+    // The dialog follows the merge: resolved files come and go, and it closes when the merge is over.
+    std::fs::remove_file(repo.dir.join("a.txt")).unwrap();
+    app.refresh();
+    app.click("Resolved conflicts (2)…");
+    app.click("Select all");
+    repo.git(&["checkout", "-q", "-m", "--", "b.txt"]);
+    app.refresh();
+    assert!(!app.has(At::Middle, "b.txt") && !app.has(At::Middle, "Select all"));
+    repo.git(&["merge", "--abort"]);
+    app.refresh();
+    app.sees_not("Pick the files you want to resolve again.");
+    assert_eq!(repo.status(), "");
+}
+
+#[test]
 fn an_unsaved_resolution_is_not_lost_without_asking() {
     let home = Home::new();
     let repo = conflicting("unsaved");

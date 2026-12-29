@@ -142,6 +142,9 @@ pub enum Op {
     Unstage(Vec<String>),
     UnstageAll,
     TakeSide { path: String, ours: bool },
+    /// Puts files that were already resolved back into conflict; what they hold now is lost. Refused unless all of them
+    /// are still as in the snapshot.
+    ReopenConflicts(Vec<crate::ResolvedConflict>),
     /// Apply a partial patch: `cached` to the index, `reverse` to take it back (unstage/discard).
     ApplyPatch { patch: String, cached: bool, reverse: bool },
     /// Writes these commits (oldest first) to the file `to`; the repository stays as it is.
@@ -471,6 +474,7 @@ pub fn run_op(repo: &Path, env: &GitEnv, op: &Op) -> Result<String, OpError> {
             files(&["checkout", if *ours { "--ours" } else { "--theirs" }, "--", path])?;
             files(&["add", "--", path])
         }
+        Op::ReopenConflicts(files) => crate::reopen_conflict::reopen_conflicts(repo, env, files),
         Op::ApplyPatch { patch, cached, reverse } => {
             let mut args = vec!["apply", "--recount", "--whitespace=nowarn"];
             if *cached {

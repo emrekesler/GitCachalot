@@ -188,7 +188,8 @@ fn line_numbers(ui: &egui::Ui, galley: &Galley, origin: Pos2, before: usize) -> 
 /// Checkbox and content of one side; `true` if the checkbox changed.
 /// `before`: number of lines before the conflict in this side's file.
 fn side(ui: &mut egui::Ui, picked: &mut bool, side: &str, label: &str, text: &str, before: usize, bg: Color32) -> bool {
-    let title = if label.is_empty() { side.to_owned() } else { format!("{side}: {label}") };
+    // A conflict that was brought back has only the names of the sides as labels.
+    let title = if label.is_empty() || label == side { side.to_owned() } else { format!("{side}: {label}") };
     let changed = ui.checkbox(picked, RichText::new(title).strong()).changed();
     let stroke = Stroke::new(1.5, if *picked { theme::c().accent } else { theme::c().border });
     let left = if text.is_empty() { 6 } else { gutter(before + text.lines().count()) };
