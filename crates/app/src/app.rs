@@ -569,6 +569,12 @@ impl GcApp {
         app
     }
 
+    /// This repository changed while another tab was in front.
+    #[cfg(test)]
+    pub fn changed_behind(&self, name: &str) -> bool {
+        self.tabs.iter().any(|t| t.name() == name && t.stale)
+    }
+
     /// Nothing is running in the background that would still change the screen.
     #[cfg(test)]
     pub fn idle(&self) -> bool {
@@ -1103,7 +1109,15 @@ impl GcApp {
         if self.active >= i && self.active > 0 {
             self.active -= 1;
         }
+        self.refresh_stale(ctx);
         self.save_tabs();
+    }
+
+    /// The tab in front was just brought there: refreshes it if its repository changed in the meantime.
+    fn refresh_stale(&mut self, ctx: &egui::Context) {
+        if !self.start_active && self.tabs.get(self.active).is_some_and(|t| t.stale) {
+            self.reload(ctx, self.active);
+        }
     }
 
     /// A removed worktree: close its tab and drop it from "Recent".
@@ -1141,9 +1155,7 @@ impl GcApp {
     fn ask_about_conflict(&mut self, ctx: &egui::Context, i: usize, next: Action) {
         let Some(path) = self.tabs[i].conflict.as_ref().map(|c| c.path.clone()) else { return };
         (self.settings, self.start_active, self.active) = (None, false, i);
-        if self.tabs[i].stale {
-            self.reload(ctx, i);
-        }
+        self.refresh_stale(ctx);
         self.dialog = Some((self.tabs[i].id, Dialog::LeaveConflict { path, next: Some(Box::new(next)) }));
     }
 
@@ -2246,7 +2258,8 @@ impl GcApp {
                         if r.clicked() {
                             show_start = true;
                         }
-                        if x && !self.tabs.is_empty() {
+                        // The only tab stays.
+                        if (x || r.middle_clicked()) && !self.tabs.is_empty() {
                             close_start = true;
                         }
                     }
@@ -2302,9 +2315,7 @@ impl GcApp {
         if let Some(i) = activate {
             self.active = i;
             self.start_active = false;
-            if self.tabs[i].stale {
-                self.reload(ctx, i);
-            }
+            self.refresh_stale(ctx);
             self.save_tabs();
         }
         if show_start {
@@ -2312,6 +2323,7 @@ impl GcApp {
         }
         if close_start {
             (self.start_open, self.start_active) = (false, false);
+            self.refresh_stale(ctx);
         }
         if new_tab {
             (self.start_open, self.start_active, self.start_focus) = (true, true, true);
@@ -4262,7 +4274,8 @@ fn tab_widget(ui: &mut egui::Ui, label: &str, icon: &str, selected: bool, max_w:
             p.rect_filled(close_rect, 3.0, theme::c().toolbar_hover);
         }
         p.text(close_rect.center(), egui::Align2::CENTER_CENTER, icons::X, egui::FontId::proportional(12.0), color);
-        close = cr.clicked();
+        // It covers the tab, which doesn't get the middle click then.
+        close = cr.clicked() || cr.middle_clicked();
     }
     (resp, close)
 }

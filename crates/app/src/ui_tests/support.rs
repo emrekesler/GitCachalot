@@ -439,6 +439,13 @@ impl App {
         self.settle();
     }
 
+    #[track_caller]
+    pub fn middle_click(&mut self, at: At, text: &str) {
+        let pos = self.item(at, text).rect.center();
+        self.button(pos, egui::PointerButton::Middle, Modifiers::NONE);
+        self.settle();
+    }
+
     /// Opens the right-click menu of something and picks from it; more than one entry goes through submenus.
     #[track_caller]
     pub fn menu(&mut self, at: At, text: &str, entries: &[&str]) {

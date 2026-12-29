@@ -726,6 +726,21 @@ fn closing_a_tab_asks_about_an_unsaved_resolution() {
 }
 
 #[test]
+fn the_middle_button_asks_about_an_unsaved_resolution_too() {
+    let home = Home::new();
+    let (repo, second) = (conflicting("middle-conflict"), Repo::new("second"));
+    let mut app = home.open(&[&repo, &second]);
+    resolving(&mut app);
+    app.middle_click(At::Toolbar, "middle-conflict");
+    app.sees("Close without saving?");
+    app.click("Cancel");
+    app.sees("1/1 conflicts chosen");
+    app.middle_click(At::Toolbar, "middle-conflict");
+    app.click("Close without saving");
+    assert!(!app.has(At::Toolbar, "middle-conflict") && app.has(At::Toolbar, "second"));
+}
+
+#[test]
 fn switching_the_profile_asks_about_every_unsaved_resolution() {
     let home = Home::new();
     let (one, two) = (conflicting("one"), conflicting("two"));

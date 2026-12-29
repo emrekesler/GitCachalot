@@ -195,6 +195,75 @@ fn create_and_open_repositories() {
 }
 
 #[test]
+fn the_middle_button_closes_a_repository_tab() {
+    let home = Home::new();
+    let (web, api, docs) = (Repo::new("web"), Repo::new("api"), Repo::new("docs"));
+    api.commit("a.txt", "two\n", "Only in api");
+    let mut app = home.open(&[&web, &api, &docs]);
+    app.click_at(At::Toolbar, "api");
+    // One behind the active tab: what is open stays open.
+    app.middle_click(At::Toolbar, "web");
+    assert!(!app.has(At::Toolbar, "web") && app.has(At::Toolbar, "docs"));
+    assert!(app.has(At::Middle, "Only in api"));
+    // The active one, on its ×.
+    app.hover(At::Toolbar, "api");
+    app.middle_click(At::Toolbar, "Close: api");
+    assert!(!app.has(At::Toolbar, "api") && !app.has(At::Middle, "Only in api"));
+    assert!(app.has(At::Toolbar, "docs") && app.has(At::Middle, "First"));
+
+    let mut app = app.restart();
+    assert!(app.has(At::Toolbar, "docs") && !app.has(At::Toolbar, "web") && !app.has(At::Toolbar, "api"));
+    app.middle_click(At::Toolbar, "docs");
+    assert!(!app.has(At::Toolbar, "docs") && app.has(At::Toolbar, "New Tab"));
+    app.sees("Workspaces");
+    assert!([&web, &api, &docs].iter().all(|r| r.dir.join("a.txt").exists()));
+}
+
+#[test]
+fn the_middle_button_closes_the_new_tab() {
+    let home = Home::new();
+    let repo = Repo::new("web");
+    let mut app = home.open(&[&repo]);
+    app.click_at(At::Toolbar, "New tab");
+    assert!(!app.has(At::Middle, "First"));
+    app.middle_click(At::Toolbar, "New Tab");
+    assert!(!app.has(At::Toolbar, "New Tab") && app.has(At::Toolbar, "web") && app.has(At::Middle, "First"));
+
+    // From behind the repository, and on its ×.
+    app.click_at(At::Toolbar, "New tab");
+    app.click_at(At::Toolbar, "web");
+    app.hover(At::Toolbar, "New Tab");
+    app.middle_click(At::Toolbar, "Close: New Tab");
+    assert!(!app.has(At::Toolbar, "New Tab") && app.has(At::Middle, "First"));
+}
+
+#[test]
+fn the_middle_button_leaves_the_only_tab() {
+    let mut app = Home::new().open(&[]);
+    app.middle_click(At::Toolbar, "New Tab");
+    assert!(app.has(At::Toolbar, "New Tab"));
+    app.sees("No repos opened yet.");
+}
+
+#[test]
+fn closing_a_tab_shows_what_changed_behind_it() {
+    let home = Home::new();
+    let (web, api) = (Repo::new("web"), Repo::new("api"));
+    let mut app = home.open(&[&web, &api]);
+    app.click_at(At::Toolbar, "New tab");
+    web.commit("a.txt", "two\n", "Behind New Tab");
+    app.wait("the change to be noticed", |a| a.state().changed_behind("web"));
+    app.middle_click(At::Toolbar, "New Tab");
+    app.wait("the refresh", |a| a.has(At::Middle, "Behind New Tab"));
+
+    app.click_at(At::Toolbar, "api");
+    web.commit("a.txt", "three\n", "Behind api");
+    app.wait("the change to be noticed", |a| a.state().changed_behind("web"));
+    app.middle_click(At::Toolbar, "api");
+    app.wait("the refresh", |a| a.has(At::Middle, "Behind api"));
+}
+
+#[test]
 fn a_workspace_lists_the_repositories_in_its_folder() {
     let home = Home::new();
     let repo = Repo::new("web");
