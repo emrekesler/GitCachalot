@@ -195,7 +195,8 @@ pub enum Dialog {
     /// `folder: None` follows the branch name.
     AddWorktree { from: String, branch: String, must_create: bool, create: bool, name: String, folder: Option<String> },
     ConfirmRemoveWorktree { worktree: gc_git::Worktree, removal: gc_git::WorktreeRemoval },
-    StashFile { path: String, message: String },
+    /// `path`: only this file, staged and unstaged; without it everything that is staged.
+    Stash { path: Option<String>, message: String },
     /// A discard that can't be undone; `what` is shown to the user.
     ConfirmDiscard { what: String, op: Op },
     Untrack(Untrack),
@@ -3028,16 +3029,23 @@ impl GcApp {
                         Foot::None => {}
                     }
                 }
-                Dialog::StashFile { path, message } => {
-                    dialog::head(ui, icons::TRAY_ARROW_DOWN, tr("Stash file"), Some(path));
+                Dialog::Stash { path, message } => {
+                    let (title, note) = match path {
+                        Some(_) => (tr("Stash file"), tr("Staged and unstaged changes of this file move to a stash; other files stay as they are.")),
+                        None => (tr("Stash staged changes"), tr("Only the staged changes move to a stash; unstaged changes and untracked files stay as they are.")),
+                    };
+                    dialog::head(ui, icons::TRAY_ARROW_DOWN, title, path.as_deref());
                     ui.add(TextEdit::singleline(message).hint_text(tr("Message (optional)")).desired_width(f32::INFINITY))
                         .request_focus();
                     ui.add_space(4.0);
-                    ui.label(RichText::new(tr("Staged and unstaged changes of this file move to a stash; other files stay as they are.")).color(theme::c().text_dim));
+                    ui.label(RichText::new(note).color(theme::c().text_dim));
                     match dialog::foot(ui, &[(tr("Stash"), Kind::Primary, true)], true) {
                         Foot::Pick(_) => {
                             let message = Some(message.trim().to_owned()).filter(|m| !m.is_empty());
-                            actions.push(Action::Op(Op::StashFile { path: path.clone(), message }));
+                            actions.push(Action::Op(match path {
+                                Some(path) => Op::StashFile { path: path.clone(), message },
+                                None => Op::StashStaged { message },
+                            }));
                             keep = false;
                         }
                         Foot::Cancel => keep = false,
@@ -4119,7 +4127,7 @@ fn op_label(op: &Op) -> String {
         Op::MoveToNewBranch { name, .. } => tf!("Move commits to {name}", name),
         Op::Ignore { pattern, .. } => tf!("Add {pattern} to .gitignore", pattern),
         Op::Untrack { path, .. } => tf!("Stop tracking {path}", path),
-        Op::StashPush(_) | Op::StashFile { .. } => tr("Stash").into(),
+        Op::StashPush(_) | Op::StashFile { .. } | Op::StashStaged { .. } => tr("Stash").into(),
         Op::StashApply(i, _) => tf!("Stash apply #{i}", i),
         Op::StashPop(i, _) => tf!("Stash pop #{i}", i),
         Op::StashDrop(i, _) => tf!("Stash drop #{i}", i),

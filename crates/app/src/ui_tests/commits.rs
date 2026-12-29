@@ -818,6 +818,62 @@ fn stashes() {
 }
 
 #[test]
+fn stash_only_what_is_staged() {
+    const MENU: &str = "Stash staged changes…";
+    let home = Home::new();
+    let repo = Repo::new("stash-staged");
+    repo.commit("a.txt", "1\n2\n3\n4\n5\n", "Second");
+    repo.write("a.txt", "staged\n2\n3\n4\n5\n");
+    repo.write("new.txt", "new\n");
+    repo.git(&["add", "-A"]);
+    repo.write("a.txt", "staged\n2\n3\n4\nunstaged\n");
+    let mut app = home.open(&[&repo]);
+
+    app.menu(At::Panel, "Staged Files (2)", &[MENU]);
+    app.sees("unstaged changes and untracked files stay as they are");
+    app.click_at(At::Middle, "Cancel");
+    assert_eq!((repo.status(), repo.git(&["stash", "list"])), ("MM a.txt\nA  new.txt".into(), String::new()));
+
+    app.menu(At::Panel, "Staged Files (2)", &[MENU]);
+    app.type_text("half done");
+    app.click_at(At::Middle, "Stash");
+    app.done("Stash done");
+    assert_eq!((repo.status(), repo.read("a.txt")), (" M a.txt".into(), "1\n2\n3\n4\nunstaged\n".into()));
+    assert!(repo.git(&["stash", "list"]).ends_with("On main: half done"));
+
+    // Nothing is staged any more.
+    app.menu(At::Panel, "Staged Files (0)", &[]);
+    app.sees_not(MENU);
+    app.menu(At::Middle, "// Changes", &[]);
+    app.sees("Stash changes");
+    app.sees_not(MENU);
+}
+
+#[test]
+fn stash_of_staged_changes_is_refused_if_unstaged_ones_overlap() {
+    const MENU: &str = "Stash staged changes…";
+    let home = Home::new();
+    let repo = Repo::new("stash-overlap");
+    repo.write("a.txt", "staged\n");
+    repo.write("b.txt", "b\n");
+    repo.git(&["add", "-A"]);
+    repo.write("a.txt", "edited again\n");
+    let mut app = home.open(&[&repo]);
+    // The filter hides files that would be stashed too.
+    app.fill(At::Panel, 0, "b.txt");
+    app.menu(At::Panel, "Staged Files (1/2)", &[]);
+    app.sees_not(MENU);
+    app.fill(At::Panel, 0, "");
+
+    app.menu(At::Middle, "// Changes", &[MENU]);
+    app.click_at(At::Middle, "Stash");
+    app.failed("unstaged changes that can't be separated from the staged ones");
+    app.sees("a.txt");
+    assert_eq!((repo.status(), repo.read("a.txt")), ("MM a.txt\nA  b.txt".into(), "edited again\n".into()));
+    assert_eq!(repo.git(&["stash", "list"]), "");
+}
+
+#[test]
 fn branch_from_a_stash() {
     const MENU: &str = "Create branch from stash…";
     let home = Home::new();

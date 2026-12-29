@@ -179,6 +179,8 @@ pub enum Op {
     StashPush(Option<String>),
     /// Stashes the changes (staged and unstaged) of this file only.
     StashFile { path: String, message: Option<String> },
+    /// Stashes only what is staged.
+    StashStaged { message: Option<String> },
     /// The stash keeps its place in the list. `index` and `id`: as in `StashApply`.
     RenameStash { index: usize, id: Oid, name: String },
     /// (index, commit): refused if the position in the list has shifted (a stash was added/dropped from outside).
@@ -528,6 +530,7 @@ pub fn run_op(repo: &Path, env: &GitEnv, op: &Op) -> Result<String, OpError> {
         }
         Op::DiscardAll { backup } => crate::discard::discard_all(repo, env, backup.as_deref()),
         Op::StashFile { path, message } => crate::stash::push_file(repo, env, path, message.as_deref()),
+        Op::StashStaged { message } => crate::stash_staged::push_staged(repo, env, message.as_deref()),
         Op::RenameStash { index, id, name } => crate::rename_stash::rename_stash(repo, *index, *id, name),
         Op::StashApply(i, id) => git(&["stash", "apply", &stash(i, id)?]),
         Op::StashPop(i, id) => git(&["stash", "pop", &stash(i, id)?]),

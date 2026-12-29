@@ -34,6 +34,7 @@ mod snapshot;
 mod merge_preview;
 mod stash;
 mod stash_branch;
+mod stash_staged;
 mod sync;
 mod tag_details;
 mod text_search;

@@ -195,6 +195,10 @@ fn wip(ui: &mut egui::Ui, st: &mut TabUi, snap: &RepoSnapshot, open: Open, profi
             if r.clicked() && !filtering {
                 st.toggle(&skey);
             }
+            // It would also stash the files the filter hides.
+            if key == "s" && !filtering && crate::graph_view::can_stash_staged(snap) {
+                r.context_menu(|ui| crate::graph_view::stash_staged_item(ui, actions));
+            }
             if let Some(text) = text {
                 let btn_rect = Rect::from_min_size(r.rect.right_top() + vec2(-8.0 - width, 4.0), vec2(width, 24.0));
                 // A button drawn in a fixed rectangle, outside the layout: an egui button changed size on hover and
@@ -628,7 +632,7 @@ fn file_row(
             item(ui, t("Open file"), Action::OpenFile(f.path.clone()));
         }
         if stage.is_some() && f.change != Change::Conflicted {
-            let dialog = Dialog::StashFile { path: f.path.clone(), message: String::new() };
+            let dialog = Dialog::Stash { path: Some(f.path.clone()), message: String::new() };
             item(ui, t("Stash file…"), Action::Dialog(dialog));
         }
         if stage == Some(true) && f.change != Change::Conflicted {
