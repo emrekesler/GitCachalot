@@ -9,7 +9,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Weak};
 
 use eframe::egui::{self, vec2, Align, Color32, Frame, Layout, Margin, RichText, Sense, TextEdit};
-use gc_git::{short, CommitDetails, DiffSource, FileDiff, GitEnv, Oid, Op, OpError, RefKind, RepoOp, RepoSnapshot, ResetMode, TodoAction, TodoItem};
+use gc_git::{short, BranchUpdates, CommitDetails, DiffSource, FileDiff, GitEnv, Oid, Op, OpError, RefKind, RepoOp, RepoSnapshot, ResetMode, TodoAction, TodoItem};
 
 use crate::change_author::ChangeAuthor;
 use crate::clone_picker::{self, ClonePicker};
@@ -34,6 +34,7 @@ use crate::start_page::{self, StartAction, StartCtx, WsView};
 use crate::switch_branch::{self, SwitchBranch};
 use crate::untrack::Untrack;
 use crate::update;
+use crate::update_branches;
 use crate::upstream::{self, UpstreamDialog};
 use crate::workspace::{self, RepoInfo};
 use crate::hook_rejected::HookRejected;
@@ -1627,11 +1628,13 @@ impl GcApp {
                     self.tabs[i].overlay = None;
                     let before = self.tabs[i].before.take();
                     let fetched = match &op {
-                        Op::Fetch => self.tabs[i].remote_names(),
+                        Op::Fetch | Op::UpdateBranches => self.tabs[i].remote_names(),
                         Op::FetchRemote(name) => vec![name.clone()],
                         _ => Vec::new(),
                     };
-                    let error = result.as_ref().err().map(|e| e.message.as_str());
+                    let updates = result.as_ref().ok().filter(|_| matches!(op, Op::UpdateBranches)).map(|out| BranchUpdates::parse(out));
+                    let partial = updates.as_ref().filter(|u| !u.fetch_error.is_empty()).map(|u| u.fetch_error.join("\n"));
+                    let error = result.as_ref().err().map(|e| e.message.as_str()).or(partial.as_deref());
                     self.tabs[i].remote_status.record(&fetched, error, chrono::Utc::now().timestamp());
                     // It stays open while git works, and after a failure, so that the message isn't lost.
                     if matches!(op, Op::SquashMerge { .. }) && result.is_ok() && matches!(&self.dialog, Some((id, Dialog::SquashMerge(_))) if *id == tab) {
@@ -1641,7 +1644,7 @@ impl GcApp {
                         Ok(_) => {
                             let t = &mut self.tabs[i];
                             // The connection works again, or the address was corrected: check the failed remotes now.
-                            if t.snap.as_deref().is_some_and(|s| t.remote_status.failing(&s.remotes).is_some()) && (op.network() || matches!(op, Op::EditRemote { .. })) {
+                            if partial.is_none() && t.snap.as_deref().is_some_and(|s| t.remote_status.failing(&s.remotes).is_some()) && (op.network() || matches!(op, Op::EditRemote { .. })) {
                                 t.last_fetch = None;
                             }
                             // Their conflicts are gone; a resolution still open could only be saved over the restored file.
@@ -1662,7 +1665,10 @@ impl GcApp {
                                 t.undo.push(UndoEntry { label: op_label(&op), before, after, soft: op.soft_undo(), rename });
                                 t.redo.clear();
                             }
-                            self.status = Some((tf!("{op} done", op = op_label(&op)), false));
+                            match &updates {
+                                Some(updates) => (self.status, self.notice) = update_branches::report(updates),
+                                None => self.status = Some((tf!("{op} done", op = op_label(&op)), false)),
+                            }
                             match &op {
                                 // Refresh the left panel, then open the new worktree in its own tab.
                                 Op::AddWorktree { path, .. } => {
@@ -1715,7 +1721,7 @@ impl GcApp {
                             self.status = Some((format!("{}\n{why}", tf!("{op} failed", op = op_label(&op))), true));
                         }
                     }
-                    if matches!(op, Op::Fetch | Op::FetchRemote(_) | Op::Pull { .. } | Op::Push { .. } | Op::UpdateBranch(_) | Op::PushBranch(_) | Op::PushUpTo { .. } | Op::DeleteRemoteBranch { .. }) {
+                    if matches!(op, Op::Fetch | Op::FetchRemote(_) | Op::Pull { .. } | Op::Push { .. } | Op::UpdateBranch(_) | Op::UpdateBranches | Op::PushBranch(_) | Op::PushUpTo { .. } | Op::DeleteRemoteBranch { .. }) {
                         self.load_prs(ctx, i);
                     }
                     self.reload(ctx, i);
@@ -2421,6 +2427,9 @@ impl GcApp {
                                 actions.push(Action::Op(op));
                                 ui.close();
                             }
+                        }
+                        if let Some(snap) = snap {
+                            sidebar::update_branches_item(ui, snap, actions);
                         }
                     });
                 });
@@ -4006,6 +4015,7 @@ fn op_label(op: &Op) -> String {
         Op::Push { force: true, .. } => tr("Force push").into(),
         Op::Push { .. } => tr("Push").into(),
         Op::UpdateBranch(name) => tf!("Pull {branch}", branch = name),
+        Op::UpdateBranches => tr("Update all other branches").into(),
         Op::PushBranch(name) => tf!("Push {branch}", branch = name),
         Op::PushUpTo { id, .. } => tf!("Push up to {sha}", sha = short(*id)),
         Op::Checkout(b) | Op::CheckoutRemote(b) | Op::CheckoutPullRequest { branch: b, .. } => tf!("Checkout {branch}", branch = b),

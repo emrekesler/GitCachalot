@@ -81,6 +81,94 @@ fn update_and_push_a_branch_without_checking_it_out() {
 }
 
 #[test]
+fn update_all_other_branches() {
+    let home = Home::new();
+    let repo = Repo::new("all").with_origin();
+    for name in ["dev", "release", "mine"] {
+        repo.git(&["branch", name]);
+        repo.git(&["push", "-q", "-u", "origin", name]);
+    }
+    let colleague = repo.colleague();
+    let theirs = |name: &str| {
+        colleague.git(&["switch", "-q", name]);
+        colleague.commit(&format!("{name}.txt"), &colleague.sha("HEAD"), &format!("Theirs on {name}"));
+        colleague.git(&["push", "-q"]);
+    };
+    theirs("dev");
+    theirs("release");
+    repo.write("a.txt", "changed\n");
+    let before = repo.sha("dev");
+    let mut app = home.open(&[&repo]);
+
+    // Closing the menu without choosing changes nothing.
+    app.menu(At::Sidebar, "LOCAL", &[]);
+    app.sees("Update all other branches");
+    app.key(Modifiers::NONE, Key::Escape);
+    app.sees_not("Update all other branches");
+    assert_eq!(repo.sha("dev"), before);
+
+    app.menu(At::Sidebar, "LOCAL", &["Update all other branches"]);
+    app.done("Branches updated: dev, release");
+    assert_eq!(repo.log("dev"), ["Theirs on dev", "First"]);
+    assert_eq!(repo.log("release"), ["Theirs on release", "First"]);
+    assert_eq!((repo.head().as_str(), repo.read("a.txt").as_str()), ("main", "changed\n"));
+    app.undo();
+    assert_eq!((repo.sha("dev"), repo.sha("release")), (before.clone(), before.clone()));
+    app.redo();
+    assert_ne!(repo.sha("dev"), before);
+    app.menu(At::Sidebar, "LOCAL", &["Update all other branches"]);
+    app.done("There was nothing to update");
+
+    // What it leaves alone is named: a branch with commits on both sides, and the one in use.
+    repo.git(&["stash", "-q"]);
+    repo.git(&["switch", "-q", "mine"]);
+    repo.commit("m.txt", "m\n", "Mine");
+    repo.git(&["switch", "-q", "main"]);
+    let mine = repo.sha("mine");
+    for name in ["main", "mine"] {
+        theirs(name);
+    }
+    app.refresh();
+    app.wait_out_notification();
+    app.menu(At::Sidebar, "LOCAL", &["Update all other branches"]);
+    app.sees("No branch was updated");
+    app.sees("Behind but checked out, use Pull there: main");
+    app.sees("Diverged from their upstream, check them out to merge or rebase: mine");
+    assert_eq!((repo.sha("mine"), repo.log("main")), (mine, vec!["First".to_owned()]));
+
+    // A remote that is down is reported, and the branches of the others still move.
+    theirs("dev");
+    repo.git(&["remote", "add", "broken", repo.dir.with_extension("nowhere").to_str().unwrap()]);
+    app.refresh();
+    app.menu(At::Sidebar, "LOCAL", &["Update all other branches"]);
+    app.failed("Branches updated: dev");
+    app.sees("Some remotes couldn't be fetched");
+    assert_eq!(repo.sha("dev"), repo.sha("origin/dev"));
+}
+
+#[test]
+fn updating_all_branches_is_only_offered_where_it_works() {
+    let home = Home::new();
+    let repo = Repo::new("offer").with_origin();
+    repo.git(&["branch", "local-only"]);
+    let mut app = home.open(&[&repo]);
+    app.menu(At::Sidebar, "LOCAL", &[]);
+    app.sees("Clean up branches…");
+    app.sees_not("Update all other branches");
+    app.key(Modifiers::NONE, Key::Escape);
+
+    // During a merge it is shown but can't be used.
+    repo.git(&["switch", "-qc", "topic"]);
+    repo.commit("a.txt", "topic\n", "Topic");
+    repo.git(&["switch", "-qc", "clash", "main"]);
+    repo.commit("a.txt", "clash\n", "Clash");
+    assert!(repo.try_git(&["merge", "topic"]).is_err());
+    app.refresh();
+    app.menu(At::Sidebar, "LOCAL", &[]);
+    assert!(!app.item(At::Any, "Update all other branches").enabled);
+}
+
+#[test]
 fn choose_and_remove_an_upstream() {
     let home = Home::new();
     let repo = Repo::new("upstream").with_origin();

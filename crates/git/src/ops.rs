@@ -77,6 +77,9 @@ pub enum Op {
     Push { force: bool, set_upstream: Option<(String, String)> },
     /// Fast-forwards a local branch that isn't checked out to its upstream.
     UpdateBranch(String),
+    /// Fetches and fast-forwards every local branch that isn't checked out. The output is read with
+    /// `BranchUpdates::parse`.
+    UpdateBranches,
     /// Pushes a local branch that isn't checked out; never forces.
     PushBranch(String),
     /// Pushes a local branch only up to its commit `id`; never forces.
@@ -251,6 +254,7 @@ impl Op {
                 | Op::InteractiveRebase { .. }
                 | Op::Pull { .. }
                 | Op::UpdateBranch(_)
+                | Op::UpdateBranches
                 | Op::CherryPick(_)
                 | Op::Revert(_)
                 | Op::RevertMerge { .. }
@@ -312,7 +316,7 @@ fn restore(repo: &Path, env: &GitEnv, to: &RefState, soft: bool) -> Result<Strin
 
 impl Op {
     pub fn network(&self) -> bool {
-        matches!(self, Op::CheckoutPullRequest { .. } | Op::Fetch | Op::FetchRemote(_) | Op::Pull { .. } | Op::Push { .. } | Op::UpdateBranch(_) | Op::PushBranch(_) | Op::PushUpTo { .. } | Op::PushTag { .. } | Op::DeleteTag { remote: Some(_), .. } | Op::DeleteRemoteBranch { .. })
+        matches!(self, Op::CheckoutPullRequest { .. } | Op::Fetch | Op::FetchRemote(_) | Op::Pull { .. } | Op::Push { .. } | Op::UpdateBranch(_) | Op::UpdateBranches | Op::PushBranch(_) | Op::PushUpTo { .. } | Op::PushTag { .. } | Op::DeleteTag { remote: Some(_), .. } | Op::DeleteRemoteBranch { .. })
     }
 }
 
@@ -370,6 +374,7 @@ pub fn run_op(repo: &Path, env: &GitEnv, op: &Op) -> Result<String, OpError> {
             git(&args)
         }
         Op::UpdateBranch(b) => crate::sync::update_branch(repo, env, b),
+        Op::UpdateBranches => crate::update_branches::update_branches(repo, env),
         Op::PushBranch(b) => crate::sync::push_branch(repo, env, b),
         Op::PushUpTo { branch, id } => crate::sync::push_up_to(repo, env, branch, *id),
         Op::Checkout(b) => switch(repo, env, &[b]),

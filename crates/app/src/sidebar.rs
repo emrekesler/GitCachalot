@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use eframe::egui::{self, vec2, RichText, ScrollArea, Stroke, TextEdit};
-use gc_git::{Branch, Oid, Op, RefKind, RepoSnapshot};
+use gc_git::{Branch, Oid, Op, RefKind, RepoOp, RepoSnapshot};
 
 use crate::app::{branch_dnd, Action, Dialog, DragBranch, DragSection, TabUi, TAGS_SECTION};
 use crate::compare;
@@ -177,6 +177,7 @@ pub fn show(ui: &mut egui::Ui, snap: &RepoSnapshot, prs: &[PullRequest], prs_err
         }
         if matches!(sec, Sec::Local) {
             header.context_menu(|ui| {
+                update_branches_item(ui, snap, actions);
                 cleanup_item(ui, snap, actions);
                 lost_commits_item(ui, actions);
                 patch::open_item(ui, actions);
@@ -554,6 +555,21 @@ fn section_header(ui: &mut egui::Ui, st: &mut TabUi, key: &str, icon: &str, titl
         st.toggle(key);
     }
     r
+}
+
+/// Only offered if a branch other than the checked-out one follows a remote branch.
+pub fn update_branches_item(ui: &mut egui::Ui, snap: &RepoSnapshot, actions: &mut Vec<Action>) {
+    if snap.remotes.is_empty() || !snap.branches.iter().any(|b| b.remote.is_none() && !b.is_head && b.upstream.is_some()) {
+        return;
+    }
+    let button = ui
+        .add_enabled(snap.op == RepoOp::None, egui::Button::new(t("Update all other branches")))
+        .on_hover_text(t("Fetches, then fast-forwards every local branch that is only behind. The checked-out branch and your files stay as they are."))
+        .on_disabled_hover_text(t("Resolve the conflicts or finish the operation in progress first."));
+    if button.clicked() {
+        actions.push(Action::Op(Op::UpdateBranches));
+        ui.close();
+    }
 }
 
 fn cleanup_item(ui: &mut egui::Ui, snap: &RepoSnapshot, actions: &mut Vec<Action>) {

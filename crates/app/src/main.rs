@@ -45,6 +45,7 @@ mod theme;
 mod ui_tests;
 mod untrack;
 mod update;
+mod update_branches;
 mod upstream;
 mod welcome;
 mod workspace;
