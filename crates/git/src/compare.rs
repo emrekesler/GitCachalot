@@ -146,4 +146,54 @@ mod tests {
         assert!(ids(None).is_empty());
         assert_eq!(crate::blame(&f.dir, "only-x.txt", Some(tip)).unwrap()[0].id, tip);
     }
+
+    fn was(commit: Oid, path: &str, line: usize) -> Option<crate::VersionBefore> {
+        Some(crate::VersionBefore { commit, path: path.into(), line })
+    }
+
+    #[test]
+    fn blame_steps_back_to_the_version_before_a_commit() {
+        let f = Fixture::new("blame-before");
+        let numbered = |change: &str| (1..=20).map(|i| if i == 10 { format!("{change}\n") } else { format!("line {i}\n") }).collect::<String>();
+        let first = f.commit("[old] ş.txt", &numbered("ten"));
+        let second = f.commit("[old] ş.txt", &numbered("TEN"));
+        std::fs::rename(f.dir.join("[old] ş.txt"), f.dir.join("new.txt")).unwrap();
+        let renamed = f.commit("new.txt", &numbered("Ten!"));
+        // Two lines on top move everything down.
+        let last = f.commit("new.txt", &format!("a\nb\n{}", numbered("Ten!")));
+
+        let lines = crate::blame(&f.dir, "new.txt", None).unwrap();
+        let ten = &lines[11];
+        assert_eq!((ten.id, &*ten.path, ten.line, ten.root), (renamed, "new.txt", 10, false));
+        assert!(ten.message.starts_with("new.txt: line 1\nline 2"), "the whole message: {}", ten.message);
+        assert_eq!((lines[0].id, lines[1].line), (last, 2));
+
+        let before = crate::version_before(&f.dir, ten.id, &ten.path, ten.line).unwrap();
+        assert_eq!(before, was(second, "[old] ş.txt", 10), "through the rename");
+        let lines = crate::blame(&f.dir, "[old] ş.txt", Some(second)).unwrap();
+        assert_eq!((lines[9].id, lines[9].text.as_str()), (second, "TEN"));
+        assert_eq!(crate::version_before(&f.dir, second, "[old] ş.txt", 10).unwrap(), was(first, "[old] ş.txt", 10));
+        assert!(crate::blame(&f.dir, "[old] ş.txt", Some(first)).unwrap().iter().all(|l| l.root));
+
+        // Nothing came before: the first commit, and one that adds the file.
+        assert_eq!(crate::version_before(&f.dir, first, "[old] ş.txt", 1).unwrap(), None);
+        let added = f.commit("other.txt", "something else entirely");
+        assert_eq!(crate::version_before(&f.dir, added, "other.txt", 1).unwrap(), None);
+    }
+
+    #[test]
+    fn the_version_before_a_merge_is_the_parent_that_has_the_file() {
+        let f = Fixture::new("blame-merge");
+        let root = f.commit("a.txt", "1");
+        f.branch("x", root);
+        let side = f.commit("x.txt", "x");
+        f.branch("base", root);
+        let base = f.commit("a.txt", "2");
+        let repo = Repository::open(&f.dir).unwrap();
+        let sig = git2::Signature::now("t", "t@example.com").unwrap();
+        let (base, side) = (repo.find_commit(base).unwrap(), repo.find_commit(side).unwrap());
+        let merge = repo.commit(None, &sig, &sig, "merge", &side.tree().unwrap(), &[&base, &side]).unwrap();
+        assert_eq!(crate::version_before(&f.dir, merge, "a.txt", 1).unwrap(), was(base.id(), "a.txt", 1));
+        assert_eq!(crate::version_before(&f.dir, merge, "x.txt", 1).unwrap(), was(side.id(), "x.txt", 1));
+    }
 }

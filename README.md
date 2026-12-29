@@ -98,6 +98,7 @@ Open a file from the selected commit to compare both versions side by side. Here
 - **Filter changed files** — type part of a name to find a file among many changes, and stage or unstage just the ones shown.
 - **Stage by folder** — stage, unstage or discard everything in a folder from the file tree.
 - **Diff viewer** — split and inline views, syntax highlighting, full-file view, an ignore-whitespace toggle, blame and file history.
+- **Blame, step by step** — point at a line to read why it was changed, click to go to that commit, or see the blame as it was before it, also through a rename.
 - **Image diff** — see the old and the new version of a changed PNG, JPEG, BMP or ICO file, with their dimensions and file sizes.
 - **Find in a diff** — `Ctrl+F` (`⌘F` on macOS) in an open diff or blame marks every match and jumps between them.
 - **Undo / redo** for commits, checkouts, merges, rebases and branch deletions.

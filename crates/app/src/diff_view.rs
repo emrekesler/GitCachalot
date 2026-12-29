@@ -6,7 +6,7 @@ use std::ops::Range;
 
 use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, FontId, Frame, Layout, Margin, Painter, Rect, RichText, Sense, Stroke};
-use gc_git::{partial_patch, short, split_rows, BlameLine, DiffSource, FileDiff, HistoryEntry, Line, LineKind, Op, SplitRow};
+use gc_git::{partial_patch, short, split_rows, DiffSource, FileDiff, HistoryEntry, Line, LineKind, Op, SplitRow};
 
 use crate::app::{Action, Dialog};
 use crate::commit_search;
@@ -16,6 +16,11 @@ use crate::i18n::t;
 use crate::image_diff;
 use crate::tf;
 use crate::theme;
+
+// All source files sit directly in src/; the translation test reads only that folder.
+#[path = "blame_view.rs"]
+mod blame_view;
+pub use blame_view::{read_blame, BlamePage};
 
 const ROW_H: f32 = 18.0;
 const GUTTER: f32 = 56.0;
@@ -42,7 +47,9 @@ pub struct DiffView {
     /// Why the history or blame couldn't be loaded, shown in place of it; choosing the view again retries.
     failed: Option<(Mode, String)>,
     hist_sel: Option<usize>,
-    blame: Option<(Vec<BlameLine>, Vec<Spans>)>,
+    blame: Option<BlamePage>,
+    /// Older versions gone to from the blame.
+    walk: blame_view::Walk,
     pub source: DiffSource,
     pub path: String,
     pub full_file: bool,
@@ -117,6 +124,7 @@ impl DiffView {
             failed: None,
             hist_sel: None,
             blame: None,
+            walk: Default::default(),
             source,
             path,
             full_file,
@@ -191,11 +199,6 @@ impl DiffView {
         self.origin.clone().unwrap_or_else(|| (self.source, self.path.clone()))
     }
 
-    pub fn set_blame(&mut self, b: (Vec<BlameLine>, Vec<Spans>)) {
-        self.blame = Some(b);
-        self.content_changed();
-    }
-
     pub fn set_failed(&mut self, mode: Mode, error: String) {
         self.failed = Some((mode, error));
     }
@@ -234,7 +237,7 @@ impl DiffView {
     /// Every line of the current view as (row, right column, text); see `Hit`.
     fn lines(&self) -> Box<dyn Iterator<Item = (usize, bool, &str)> + '_> {
         match (&self.blame, self.mode, self.split_view) {
-            (Some((lines, _)), Mode::Blame, _) => Box::new(lines.iter().enumerate().map(|(i, l)| (i, true, l.text.as_str()))),
+            (Some(page), Mode::Blame, _) => Box::new(page.lines.iter().enumerate().map(|(i, l)| (i, true, l.text.as_str()))),
             (None, Mode::Blame, _) => Box::new(std::iter::empty()),
             (_, _, true) => Box::new(self.split.iter().enumerate().flat_map(|(i, r)| {
                 let (a, b) = match r {
@@ -277,6 +280,7 @@ impl DiffView {
             self.origin = Some((self.source, self.path.clone()));
         }
         self.failed = None;
+        self.leave_blame();
         match mode {
             Mode::Diff => {
                 if let Some((s, p)) = self.origin.take() {
@@ -393,7 +397,7 @@ pub fn show(ui: &mut egui::Ui, dv: &mut DiffView, actions: &mut Vec<Action>) {
     dv.search_bar(ui);
 
     match dv.mode {
-        Mode::Blame => return blame_view(ui, dv),
+        Mode::Blame => return blame_view::show(ui, dv, actions),
         Mode::History => {
             egui::Panel::left("file_history")
                 .resizable(true)
@@ -778,57 +782,6 @@ fn history_list(ui: &mut egui::Ui, dv: &mut DiffView, actions: &mut Vec<Action>)
     }
 }
 
-/// The commit that last changed each line: author · date · sha at the start of a group, and a stripe in the commit's
-/// own color on the left.
-fn blame_view(ui: &mut egui::Ui, dv: &mut DiffView) {
-    const INFO_W: f32 = 300.0;
-    let jump = dv.reveal_match(ui);
-    let Some((lines, spans)) = &dv.blame else {
-        if dv.show_failed(ui) {
-            return;
-        }
-        ui.centered_and_justified(|ui| ui.spinner());
-        return;
-    };
-    ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-    let hscroll = dv.hscroll;
-    let mut area = egui::ScrollArea::vertical().id_salt(("blame", &dv.path)).auto_shrink(false);
-    if let Some(row) = jump {
-        area = area.vertical_scroll_offset((row as f32 * ROW_H - 80.0).max(0.0));
-    }
-    let search = dv.search.as_ref();
-    let mut visible = 0..0;
-    let out = area.show_rows(ui, ROW_H, lines.len(), |ui, range| {
-        visible = range.clone();
-        for i in range {
-            let l = &lines[i];
-            let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::hover());
-            crate::rows::name(&resp, &format!("{}: {}", l.author, l.text));
-            let p = ui.painter_at(rect);
-            let info = rect.with_max_x(rect.left() + INFO_W);
-            p.rect_filled(info, 0.0, theme::c().panel);
-            p.rect_filled(Rect::from_min_size(pos2(info.right() - 3.0, rect.top()), vec2(3.0, ROW_H)), 0.0, theme::lane(l.id.as_bytes()[0] as usize));
-            if l.first {
-                p.hline(rect.x_range(), rect.top(), Stroke::new(1.0, theme::c().border));
-                let meta = format!("{} · {}", l.author, theme::fmt_time(l.time));
-                let ip = p.with_clip_rect(info.shrink2(vec2(8.0, 0.0)).with_max_x(info.right() - 64.0));
-                ip.text(pos2(info.left() + 8.0, rect.center().y), Align2::LEFT_CENTER, meta, FontId::proportional(11.5), theme::c().text_dim);
-                p.text(pos2(info.right() - 10.0, rect.center().y), Align2::RIGHT_CENTER, short(l.id), FontId::monospace(11.0), theme::c().text_dim);
-            }
-            if resp.hovered() {
-                p.rect_filled(rect.with_min_x(info.right()), 0.0, theme::c().text.gamma_multiply(0.05));
-            }
-            let font = FontId::monospace(11.5);
-            p.text(pos2(info.right() + 44.0, rect.center().y), Align2::RIGHT_CENTER, (i + 1).to_string(), font, theme::c().text_dim);
-            code_text(&p, rect, info.right() + 56.0, &l.text, spans.get(i), hscroll, search.map(|s| (s, (i, true))));
-        }
-    });
-    let view = out.inner_rect;
-    dv.visible = visible;
-    dv.longest = lines.iter().map(|l| columns(&l.text)).max().unwrap_or(0);
-    horizontal_scroll(ui, dv, view, view.left() + INFO_W + 56.0);
-}
-
 fn paint_split(p: &Painter, rect: Rect, i: usize, row: &SplitRow, cx: &Ctx) {
     match row {
         SplitRow::Header(_, h) => paint_header(p, rect, h),
@@ -1066,14 +1019,18 @@ mod tests {
         ui.frame(&mut dv, vec![]);
         ui.frame(&mut dv, vec![Event::Text("needle".into())]);
         assert!(!dv.has_lines());
-        let line = |i: usize| BlameLine {
+        let line = |i: usize| gc_git::BlameLine {
             id: gc_git::Oid::ZERO_SHA1,
             author: "a".into(),
             time: 0,
             first: i == 0,
             text: if i == 120 { "a needle".into() } else { "x".into() },
+            path: "a.txt".into(),
+            line: i + 1,
+            message: "m".into(),
+            root: false,
         };
-        dv.set_blame(((0..200).map(line).collect(), Vec::new()));
+        dv.set_blame(BlamePage { path: "a.txt".into(), at: None, lines: (0..200).map(line).collect(), spans: Vec::new() });
         ui.frame(&mut dv, vec![]);
         ui.key(&mut dv, Key::Enter, Modifiers::NONE);
         assert!(dv.visible.contains(&120), "{:?}", dv.visible);

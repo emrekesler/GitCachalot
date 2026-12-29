@@ -1,6 +1,6 @@
 //! Staging, committing, changing history, conflicts and stashes.
 
-use eframe::egui::{Key, Modifiers};
+use eframe::egui::{vec2, Key, Modifiers};
 
 use super::support::{App, At, Home, Repo};
 
@@ -479,6 +479,104 @@ fn the_diff_viewer() {
     let mut app = app.restart();
     app.click_at(At::Panel, "long.txt");
     assert!(app.has(At::Middle, "LINE 16"));
+}
+
+#[test]
+fn blame_leads_to_the_commit_and_to_what_was_before_it() {
+    let home = Home::new();
+    let repo = Repo::new("blame");
+    let text = |line: &str| lines(200).replace("line 150\n", line);
+    repo.commit("old.txt", &text("forty\n"), "Write it");
+    repo.commit("old.txt", &text("FORTY\n"), "Shout\n\nBecause nobody listened.");
+    let shout = repo.sha("HEAD");
+    repo.git(&["mv", "old.txt", "new.txt"]);
+    repo.commit("new.txt", &format!("top\n{}", text("Forty!\n")), "Calm down");
+    let calm = repo.sha("HEAD");
+    let mut app = home.open(&[&repo]);
+    app.click_at(At::Panel, "new.txt");
+    app.click("Blame");
+    app.key(Modifiers::COMMAND, Key::F);
+    app.type_text("forty");
+    app.wait("the line", |a| a.has(At::Middle, "Tester: Forty!"));
+    let left = |app: &mut App, text: &str| app.item(At::Middle, text).rect.left_center() + vec2(40.0, 0.0);
+    let height = |app: &mut App, text: &str| app.item(At::Middle, text).rect.top();
+
+    // Closing the menu does nothing.
+    let pos = left(&mut app, "Tester: Forty!");
+    app.menu_pos(pos, &[]);
+    app.key(Modifiers::NONE, Key::Escape);
+    assert!(app.has(At::Middle, "Tester: Forty!") && !app.has(At::Any, "Back"));
+
+    // Through the rename, with the line where it was on screen.
+    let y = height(&mut app, "Tester: Forty!");
+    app.menu_pos(pos, &["Blame before this commit"]);
+    app.wait("the older version", |a| a.has(At::Middle, "Tester: FORTY"));
+    app.sees(&format!("old.txt  ·  Before {}: Calm down", &calm[..7]));
+    let moved = height(&mut app, "Tester: FORTY") - y;
+    assert!(moved.abs() < 1.0, "{moved}");
+    let pos = left(&mut app, "Tester: FORTY");
+    app.point_at(pos);
+    app.steps(10);
+    app.sees("Because nobody listened.");
+    app.menu_pos(pos, &["Copy SHA"]);
+    assert_eq!(app.copied(), shout);
+    app.menu_pos(pos, &["Blame before this commit"]);
+    app.wait("the first version", |a| a.has(At::Middle, "Tester: forty"));
+
+    // The commit that added the file: there is nothing before it, and the view stays.
+    let pos = left(&mut app, "Tester: forty");
+    app.menu_pos(pos, &["Blame before this commit"]);
+    app.wait("the answer", |a| a.state().status().is_some());
+    app.failed("old.txt didn't exist before");
+    assert!(app.has(At::Middle, "Tester: forty"));
+
+    app.click("Back");
+    assert!(app.has(At::Middle, "Tester: FORTY"));
+    // Another view of the file ends the walk.
+    app.click("File View");
+    app.click("Blame");
+    assert!(app.has(At::Middle, "Tester: Forty!") && !app.has(At::Any, "Back"));
+
+    let pos = left(&mut app, "Tester: Forty!");
+    app.menu_pos(pos, &["Blame before this commit"]);
+    app.wait("the older version", |a| a.has(At::Middle, "Tester: FORTY"));
+    // The code itself isn't a link; the column with the commit is.
+    let item = app.item(At::Middle, "Tester: FORTY");
+    app.click_pos(item.rect.center());
+    assert!(app.has(At::Middle, "Tester: FORTY"));
+    let pos = left(&mut app, "Tester: FORTY");
+    app.click_pos(pos);
+    assert!(app.has(At::Middle, "Calm down"), "the graph");
+    app.sees("Because nobody listened.");
+}
+
+#[test]
+fn blame_of_the_first_commit_and_of_a_stash() {
+    let home = Home::new();
+    let repo = Repo::new("blame-ends");
+    repo.write("a.txt", "one\nstashed\n");
+    repo.git(&["stash", "push", "-q", "-m", "Later"]);
+    let mut app = home.open(&[&repo]);
+    app.click_at(At::Sidebar, "STASHES");
+    if !app.has(At::Sidebar, "On main: Later") {
+        app.click_at(At::Sidebar, "STASHES");
+    }
+    app.click_at(At::Sidebar, "On main: Later");
+    app.click_at(At::Panel, "a.txt");
+    app.click("Blame");
+    app.wait("blame", |a| a.has(At::Middle, "Tester: stashed"));
+
+    let pos = app.item(At::Middle, "Tester: one").rect.left_center() + vec2(40.0, 0.0);
+    app.menu_pos(pos, &[]);
+    assert!(!app.item(At::Any, "Blame before this commit").enabled, "nothing came before the first commit");
+    app.key(Modifiers::NONE, Key::Escape);
+
+    // A stash isn't in the graph; its details are shown instead of an error.
+    let pos = app.item(At::Middle, "Tester: stashed").rect.left_center() + vec2(40.0, 0.0);
+    app.click_pos(pos);
+    assert!(app.has(At::Middle, "First"), "the graph");
+    assert!(app.state().status().is_none());
+    assert!(app.has(At::Panel, "a.txt"), "the files of the stash");
 }
 
 #[test]

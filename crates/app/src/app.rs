@@ -89,6 +89,9 @@ pub enum Action {
     LoadHistory,
     OpenUrl(String),
     LoadBlame,
+    /// Blame the file as it was before the commit that last changed a line; `path` and `line`
+    /// are where it is in that commit.
+    BlameBefore { commit: Oid, path: String, line: usize },
     /// Load the messages for the list below the commit box; `email` is the one the user commits with.
     LoadRecentMessages { email: String },
     LoadMore,
@@ -452,7 +455,9 @@ enum Msg {
     BitbucketAccount { id: String, email: String, token: String, result: Result<String, String> },
     Prs { tab: u64, generation: u64, result: Result<Vec<github::PullRequest>, String> },
     History { tab: u64, file: String, result: Result<Vec<gc_git::HistoryEntry>, String> },
-    Blame { tab: u64, file: String, result: Result<(Vec<gc_git::BlameLine>, Vec<crate::highlight::Spans>), String> },
+    Blame { tab: u64, file: String, result: Result<diff_view::BlamePage, String> },
+    /// The older version and the line there; `None`: the file didn't exist before the commit.
+    BlameBefore { tab: u64, commit: Oid, path: String, result: Result<Option<(diff_view::BlamePage, usize)>, String> },
     UntrackInfo { tab: u64, result: Result<gc_git::UntrackInfo, OpError> },
     /// An init finished; if it succeeded, the repository opens in a tab.
     RepoReady { path: PathBuf, result: Result<(), String> },
@@ -1913,6 +1918,17 @@ impl GcApp {
                         }
                     }
                 }
+                Msg::BlameBefore { tab, commit, path, result } => {
+                    let Some(i) = self.tab_index(tab) else { continue };
+                    let Some(dv) = self.tabs[i].diff.as_mut() else { continue };
+                    // Not if the user has gone elsewhere meanwhile.
+                    let Some(step) = dv.end_step(commit, &path) else { continue };
+                    match result {
+                        Ok(Some((page, line))) => dv.step_back(step, page, line),
+                        Ok(None) => self.status = Some((tf!("{path} didn't exist before {sha}", sha = short(commit), path), true)),
+                        Err(e) => self.status = Some((format!("{}\n{e}", tr("Couldn't load blame")), true)),
+                    }
+                }
                 Msg::Prs { tab, generation, result } => {
                     let Some(i) = self.tab_index(tab) else { continue };
                     let t = &mut self.tabs[i];
@@ -2021,6 +2037,8 @@ impl GcApp {
                 if let Action::Reveal(_) = action {
                     match t.snap.as_ref().and_then(|s| s.index_of.get(&id)) {
                         Some(&row) => t.scroll_to = Some(row),
+                        // A stash isn't in the graph, but its details can be shown.
+                        None if t.snap.as_ref().is_some_and(|s| s.stashes.iter().any(|s| s.id == id)) => {}
                         None => {
                             let why = if t.focused_refs.is_empty() { tr("This commit isn't loaded yet (scroll down to load more)") } else { tr("This commit is hidden while a branch is in focus") };
                             self.status = Some((why.into(), true));
@@ -2163,17 +2181,23 @@ impl GcApp {
                             DiffSource::Commit(id) => Some(id),
                             _ => range_end,
                         };
-                        let result = gc_git::blame(&path, &file, at)
-                            .map(|lines| {
-                                let hl = crate::highlight::highlight_lines(&file, lines.iter().map(|l| l.text.as_str()));
-                                (lines, hl)
-                            })
-                            .map_err(|e| e.message().to_owned());
+                        let result = diff_view::read_blame(&path, &file, at);
                         Msg::Blame { tab, file, result }
                     } else {
                         let result = gc_git::file_history(&path, range_end, &file, 500);
                         Msg::History { tab, file, result }
                     }
+                });
+            }
+            Action::BlameBefore { commit, path, line } => {
+                let (tab, repo) = (t.id, t.workdir());
+                self.spawn(ctx, move || {
+                    let result = match gc_git::version_before(&repo, commit, &path, line) {
+                        Ok(Some(v)) => diff_view::read_blame(&repo, &v.path, Some(v.commit)).map(|page| Some((page, v.line))),
+                        Ok(None) => Ok(None),
+                        Err(e) => Err(e.message().to_owned()),
+                    };
+                    Msg::BlameBefore { tab, commit, path, result }
                 });
             }
             Action::OpenConflict(path) => match std::fs::read_to_string(t.workdir().join(&path)) {
