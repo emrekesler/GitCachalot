@@ -13,7 +13,7 @@ use crate::fixup::{error, lib, Git, BUSY};
 use crate::ops::{valid_branch_name, OpError};
 use crate::upstream::configured_upstream;
 
-const CHANGED: &str = "The branch changed in the meantime, so nothing was done. Try again.";
+pub(crate) const CHANGED: &str = "The branch changed in the meantime, so nothing was done. Try again.";
 
 /// What the user needs to know before moving `from` and everything after it.
 #[derive(Debug, Clone, PartialEq, Eq)]

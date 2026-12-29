@@ -23,6 +23,7 @@ use crate::patch;
 use crate::tf;
 use crate::theme::{self, icons};
 use crate::sidebar;
+use crate::drop_commits;
 use crate::move_commits;
 
 const ROW_H: f32 = 28.0;
@@ -806,6 +807,7 @@ fn commit_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, c: &Commit, actions: &mut
     }
     change_author::menu_item(ui, snap, &[c.id], actions);
     move_commits::menu_item(ui, snap, c.id, actions);
+    drop_commits::menu_item(ui, snap, &[c.id], actions);
     ui.separator();
 
     let mut item = |ui: &mut egui::Ui, text: String, a: Action| {
@@ -910,6 +912,7 @@ fn multi_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, multi: &[Oid], actions: &m
         ui.close();
     }
     change_author::menu_item(ui, snap, multi, actions);
+    drop_commits::menu_item(ui, snap, multi, actions);
     ui.separator();
     if ui.button(t("Copy SHAs")).clicked() {
         actions.push(Action::Copy(multi.iter().rev().map(Oid::to_string).collect::<Vec<_>>().join("\n")));

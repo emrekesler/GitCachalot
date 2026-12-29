@@ -693,9 +693,17 @@ fn rebasing_a_shared_branch_names_the_others() {
     app.click("Rebase anyway");
     assert_eq!(repo.log("topic")[..3], ["Their part", "Topic work", "Main 1"]);
 
-    // Changing an author rewrites the pushed commits as well.
+    // So does dropping a pushed commit.
     repo.git(&["reset", "-q", "--hard", "origin/topic"]);
     app.refresh();
+    app.menu(At::Middle, "Topic work", &["Drop commit…"]);
+    app.wait("the dialog", |a| a.mentions("Commits to drop"));
+    app.click("Drop");
+    app.sees("Others work on 'topic' too");
+    app.click("Cancel");
+    assert_eq!(repo.sha("topic"), repo.sha("origin/topic"));
+
+    // Changing an author rewrites the pushed commits as well.
     app.menu(At::Middle, "Topic work", &["Change author…"]);
     app.wait("the dialog", |a| a.mentions("New author"));
     app.fill(At::Middle, 0, "Someone");

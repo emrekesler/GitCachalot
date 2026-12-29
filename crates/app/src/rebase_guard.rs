@@ -73,7 +73,7 @@ fn force_push_note(ui: &mut egui::Ui, pushed: Option<&str>) {
     }
 }
 
-fn stash_note(ui: &mut egui::Ui, wip: bool) {
+pub(crate) fn stash_note(ui: &mut egui::Ui, wip: bool) {
     if wip {
         ui.add_space(6.0);
         ui.label(RichText::new(t("Your uncommitted changes are set aside during the rebase and put back afterwards.")).color(theme::c().text_dim));
@@ -114,7 +114,7 @@ pub fn suggestion(ui: &mut egui::Ui, a: &RebaseAdvice, never: &mut bool, wip: bo
 pub fn question(ui: &mut egui::Ui, op: &Op, check: &Check, wip: bool, avatars: &mut Avatars, actions: &mut Vec<Action>) -> bool {
     let go = |actions: &mut Vec<Action>| actions.push(Action::Confirmed(op.clone(), check.clone()));
     // These rewrite commits without being a rebase.
-    let anyway = if matches!(op, Op::AddToCommit(_) | Op::ChangeAuthor { .. }) { t("Change anyway") } else { t("Rebase anyway") };
+    let anyway = if matches!(op, Op::AddToCommit(_) | Op::ChangeAuthor { .. } | Op::DropCommits { .. }) { t("Change anyway") } else { t("Rebase anyway") };
     let foot = match check {
         Check::RebaseInstead(a) => {
             dialog::head(ui, icons::GIT_BRANCH, t("Rebase instead of merging?"), Some(&format!("{}  →  {}", a.onto, a.branch)));

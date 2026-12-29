@@ -40,6 +40,7 @@ use crate::workspace::{self, RepoInfo};
 use crate::hook_rejected::HookRejected;
 use crate::i18n::{self, t as tr, Lang};
 use crate::lost_commits::LostCommits;
+use crate::drop_commits::DropCommits;
 use crate::move_commits::MoveCommits;
 use crate::tf;
 use crate::theme::icons;
@@ -108,6 +109,8 @@ pub enum Action {
     StartMoveCommits(Oid),
     /// Look up what would leave this local branch, then ask whether to make it the same as its remote branch.
     StartUpstreamReset(String),
+    /// Look up what dropping these commits would change, then ask.
+    StartDropCommits(Vec<Oid>),
     StartInteractive(String),
     /// Ask where to save these commits (oldest first) as a patch file.
     SavePatch(Vec<Oid>),
@@ -223,6 +226,7 @@ pub enum Dialog {
     ChangeAuthor(ChangeAuthor),
     MoveCommits(MoveCommits),
     UpstreamReset(gc_git::UpstreamReset),
+    DropCommits(DropCommits),
     CreatePr { head: String, base: String, title: String, body: String, sending: bool },
     /// A new (`edit: None`) or an existing workspace; unless `all_profiles`, it is visible only in the active
     /// profile.
@@ -428,6 +432,7 @@ enum Msg {
     RebaseAdvice { tab: u64, key: u64, result: Result<Option<gc_git::RebaseAdvice>, String> },
     MoveInfo { tab: u64, result: Result<gc_git::CommitMove, OpError> },
     UpstreamReset { tab: u64, result: Result<gc_git::UpstreamReset, OpError> },
+    DropInfo { tab: u64, result: Result<gc_git::CommitDrop, OpError> },
     RebaseList { tab: u64, onto: String, result: Result<Vec<(Oid, String, String)>, String> },
     RecentMessages { tab: u64, result: Result<Vec<gc_git::RecentMessage>, String> },
     LostCommits { tab: u64, result: Result<Vec<gc_git::LostCommit>, String> },
@@ -1629,6 +1634,12 @@ impl GcApp {
                     Ok(info) => self.dialog = Some((tab, Dialog::UpstreamReset(info))),
                     Err(e) => self.status = Some((tr_error(&e.message), true)),
                 },
+                Msg::DropInfo { tab, result } => match result {
+                    // Not over another tab or a dialog opened in the meantime: the answer would go to the wrong place.
+                    _ if self.tab_index(tab) != Some(self.active) || self.start_active || self.dialog.is_some() => {}
+                    Ok(info) => self.dialog = Some((tab, Dialog::DropCommits(DropCommits(info)))),
+                    Err(e) => self.status = Some((tr_error(&e.message), true)),
+                },
                 Msg::Details { tab, id, result } => {
                     let Some(i) = self.tab_index(tab) else { continue };
                     match result {
@@ -2233,6 +2244,12 @@ impl GcApp {
                 let t = &self.tabs[i];
                 let (tab, path) = (t.id, t.workdir());
                 self.spawn(ctx, move || Msg::UpstreamReset { tab, result: gc_git::upstream_reset(&path, &env, &branch) });
+            }
+            Action::StartDropCommits(ids) => {
+                let env = self.git_env();
+                let t = &self.tabs[i];
+                let (tab, path) = (t.id, t.workdir());
+                self.spawn(ctx, move || Msg::DropInfo { tab, result: gc_git::commit_drop(&path, &env, &ids) });
             }
             Action::StartInteractive(onto) => {
                 let (tab, path) = (t.id, t.workdir());
@@ -3375,6 +3392,7 @@ impl GcApp {
                     keep = crate::patch::show(ui, patch, snap, actions);
                 }
                 Dialog::ChangeAuthor(d) => keep = d.show(ui, actions),
+                Dialog::DropCommits(d) => keep = d.show(ui, has_wip, actions),
                 Dialog::MoveCommits(d) => {
                     let snap = self.tabs.iter().find(|t| t.id == tab_id).and_then(|t| t.snap.as_deref());
                     keep = d.show(ui, snap, actions);
@@ -4129,6 +4147,10 @@ fn op_label(op: &Op) -> String {
             _ => tf!("Change the author of {n} commits", n = ids.len()),
         },
         Op::MoveToNewBranch { name, .. } => tf!("Move commits to {name}", name),
+        Op::DropCommits { ids, .. } => match ids.as_slice() {
+            [one] => tf!("Drop commit {sha}", sha = short(*one)),
+            _ => tf!("Drop {n} commits", n = ids.len()),
+        },
         Op::Ignore { pattern, .. } => tf!("Add {pattern} to .gitignore", pattern),
         Op::Untrack { path, .. } => tf!("Stop tracking {path}", path),
         Op::StashPush(_) | Op::StashFile { .. } | Op::StashStaged { .. } => tr("Stash").into(),
@@ -4175,7 +4197,7 @@ fn overlay_text(op: &Op) -> Option<&'static str> {
     Some(match op {
         Op::Checkout(_) | Op::CheckoutRemote(_) | Op::CheckoutDetached(_) | Op::CreateBranch { checkout: true, .. } | Op::StashBranch { .. } => tr("Checking out branch"),
         Op::CheckoutAndMerge { .. } | Op::Merge(_) | Op::FastForward(_) | Op::MergeContinue => tr("Merging"),
-        Op::Rebase(_) | Op::RebaseBranch { .. } | Op::InteractiveRebase { .. } | Op::RebaseContinue | Op::RebaseSkip => tr("Rebasing"),
+        Op::Rebase(_) | Op::RebaseBranch { .. } | Op::InteractiveRebase { .. } | Op::DropCommits { .. } | Op::RebaseContinue | Op::RebaseSkip => tr("Rebasing"),
         Op::SquashMerge { .. } => tr("Merging"),
         Op::RebaseAbort | Op::MergeAbort | Op::SequenceAbort { .. } => tr("Aborting"),
         Op::Reset { .. } | Op::ResetToUpstream { .. } => tr("Resetting"),

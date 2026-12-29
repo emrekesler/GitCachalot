@@ -176,6 +176,9 @@ pub enum Op {
     /// Creates the branch `name` at `head`, checks it out and sets `branch` back to `base`; the files stay as they are.
     /// `branch` and `head`: what was checked out when the user was asked; refused if that has changed.
     MoveToNewBranch { name: String, branch: String, head: Oid, base: Oid },
+    /// Takes these commits out of HEAD's history; the later ones are applied again without them. `branch` and `head`:
+    /// as in `MoveToNewBranch`, `None` if detached.
+    DropCommits { ids: Vec<Oid>, branch: Option<String>, head: Oid },
     StashPush(Option<String>),
     /// Stashes the changes (staged and unstaged) of this file only.
     StashFile { path: String, message: Option<String> },
@@ -269,6 +272,7 @@ impl Op {
                 | Op::AddToCommit(_)
                 | Op::ChangeAuthor { .. }
                 | Op::MoveToNewBranch { .. }
+                | Op::DropCommits { .. }
         )
     }
 
@@ -435,7 +439,7 @@ pub fn run_op(repo: &Path, env: &GitEnv, op: &Op) -> Result<String, OpError> {
             )
         }
         Op::RebaseBranch { branch, onto } => rebased(git(&["rebase", "--autostash", onto, branch])?),
-        Op::InteractiveRebase { onto, items } => interactive_rebase(repo, env, onto, items),
+        Op::InteractiveRebase { onto, items } => interactive_rebase(repo, env, onto, items, &[]),
         // The last step puts the changes back that the rebase had stashed.
         Op::RebaseContinue => rebased(git(&["rebase", "--continue"])?),
         Op::RebaseSkip => rebased(git(&["rebase", "--skip"])?),
@@ -505,6 +509,7 @@ pub fn run_op(repo: &Path, env: &GitEnv, op: &Op) -> Result<String, OpError> {
         Op::ChangeAuthor { ids, name, email } => crate::change_author::change_author(repo, env, ids, name, email),
         Op::ResetToUpstream { branch, from, upstream, to } => crate::reset_upstream::reset_to_upstream(repo, env, branch, *from, upstream, *to),
         Op::MoveToNewBranch { name, branch, head, base } => crate::move_commits::move_commits(repo, env, name, branch, *head, *base),
+        Op::DropCommits { ids, branch, head } => crate::drop_commits::drop_commits(repo, env, ids, branch.as_deref(), *head),
         Op::StashPush(msg) => match msg {
             Some(m) => git(&["stash", "push", "-u", "-m", m]),
             None => git(&["stash", "push", "-u"]),
@@ -588,7 +593,7 @@ fn reapplied(out: String, conflict: &str) -> Result<String, OpError> {
     Ok(out)
 }
 
-fn rebased(out: String) -> Result<String, OpError> {
+pub(crate) fn rebased(out: String) -> Result<String, OpError> {
     reapplied(
         out,
         "Rebase finished, but reapplying your local changes caused conflicts.\nResolve the conflicted files; your changes are also kept in the stash list (autostash), you can delete it afterwards.",
@@ -733,7 +738,8 @@ fn without_hints(text: &str) -> String {
 
 /// We write the todo list ourselves and feed it to `git rebase -i` through GIT_SEQUENCE_EDITOR (GitKraken's
 /// approach). To avoid opening an editor, reword is applied as `pick` + `exec git commit --amend`.
-fn interactive_rebase(repo: &Path, env: &GitEnv, onto: &str, items: &[TodoItem]) -> Result<String, OpError> {
+/// `options`: more options for `git rebase`.
+pub(crate) fn interactive_rebase(repo: &Path, env: &GitEnv, onto: &str, items: &[TodoItem], options: &[&str]) -> Result<String, OpError> {
     let io = |e: std::io::Error| OpError { message: e.to_string(), rejected: false };
     let git_dir = Repository::open(repo)
         .map_err(|e| OpError { message: e.message().to_owned(), rejected: false })?
@@ -768,7 +774,7 @@ fn interactive_rebase(repo: &Path, env: &GitEnv, onto: &str, items: &[TodoItem])
         repo,
         env,
         false,
-        &["rebase", "-i", onto],
+        &[&["rebase", "-i"], options, &[onto]].concat(),
         &[("GIT_SEQUENCE_EDITOR", editor), (TODO_ENV, todo_file.to_string_lossy().into_owned())],
         None,
     )

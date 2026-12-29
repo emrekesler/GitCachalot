@@ -616,6 +616,110 @@ fn moving_commits_warns_or_refuses() {
 }
 
 #[test]
+fn drop_commits_from_the_branch() {
+    let home = Home::new();
+    let repo = Repo::new("drop");
+    for name in ["Second", "Third", "Fourth"] {
+        repo.commit(&format!("{name}.txt"), name, name);
+    }
+    repo.write("a.txt", "not committed\n");
+    let mut app = home.open(&[&repo]);
+    app.menu(At::Middle, "Third", &["Drop commit…"]);
+    app.wait("the dialog", |a| a.mentions("Commits to drop"));
+    app.sees("Later commits that are applied again: 1.");
+    app.sees("Your uncommitted changes are set aside");
+    app.sees_not("force push");
+    // Enter doesn't pick what takes something away.
+    app.key(Modifiers::NONE, Key::Enter);
+    app.click("Cancel");
+    assert_eq!(repo.log("main"), ["Fourth", "Third", "Second", "First"]);
+
+    // Two that aren't next to each other.
+    app.click_at(At::Middle, "Fourth");
+    app.click_with(At::Middle, "Second", Modifiers::COMMAND);
+    app.menu(At::Middle, "Second", &["Drop 2 commits…"]);
+    app.wait("the dialog", |a| a.mentions("Commits to drop"));
+    app.click("Drop");
+    app.done("Drop 2 commits done");
+    assert_eq!(repo.log("main"), ["Third", "First"]);
+    assert!(!repo.dir.join("Second.txt").exists() && repo.dir.join("Third.txt").exists());
+    assert_eq!(repo.read("a.txt"), "not committed\n");
+    repo.git(&["restore", "a.txt"]);
+    app.refresh();
+    app.undo();
+    assert_eq!(repo.log("main"), ["Fourth", "Third", "Second", "First"]);
+    app.redo();
+    assert_eq!(repo.log("main"), ["Third", "First"]);
+}
+
+#[test]
+fn dropping_commits_warns_or_refuses() {
+    let home = Home::new();
+    let repo = Repo::new("drop-warn");
+    repo.commit("b.txt", "two\n", "Second");
+    let repo = repo.with_origin();
+    repo.commit("c.txt", "three\n", "Third");
+    repo.git(&["switch", "-qc", "side", "HEAD~1"]);
+    repo.commit("side.txt", "s\n", "Side work");
+    repo.git(&["switch", "-q", "main"]);
+    let mut app = home.open(&[&repo]);
+    for commit in ["First", "Side work"] {
+        app.menu(At::Middle, commit, &[]);
+        assert!(!app.item(At::Any, "Drop commit…").enabled, "{commit}");
+        app.key(Modifiers::NONE, Key::Escape);
+    }
+    app.menu(At::Middle, "Second", &["Drop commit…"]);
+    app.wait("the dialog", |a| a.mentions("Commits to drop"));
+    app.sees("already pushed: after changing them you'll need to force push");
+    // A commit made elsewhere while the dialog is open must not disappear.
+    repo.commit("d.txt", "four\n", "Fourth");
+    app.click("Drop");
+    app.failed("The branch changed in the meantime, so nothing was done. Try again.");
+    assert_eq!(repo.log("main"), ["Fourth", "Third", "Second", "First"]);
+
+    // An ignored file that would be replaced by its old version.
+    repo.commit("local.ini", "old\n", "Settings");
+    repo.git(&["rm", "-q", "--cached", "local.ini"]);
+    repo.commit(".gitignore", "*.ini\n", "Stop tracking");
+    repo.write("local.ini", "mine\n");
+    app.refresh();
+    app.menu(At::Middle, "Stop tracking", &["Drop commit…"]);
+    app.wait("the refusal", |a| a.mentions("Nothing was dropped"));
+    app.sees_not("Commits to drop");
+    assert_eq!(repo.read("local.ini"), "mine\n");
+
+    // Nothing after a merge can be built again without it.
+    repo.git(&["merge", "-q", "--no-edit", "side"]);
+    app.refresh();
+    app.menu(At::Middle, "Third", &[]);
+    assert!(!app.item(At::Any, "Drop commit…").enabled);
+}
+
+#[test]
+fn a_dropped_commit_that_others_build_on_stops_with_a_conflict() {
+    let home = Home::new();
+    let repo = Repo::new("drop-conflict");
+    repo.commit("a.txt", "two\n", "Second");
+    repo.commit("a.txt", "three\n", "Third");
+    let mut app = home.open(&[&repo]);
+    let drop = |app: &mut App| {
+        app.menu(At::Middle, "Second", &["Drop commit…"]);
+        app.wait("the dialog", |a| a.mentions("Commits to drop"));
+        app.click("Drop");
+        app.sees("Rebase in progress");
+    };
+    drop(&mut app);
+    app.click("Abort");
+    app.click_nth(At::Any, "Abort", 1);
+    assert_eq!((repo.log("main").len(), repo.read("a.txt").as_str()), (3, "three\n"));
+    drop(&mut app);
+    app.menu(At::Panel, "a.txt", &["Take theirs"]);
+    app.click("Continue");
+    assert_eq!(repo.log("main"), ["Third", "First"]);
+    assert_eq!((repo.read("a.txt").as_str(), repo.status().as_str()), ("three\n", ""));
+}
+
+#[test]
 fn restore_an_old_version_of_a_file() {
     let home = Home::new();
     let repo = Repo::new("restore");

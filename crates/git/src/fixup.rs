@@ -26,7 +26,7 @@ pub(crate) const SHALLOW: &str = "Nothing was changed: this is the oldest commit
 
 const CONFLICT: &str = "Nothing was changed: later commits changed the same or neighbouring lines as the staged changes. Commit them separately instead.";
 
-const NOT_REWRITABLE: &str = "Only commits in the checked-out branch's history, with no merge commit after them, can be changed.";
+pub(crate) const NOT_REWRITABLE: &str = "Only commits in the checked-out branch's history, with no merge commit after them, can be changed.";
 
 /// Git in this folder, with the identity of the profile.
 pub(crate) struct Git<'a>(pub &'a Path, pub &'a GitEnv);

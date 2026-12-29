@@ -108,7 +108,7 @@ pub enum Check {
 pub fn needs_check(op: &Op) -> bool {
     matches!(
         op,
-        Op::Merge(_) | Op::CherryPick(_) | Op::Revert(_) | Op::CheckoutAndMerge { .. } | Op::Rebase(_) | Op::RebaseBranch { .. } | Op::InteractiveRebase { .. } | Op::Pull { rebase: true } | Op::AddToCommit(_) | Op::ChangeAuthor { .. }
+        Op::Merge(_) | Op::CherryPick(_) | Op::Revert(_) | Op::CheckoutAndMerge { .. } | Op::Rebase(_) | Op::RebaseBranch { .. } | Op::InteractiveRebase { .. } | Op::Pull { rebase: true } | Op::AddToCommit(_) | Op::ChangeAuthor { .. } | Op::DropCommits { .. }
     )
 }
 
@@ -336,7 +336,7 @@ fn rewritten_and_pushed(path: &Path, me: &Me, op: &Op) -> Result<Option<Pushed>,
 
 /// The commits of `branch` that `op` replaces with new ones.
 fn rewritten(repo: &Repository, branch: &str, tip: Oid, op: &Op, onto: Option<Oid>) -> Result<Vec<Oid>, git2::Error> {
-    if let Op::ChangeAuthor { ids, .. } = op {
+    if let Op::ChangeAuthor { ids, .. } | Op::DropCommits { ids, .. } = op {
         // The operation itself says why it can't change them.
         return Ok(crate::change_author::rewritten(repo, tip, ids).unwrap_or_default());
     }

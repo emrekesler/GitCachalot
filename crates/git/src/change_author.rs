@@ -56,7 +56,7 @@ pub fn author_change(workdir: &Path, env: &GitEnv, ids: Vec<Oid>) -> Result<Auth
     Ok(AuthorChange { ids, authors, identity: (config("name"), config("email")), pushed })
 }
 
-fn any_pushed(repo: &Repository, ids: &[Oid]) -> Result<bool, git2::Error> {
+pub(crate) fn any_pushed(repo: &Repository, ids: &[Oid]) -> Result<bool, git2::Error> {
     let mut walk = repo.revwalk()?;
     for id in ids {
         walk.push(*id)?;
