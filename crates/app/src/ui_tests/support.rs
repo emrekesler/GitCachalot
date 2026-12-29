@@ -243,9 +243,15 @@ fn plain(text: &str) -> String {
 impl App {
     /// Closes the app and starts it again with what it saved.
     pub fn restart(self) -> App {
+        self.restart_after(|| ())
+    }
+
+    /// As `restart`, with something done while the app is closed.
+    pub fn restart_after(self, change: impl FnOnce()) -> App {
         let App { mut h, home, .. } = self;
         h.state_mut().on_exit();
         drop(h);
+        change();
         home.start()
     }
 

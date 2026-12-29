@@ -3,7 +3,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use git2::{BranchType, Commit, Delta, ErrorCode, Oid, Repository, RepositoryState, Sort};
 
@@ -90,6 +89,27 @@ pub struct RebaseAdvice {
     pub pushed: Option<String>,
     /// Bringing the two together needs conflicts to be resolved.
     pub conflicts: bool,
+}
+
+/// How a branch that has fallen behind is best brought up to date.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Way {
+    Rebase,
+    /// Nothing of its own yet: it only has to move forward.
+    FastForward,
+    /// The branch it came from was merged into it before; a rebase may bring back conflicts resolved then.
+    MergeAgain,
+    /// Others have commits on it, whose copies a rebase would break. Their names, most commits first.
+    MergeShared(Vec<String>),
+    /// Its remote branch has commits that are missing here. `diverged`: and the other way round.
+    PullFirst { diverged: bool },
+}
+
+/// The checked-out branch has fallen behind the one it came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Behind {
+    pub advice: RebaseAdvice,
+    pub way: Way,
 }
 
 /// What the user has to know before an operation starts.
@@ -191,8 +211,11 @@ fn ignored_on_disk(repo: &Repository, path: &Path, files: Vec<String>) -> Result
     Ok(found)
 }
 
-/// Whether the checked-out branch has fallen far enough behind the branch it came from to suggest a rebase.
-pub fn suggest_rebase(path: &Path, me: &Me) -> Result<Option<RebaseAdvice>, git2::Error> {
+/// Fewer commits than this aren't worth interrupting anyone for.
+const MIN_BEHIND: usize = 5;
+
+/// Whether the checked-out branch has fallen behind the branch it came from, and what to do about it.
+pub fn fallen_behind(path: &Path, me: &Me) -> Result<Option<Behind>, git2::Error> {
     let repo = Repository::open(path)?;
     if repo.state() != RepositoryState::Clean {
         return Ok(None);
@@ -203,16 +226,11 @@ pub fn suggest_rebase(path: &Path, me: &Me) -> Result<Option<RebaseAdvice>, git2
     if gone {
         return Ok(None);
     }
-    let Some(mut advice) = advise(&repo, &me.with_config(&repo), &branch, tip, None)? else { return Ok(None) };
+    let Some((mut advice, way)) = assess(&repo, &me.with_config(&repo), &branch, tip, None)?.filter(|(a, _)| a.behind >= MIN_BEHIND) else { return Ok(None) };
+    if matches!(way, Way::FastForward | Way::PullFirst { .. }) {
+        return Ok(Some(Behind { advice, way }));
+    }
     let base = repo.revparse_single(&advice.onto)?.peel_to_commit()?;
-    let mut oldest = i64::MAX;
-    for id in walk(&repo, base.id(), &[tip])? {
-        oldest = oldest.min(repo.find_commit(id?)?.time().seconds());
-    }
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-    if advice.ahead == 0 || !fell_behind(advice.behind, now - oldest) {
-        return Ok(None);
-    }
     // Merged in memory; nothing is written to the repository.
     let merged = repo.merge_commits(&base, &repo.find_commit(tip)?, None)?;
     advice.conflicts = merged.has_conflicts();
@@ -220,12 +238,7 @@ pub fn suggest_rebase(path: &Path, me: &Me) -> Result<Option<RebaseAdvice>, git2
     if !advice.conflicts && repo.diff_tree_to_index(Some(&base.tree()?), Some(&merged), None)?.deltas().len() == 0 {
         return Ok(None);
     }
-    Ok(Some(advice))
-}
-
-/// Many commits at once, or a few that have been waiting for days (`age` in seconds).
-fn fell_behind(behind: usize, age: i64) -> bool {
-    behind >= 10 || (behind >= 3 && age >= 3 * 24 * 60 * 60)
+    Ok(Some(Behind { advice, way }))
 }
 
 /// `name`, or the checked-out branch, and its tip. `None` on a detached or unborn HEAD.
@@ -429,6 +442,11 @@ fn pushed(repo: &Repository, me: &Me, branch: &str, tip: Oid, rewritten: &[Oid],
 /// has no merges of its own, nobody else works on it and its remote branch has nothing it doesn't have.
 /// `source`: only if this is the branch it came from.
 fn advise(repo: &Repository, me: &Me, branch: &str, tip: Oid, source: Option<&str>) -> Result<Option<RebaseAdvice>, git2::Error> {
+    Ok(assess(repo, me, branch, tip, source)?.filter(|(_, way)| matches!(way, Way::Rebase | Way::FastForward)).map(|(advice, _)| advice))
+}
+
+/// How far `branch` is behind the branch it came from, and how to bring it up to date. `source`: as for `advise`.
+fn assess(repo: &Repository, me: &Me, branch: &str, tip: Oid, source: Option<&str>) -> Result<Option<(RebaseAdvice, Way)>, git2::Error> {
     let lower = branch.to_lowercase();
     let mains = main_names(repo)?;
     if mains.contains(&lower) || LONG_LIVED.contains(&lower.as_str()) || LONG_LIVED_FOLDERS.iter().any(|f| lower.starts_with(f)) {
@@ -444,21 +462,31 @@ fn advise(repo: &Repository, me: &Me, branch: &str, tip: Oid, source: Option<&st
         return Ok(None);
     }
     let own = walk(repo, tip, &[base.id])?.collect::<Result<Vec<Oid>, _>>()?;
+    let mut merges = false;
     for id in &own {
-        if repo.find_commit(*id)?.parent_count() > 1 {
-            return Ok(None);
-        }
+        merges |= repo.find_commit(*id)?.parent_count() > 1;
     }
+    let mut pull = None;
     for cp in counterparts(repo, &refs, branch)? {
         if walk(repo, cp.id, &[tip, base.id])?.next().is_some() {
-            return Ok(None);
+            let followed = repo.find_branch(branch, BranchType::Local)?.upstream().is_ok_and(|up| up.get().target() == Some(cp.id));
+            // Pull doesn't bring these; which of the two is right only the user knows.
+            if !followed {
+                return Ok(None);
+            }
+            pull = Some(walk(repo, tip, &[cp.id])?.next().is_some());
         }
     }
     let pushed = pushed(repo, me, branch, tip, &own, Some((&base.onto, base.id)))?;
-    if pushed.as_ref().is_some_and(|p| !p.people.is_empty()) {
-        return Ok(None);
-    }
-    Ok(Some(RebaseAdvice {
+    let others = pushed.iter().flat_map(|p| &p.people).map(|p| p.name.clone()).collect::<Vec<_>>();
+    let way = match pull {
+        Some(diverged) => Way::PullFirst { diverged },
+        None if base.ahead == 0 => Way::FastForward,
+        None if !others.is_empty() => Way::MergeShared(others),
+        None if merges => Way::MergeAgain,
+        None => Way::Rebase,
+    };
+    let advice = RebaseAdvice {
         branch: branch.to_owned(),
         tip,
         onto: base.onto,
@@ -467,7 +495,8 @@ fn advise(repo: &Repository, me: &Me, branch: &str, tip: Oid, source: Option<&st
         behind: base.behind,
         pushed: pushed.map(|p| p.remote_name()),
         conflicts: false,
-    }))
+    };
+    Ok(Some((advice, way)))
 }
 
 struct Base {
@@ -502,11 +531,12 @@ fn find_base(repo: &Repository, refs: &[Ref], mains: &[String], branch: &str, ti
         let Some((onto, id)) = picked else { continue };
         let Some(fork) = merge_base(repo, id, tip)? else { continue };
         let (ahead, behind) = repo.graph_ahead_behind(tip, id)?;
-        // Nothing of its own that isn't merged yet.
-        if ahead == 0 && source.is_none() {
+        let base = Base { name: name.clone(), onto, id, fork, ahead, behind };
+        // Its commits came back with a merge, so it is finished; a new branch lies on the way of the main branch itself.
+        if ahead == 0 && source.is_none() && !on_first_parents(repo, &base)? {
             return Ok(None);
         }
-        found.push(Base { name: name.clone(), onto, id, fork, ahead, behind });
+        found.push(base);
     }
     let Some(fewest) = found.iter().map(|b| b.ahead).min() else { return Ok(None) };
     found.retain(|b| b.ahead == fewest);
@@ -650,7 +680,11 @@ mod tests {
         }
 
         fn suggest(&self) -> Option<RebaseAdvice> {
-            suggest_rebase(&self.dir, &self.me()).unwrap()
+            fallen_behind(&self.dir, &self.me()).unwrap().filter(|b| b.way == Way::Rebase).map(|b| b.advice)
+        }
+
+        fn way(&self) -> Option<Way> {
+            fallen_behind(&self.dir, &self.me()).unwrap().map(|b| b.way)
         }
 
         fn check(&self, op: Op) -> Check {
@@ -661,7 +695,7 @@ mod tests {
             run_op(&self.dir, &self.env, &op).unwrap();
         }
 
-        /// `feature/x` with two commits, and four newer ones on `dev`, which is pushed.
+        /// `feature/x` with two commits, and five newer ones on `dev`, which is pushed.
         fn fallen_behind(name: &str) -> Self {
             let r = Self::new(name);
             r.git(&["switch", "-q", "-c", "dev"]);
@@ -669,7 +703,7 @@ mod tests {
             r.git(&["switch", "-q", "-c", "feature/x"]);
             r.commits("x", 2, "Me");
             r.git(&["switch", "-q", "dev"]);
-            r.commits("new", 4, "Ayşe");
+            r.commits("new", MIN_BEHIND, "Ayşe");
             r.git(&["push", "-q", "-u", "origin", "dev"]);
             r.git(&["switch", "-q", "feature/x"]);
             r
@@ -738,7 +772,7 @@ mod tests {
     fn suggests_and_rebases_a_branch_that_fell_behind() {
         let r = Repo::fallen_behind("suggest");
         let a = r.suggest().unwrap();
-        assert_eq!((a.branch.as_str(), a.onto.as_str(), a.ahead, a.behind, a.pushed.as_deref(), a.conflicts), ("feature/x", "origin/dev", 2, 4, None, false));
+        assert_eq!((a.branch.as_str(), a.onto.as_str(), a.ahead, a.behind, a.pushed.as_deref(), a.conflicts), ("feature/x", "origin/dev", 2, 5, None, false));
         r.git(&["push", "-q", "origin", "feature/x"]);
         assert_eq!(r.suggest().unwrap().pushed.as_deref(), Some("origin/feature/x"));
 
@@ -766,9 +800,6 @@ mod tests {
             r.git(&["switch", "-q", name]);
             assert_eq!(r.suggest(), None, "{name}");
         }
-        // No commits of its own.
-        r.git(&["switch", "-q", "-c", "empty", "dev~4"]);
-        assert_eq!(r.suggest(), None);
         r.git(&["switch", "-q", "--detach", "feature/x"]);
         assert_eq!(r.suggest(), None);
 
@@ -814,9 +845,58 @@ mod tests {
 
     #[test]
     fn a_few_new_commits_are_not_enough() {
-        const DAY: i64 = 24 * 60 * 60;
-        assert!(!fell_behind(2, 30 * DAY) && !fell_behind(9, DAY));
-        assert!(fell_behind(3, 3 * DAY) && fell_behind(10, 0));
+        let r = Repo::fallen_behind("few");
+        r.git(&["update-ref", "refs/remotes/origin/dev", "dev~1"]);
+        r.git(&["branch", "-f", "dev", "dev~1"]);
+        assert_eq!(r.way(), None);
+    }
+
+    /// Whatever its history looks like, a branch that is behind gets some advice.
+    #[test]
+    fn every_kind_of_branch_gets_its_own_advice() {
+        let r = Repo::fallen_behind("ways");
+        // New, and nothing done on it yet.
+        r.git(&["switch", "-q", "-c", "empty", "dev~5"]);
+        assert_eq!(r.way(), Some(Way::FastForward));
+        r.run(Op::FastForward("origin/dev".into()));
+        assert_eq!(r.way(), None);
+
+        // Updated with a merge before.
+        r.git(&["switch", "-q", "-c", "merged", "feature/x"]);
+        r.git(&["merge", "-q", "--no-edit", "dev~5"]);
+        assert_eq!(r.way(), Some(Way::Rebase), "that merge had nothing to do");
+        r.git(&["merge", "-q", "--no-edit", "dev"]);
+        r.git(&["switch", "-q", "dev"]);
+        r.commits("newer", 5, "Ayşe");
+        r.git(&["push", "-q"]);
+        r.git(&["switch", "-q", "merged"]);
+        assert_eq!(r.way(), Some(Way::MergeAgain));
+
+        // Shared: names, and no rebase.
+        r.git(&["switch", "-q", "feature/x"]);
+        r.commits("a", 2, "Ayşe");
+        r.commit("b", "Bob");
+        assert_eq!(r.way(), Some(Way::Rebase), "not pushed, so only here");
+        r.git(&["push", "-q", "-u", "origin", "feature/x"]);
+        assert_eq!(r.way(), Some(Way::MergeShared(vec!["Ayşe".into(), "Bob".into()])));
+
+        // The remote branch has more.
+        r.git(&["reset", "-q", "--hard", "HEAD~1"]);
+        assert_eq!(r.way(), Some(Way::PullFirst { diverged: false }));
+        r.commit("mine", "Me");
+        assert_eq!(r.way(), Some(Way::PullFirst { diverged: true }));
+        // Pull wouldn't bring it.
+        r.git(&["branch", "--unset-upstream"]);
+        assert_eq!(r.way(), None);
+
+        // Merged with a merge commit: the branch is finished.
+        r.git(&["reset", "-q", "--hard", "origin/feature/x"]);
+        r.git(&["switch", "-q", "dev"]);
+        r.git(&["merge", "-q", "--no-ff", "--no-edit", "feature/x"]);
+        r.commits("after", 5, "Ayşe");
+        r.git(&["push", "-q"]);
+        r.git(&["switch", "-q", "feature/x"]);
+        assert_eq!(r.way(), None);
     }
 
     #[test]
@@ -854,7 +934,7 @@ mod tests {
         r.commit("fix2", "Me");
         assert_eq!(r.suggest().unwrap().onto, "origin/main");
         // A tag with the same name must not be taken for the branch.
-        r.git(&["tag", "origin/main", "dev~4"]);
+        r.git(&["tag", "origin/main", "dev~5"]);
         assert_eq!(r.suggest().unwrap().onto, "refs/remotes/origin/main");
     }
 
@@ -951,7 +1031,7 @@ mod tests {
         assert_eq!(r.check(Op::Rebase("sprint".into())), Check::Clear);
         // The main branch belongs to everyone.
         r.git(&["switch", "-q", "dev"]);
-        assert_eq!(people(r.check(Op::Rebase("feature/x".into()))), [("Ayşe".to_owned(), 5)]);
+        assert_eq!(people(r.check(Op::Rebase("feature/x".into()))), [("Ayşe".to_owned(), 6)]);
     }
 
     /// The branch pulls from `origin/dev`, but was pushed under its own name.

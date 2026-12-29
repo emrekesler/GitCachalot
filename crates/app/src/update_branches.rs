@@ -6,7 +6,7 @@ use crate::i18n::t;
 use crate::tf;
 
 /// The first few names, so that the notification stays readable.
-fn names(list: &[String]) -> String {
+pub fn names(list: &[String]) -> String {
     const NAMED: usize = 5;
     let mut out = list[..list.len().min(NAMED)].join(", ");
     if list.len() > NAMED {

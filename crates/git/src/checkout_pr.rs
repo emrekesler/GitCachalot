@@ -115,7 +115,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
-    use crate::{load, ref_state, run_op, stale_branches, suggest_rebase, Me, Op};
+    use crate::{load, ref_state, run_op, stale_branches, fallen_behind, Me, Op};
 
     /// `base.git` with `main`; `fork.git`, someone else's copy; `work`, our clone of `base.git`.
     struct Setup {
@@ -328,9 +328,9 @@ mod tests {
 
         // The commits are someone else's: no rebase is suggested, and the branch doesn't count as deleted.
         let me = Me::default();
-        assert!(suggest_rebase(&s.work, &me).unwrap().is_none());
+        assert!(fallen_behind(&s.work, &me).unwrap().is_none());
         s.git(&s.work, &["config", "--unset", "branch.pr/7.merge"]);
-        assert!(suggest_rebase(&s.work, &me).unwrap().is_some(), "only what it follows makes the difference");
+        assert!(fallen_behind(&s.work, &me).unwrap().is_some(), "only what it follows makes the difference");
         s.git(&s.work, &["config", "branch.pr/7.merge", "refs/pull/7/head"]);
         s.git(&s.work, &["switch", "-q", "main"]);
         assert_eq!(stale_branches(&s.work).unwrap(), []);

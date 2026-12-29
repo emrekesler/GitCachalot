@@ -237,7 +237,7 @@ pub enum Dialog {
     Update { version: String, notes: String },
     Clone { url: String, parent: String, pick: ClonePicker },
     /// The checked-out branch fell behind the one it came from.
-    SuggestRebase { advice: gc_git::RebaseAdvice, never: bool },
+    Behind { behind: gc_git::Behind, never: bool },
     MergePreview(MergePreview),
     /// Asked before a rebase of a shared branch, or a merge that should rather be a rebase.
     CheckedOp { op: Op, check: gc_git::Check },
@@ -357,10 +357,13 @@ pub struct RepoTab {
     network: Arc<std::sync::Mutex<()>>,
     /// The question a check raised, until this tab is on screen and no other dialog is open.
     question: Option<Dialog>,
-    /// The state (`rebase_guard::state_key`) that `rebase_advice` was worked out for.
+    /// The state (`rebase_guard::state_key`) that `behind` is, or is being, worked out for.
     rebase_key: Option<u64>,
     /// Waits for a moment when a popup doesn't get in the way.
-    rebase_advice: Option<gc_git::RebaseAdvice>,
+    /// Stays until the next answer, so that the mark beside the branch name doesn't flicker.
+    behind: Option<gc_git::Behind>,
+    /// `behind` is the answer for `rebase_key`.
+    behind_known: bool,
     /// Open PRs of a supported remote, or the reason they couldn't be fetched.
     pub prs: Arc<Vec<github::PullRequest>>,
     pub prs_error: Option<String>,
@@ -431,7 +434,7 @@ enum Msg {
     MergePreview { tab: u64, ids: (Oid, Oid), result: Result<gc_git::MergePreview, String> },
     /// `confirmed`: the question the user already said yes to.
     Checked { tab: u64, op: Op, confirmed: Option<gc_git::Check>, check: gc_git::Check },
-    RebaseAdvice { tab: u64, key: u64, result: Result<Option<gc_git::RebaseAdvice>, String> },
+    Behind { tab: u64, key: u64, result: Result<Option<gc_git::Behind>, String> },
     MoveInfo { tab: u64, result: Result<gc_git::CommitMove, OpError> },
     UpstreamReset { tab: u64, result: Result<gc_git::UpstreamReset, OpError> },
     DropInfo { tab: u64, result: Result<gc_git::CommitDrop, OpError> },
@@ -686,7 +689,8 @@ impl GcApp {
             network: Arc::default(),
             question: None,
             rebase_key: None,
-            rebase_advice: None,
+            behind: None,
+            behind_known: false,
             ui: TabUi::default(),
         });
         let i = self.tabs.len() - 1;
@@ -1326,10 +1330,13 @@ impl GcApp {
         if key == t.rebase_key {
             return;
         }
-        (t.rebase_key, t.rebase_advice) = (key, None);
-        let Some(key) = key else { return };
+        (t.rebase_key, t.behind_known) = (key, false);
+        let Some(key) = key else {
+            t.behind = None;
+            return;
+        };
         let (tab, path) = (t.id, t.workdir());
-        self.spawn(ctx, move || Msg::RebaseAdvice { tab, key, result: gc_git::suggest_rebase(&path, &me).map_err(|e| e.message().to_owned()) });
+        self.spawn(ctx, move || Msg::Behind { tab, key, result: gc_git::fallen_behind(&path, &me).map_err(|e| e.message().to_owned()) });
     }
 
     /// Opens what is waiting for the current tab: a question about an operation at once, a suggestion only
@@ -1344,9 +1351,13 @@ impl GcApp {
             self.dialog = Some((t.id, question));
             return;
         }
-        let (Some(advice), Some(snap)) = (&t.rebase_advice, &t.snap) else { return };
+        let (Some(behind), Some(snap), true) = (&t.behind, &t.snap, t.behind_known) else { return };
+        let (repo, today) = (t.path.to_string_lossy().into_owned(), rebase_guard::today());
+        if !rebase_guard::should_ask(&self.config.rebase_asked, &repo, behind, &today) {
+            return;
+        }
         let calm = focused && t.busy.is_none() && t.diff.is_none() && t.conflict.is_none() && !egui::Popup::is_any_open(ctx) && ctx.memory(|m| m.focused().is_none());
-        if !calm || ctx.input(|i| i.pointer.any_down()) || !rebase_guard::is_current(snap, advice) {
+        if !calm || ctx.input(|i| i.pointer.any_down()) || !rebase_guard::is_current(snap, &behind.advice) {
             return;
         }
         let quiet_for = ctx.input(|i| i.pointer.time_since_last_click());
@@ -1354,13 +1365,10 @@ impl GcApp {
             ctx.request_repaint_after(std::time::Duration::from_secs_f32(QUIET - quiet_for));
             return;
         }
-        let (snap, repo) = (snap.clone(), t.path.to_string_lossy().into_owned());
-        let Some(advice) = t.rebase_advice.take() else { return };
-        if rebase_guard::should_ask(&self.config.rebase_asked, &repo, &advice) {
-            rebase_guard::remember(&mut self.config.rebase_asked, &repo, &advice, false, &snap);
-            self.dialog = Some((t.id, Dialog::SuggestRebase { advice, never: false }));
-            self.save_config();
-        }
+        // Remembered now and not when it closes, in case the app ends before that.
+        rebase_guard::remember(&mut self.config.rebase_asked, &repo, behind, false, &today, snap);
+        self.dialog = Some((t.id, Dialog::Behind { behind: behind.clone(), never: false }));
+        self.save_config();
     }
 
     fn start_op(&mut self, ctx: &egui::Context, i: usize, op: Op) {
@@ -1543,11 +1551,11 @@ impl GcApp {
                     }
                     self.check_fallen_behind(ctx, i);
                 }
-                Msg::RebaseAdvice { tab, key, result } => {
+                Msg::Behind { tab, key, result } => {
                     let Some(i) = self.tab_index(tab) else { continue };
                     if self.tabs[i].rebase_key == Some(key) {
                         match result {
-                            Ok(advice) => self.tabs[i].rebase_advice = advice,
+                            Ok(behind) => (self.tabs[i].behind, self.tabs[i].behind_known) = (behind, true),
                             Err(e) => self.status = Some((format!("{}\n{e}", tr("Couldn't check whether the branch has fallen behind")), true)),
                         }
                     }
@@ -2443,6 +2451,7 @@ impl GcApp {
                 let width = (ui.available_width() - 865.0).clamp(122.0, 300.0);
                 let head = RichText::new(format!("{}  {branch}", icons::GIT_BRANCH))
                     .font(theme::semibold(14.0)).color(theme::c().text_strong);
+                let gap = ui.spacing().item_spacing.x;
                 // Not disabled while it can't be used: the branch's name should stay readable.
                 let switch = can_switch_branch(t);
                 let sense = if switch { egui::Sense::click() } else { egui::Sense::hover() };
@@ -2452,10 +2461,19 @@ impl GcApp {
                 }
                 // Without `frame(false)`, a button that can't be clicked gets the border of a text box.
                 let button = egui::Button::new(head).truncate().frame_when_inactive(false).frame(switch).corner_radius(5).sense(sense);
-                let r = ui.add_sized([width, 28.0], button).on_hover_text(tip);
+                // Its place is kept free at all times, so that nothing moves when it comes and goes.
+                let mark = if width < 220.0 { 44.0 } else { 84.0 };
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let r = ui.add_sized([width - mark - 4.0, 28.0], button).on_hover_text(tip);
                 if r.clicked() {
                     actions.push(Action::Dialog(Dialog::SwitchBranch(SwitchBranch::default())));
                 }
+                let behind = t.behind.as_ref().filter(|b| snap.is_some_and(|s| rebase_guard::is_current(s, &b.advice)));
+                if rebase_guard::mark(ui, vec2(mark, 22.0), behind) && let Some(behind) = behind {
+                    let never = rebase_guard::is_muted(&self.config.rebase_asked, &t.path.to_string_lossy(), &behind.advice.branch);
+                    actions.push(Action::Dialog(Dialog::Behind { behind: behind.clone(), never }));
+                }
+                ui.spacing_mut().item_spacing.x = gap;
                 ui.separator();
                 let ok = t.busy.is_none() && snap.is_some();
                 let undo = t.undo.last().map_or(tr("Undo").to_owned(), |e| tf!("Undo: {op}", op = e.label));
@@ -3462,8 +3480,8 @@ impl GcApp {
                         Foot::None => {}
                     }
                 }
-                Dialog::SuggestRebase { advice, never } => {
-                    keep = rebase_guard::suggestion(ui, advice, never, has_wip, actions);
+                Dialog::Behind { behind, never } => {
+                    keep = rebase_guard::reminder(ui, behind, never, has_wip, actions);
                 }
                 Dialog::CheckedOp { op, check } => {
                     keep = rebase_guard::question(ui, op, check, has_wip, &mut self.avatars, actions);
@@ -3632,11 +3650,11 @@ impl GcApp {
         }
         if keep {
             self.dialog = Some((tab_id, dialog));
-        } else if let Dialog::SuggestRebase { advice, never: true } = &dialog
+        } else if let Dialog::Behind { behind, never } = &dialog
             && let Some(t) = self.tabs.iter().find(|t| t.id == tab_id)
             && let Some(snap) = &t.snap
         {
-            rebase_guard::remember(&mut self.config.rebase_asked, &t.path.to_string_lossy(), advice, true, snap);
+            rebase_guard::remember(&mut self.config.rebase_asked, &t.path.to_string_lossy(), behind, *never, &rebase_guard::today(), snap);
             self.save_config();
         }
         if start_update {

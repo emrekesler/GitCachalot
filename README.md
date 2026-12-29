@@ -71,7 +71,7 @@ Open a file from the selected commit to compare both versions side by side. Here
 - **Commit search** — `Ctrl+F` (`⌘F` on macOS) finds commits by message, author, SHA, branch or tag and jumps between the matches.
 - **Where is this commit?** — see which branches and tags already have a commit, and the first release it was in, from the commit menu.
 - **Search in changes** — find the commits that added or removed a text, such as a function name, and open the file at that spot; it starts when you pause typing.
-- **Rebase suggestions** — a branch that fell behind the one it came from gets a rebase offered, also when you are about to merge that branch into it; before a rebase rewrites a branch others work on, you see who they are and what they should do.
+- **Behind reminder** — a branch that fell five or more commits behind the one it came from shows that beside its name, and once a day you are asked to bring it up to date: with a rebase, or with a merge or fast-forward where that suits the branch better. Merging the main branch into your own asks whether you would rather rebase, and before a rebase rewrites a branch others work on, you see who they are and what they should do.
 - **Merge preview** — see which files would conflict, and which uncommitted changes are in the way, before you merge a branch.
 - **Interactive rebase** — reorder, pick, reword, edit, squash, fixup and drop commits visually.
 - **Squash merge** — bring a branch in as one new commit; its commits are listed in the message and their authors stay credited.

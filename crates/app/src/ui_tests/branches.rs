@@ -627,34 +627,104 @@ fn fallen_behind(name: &str, behind: usize) -> Repo {
     repo
 }
 
+/// As if the last reminder had been on an earlier day.
+fn another_day(app: super::support::App) -> super::support::App {
+    let path = crate::profile::Config::path().unwrap();
+    let mut app = app;
+    app.steps(1);
+    let text = std::fs::read_to_string(&path).unwrap();
+    let today = crate::rebase_guard::today();
+    assert!(text.contains(&today), "the reminder was noted: {text}");
+    app.restart_after(|| {
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, text.replace(&today, "2020-01-01")).unwrap();
+    })
+}
+
 #[test]
-fn a_branch_that_fell_behind_is_offered_a_rebase_once() {
+fn a_branch_that_fell_behind_is_brought_up_once_a_day() {
+    const TITLE: &str = "This branch has fallen behind";
     let home = Home::new();
-    let repo = fallen_behind("behind", 10);
+    let repo = fallen_behind("behind", 5);
     repo.write("topic.txt", "not committed\n");
     let mut app = home.open(&[&repo]);
-    app.wait("the suggestion", |a| a.mentions("This branch has fallen behind"));
-    app.sees("origin/main has 10 commits that 'topic' doesn't have yet.");
+    app.wait("the reminder", |a| a.mentions(TITLE));
+    app.sees("origin/main has 5 commits that 'topic' doesn't have yet.");
     app.sees("This branch is already pushed to origin/topic.");
     app.click("Cancel");
     let mut app = app.restart();
     app.steps(40);
-    app.sees_not("This branch has fallen behind");
+    app.sees_not(TITLE);
 
-    // Further behind: it asks again, and the uncommitted change survives the rebase.
-    repo.git(&["stash", "-q"]);
-    repo.git(&["switch", "-q", "main"]);
-    for i in 10..20 {
-        repo.commit("main.txt", &format!("{i}\n"), &format!("Main {i}"));
-    }
-    repo.git(&["push", "-q"]);
-    repo.git(&["switch", "-q", "topic"]);
-    repo.git(&["stash", "pop", "-q"]);
-    app.refresh();
-    app.wait("the suggestion", |a| a.mentions("This branch has fallen behind"));
+    // The mark stays and opens it at any time.
+    app.click_at(At::Toolbar, "5 behind");
+    app.sees(TITLE);
+    app.click("Cancel");
+
+    // The next day it comes by itself again; "never" ends that, but not the mark.
+    let mut app = another_day(app);
+    app.wait("the reminder", |a| a.mentions(TITLE));
+    app.click("Don't remind me of this branch again");
+    app.click("Cancel");
+    let mut app = another_day(app);
+    app.steps(40);
+    app.sees_not(TITLE);
+    app.click_at(At::Toolbar, "5 behind");
+    app.sees(TITLE);
+
+    // The uncommitted change survives the rebase, and the mark goes without moving its neighbours.
+    let pull = app.item(At::Toolbar, "Pull").rect;
     app.click("Rebase");
-    assert_eq!(repo.log("topic")[..2], ["Topic work", "Main 19"]);
+    assert_eq!(repo.log("topic")[..2], ["Topic work", "Main 4"]);
     assert_eq!(repo.read("topic.txt"), "not committed\n");
+    app.wait("the mark to go", |a| !a.has(At::Toolbar, "5 behind"));
+    assert_eq!(app.item(At::Toolbar, "Pull").rect, pull);
+}
+
+/// A branch that was updated with a merge before, one others work on, and one without commits.
+#[test]
+fn every_branch_that_fell_behind_gets_fitting_advice() {
+    const TITLE: &str = "This branch has fallen behind";
+    let home = Home::new();
+    let repo = fallen_behind("behind-ways", 5);
+    let more = |from: usize| {
+        repo.git(&["switch", "-q", "main"]);
+        for i in from..from + 5 {
+            repo.commit("main.txt", &format!("{i}\n"), &format!("Main {i}"));
+        }
+        repo.git(&["push", "-q"]);
+        repo.git(&["switch", "-q", "topic"]);
+    };
+    repo.git(&["merge", "-q", "--no-edit", "main"]);
+    more(5);
+    let mut app = home.open(&[&repo]);
+    app.wait("the reminder", |a| a.mentions(TITLE));
+    app.sees("This branch already has merge commits");
+    assert!(app.has(At::Middle, "Rebase anyway"));
+    app.click_at(At::Middle, "Merge");
+    app.done("Merge origin/main done");
+    assert_eq!(repo.git(&["rev-list", "--count", "topic..origin/main"]), "0");
+
+    let colleague = repo.colleague();
+    repo.git(&["push", "-q"]);
+    colleague.git(&["fetch", "-q"]);
+    colleague.git(&["switch", "-q", "topic"]);
+    colleague.commit("theirs.txt", "x\n", "Their part");
+    colleague.git(&["push", "-q"]);
+    more(10);
+    repo.git(&["fetch", "-q"]);
+    app.refresh();
+    app.wait("the reminder", |a| a.mentions("Pull them first."));
+    app.click_at(At::Middle, "Pull");
+    app.done("Pull done");
+    app.wait("the reminder", |a| a.mentions("Others have commits on this branch too: "));
+    app.click("Cancel");
+
+    repo.git(&["switch", "-qc", "fresh", "main~5"]);
+    app.refresh();
+    app.wait("the reminder", |a| a.mentions("no commits of its own yet"));
+    app.click("Fast-forward");
+    assert_eq!(repo.sha("fresh"), repo.sha("main"));
 }
 
 #[test]

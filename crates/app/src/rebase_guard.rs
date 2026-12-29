@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use eframe::egui::{self, vec2, Align2, Frame, Margin, Rect, RichText, Sense};
-use gc_git::{Check, Me, Op, Pushed, RebaseAdvice, RepoOp, RepoSnapshot};
+use gc_git::{Behind, Check, Me, Op, Pushed, RebaseAdvice, RepoOp, RepoSnapshot, Way};
 use serde::{Deserialize, Serialize};
 
 use crate::app::Action;
@@ -16,13 +16,14 @@ use crate::profile::Profile;
 use crate::theme::{self, icons};
 use crate::tf;
 
-/// The last suggestion made for a branch, so that it isn't repeated for the same situation.
+/// The last reminder about a branch, so that it isn't repeated all day.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Asked {
-    /// The commit where the branch had split off; a rebase or merge moves it.
-    fork: String,
-    behind: usize,
+    /// The local date, `2026-12-29`.
+    day: String,
+    /// What was offered; something else to do is worth another reminder.
+    way: String,
     /// "Don't suggest this again for this branch".
     never: bool,
 }
@@ -30,16 +31,34 @@ pub struct Asked {
 /// Per repository and local branch.
 pub type AskedMap = BTreeMap<String, BTreeMap<String, Asked>>;
 
-/// Whether to show the suggestion: not if it was already made, until the branch is twice as far behind.
-pub fn should_ask(asked: &AskedMap, repo: &str, advice: &RebaseAdvice) -> bool {
-    asked.get(repo).and_then(|b| b.get(&advice.branch)).is_none_or(|a| !a.never && (a.fork != advice.fork.to_string() || advice.behind >= a.behind * 2))
+pub fn today() -> String {
+    chrono::Local::now().format("%Y-%m-%d").to_string()
 }
 
-/// Remembers the suggestion and forgets branches that no longer exist.
-pub fn remember(asked: &mut AskedMap, repo: &str, advice: &RebaseAdvice, never: bool, snap: &RepoSnapshot) {
+fn way_key(way: &Way) -> &'static str {
+    match way {
+        Way::Rebase => "rebase",
+        Way::FastForward => "fast-forward",
+        Way::MergeAgain | Way::MergeShared(_) => "merge",
+        Way::PullFirst { .. } => "pull",
+    }
+}
+
+/// Whether to show the reminder by itself: once a day for each branch.
+pub fn should_ask(asked: &AskedMap, repo: &str, b: &Behind, today: &str) -> bool {
+    asked.get(repo).and_then(|branches| branches.get(&b.advice.branch)).is_none_or(|a| !a.never && (a.day != today || a.way != way_key(&b.way)))
+}
+
+/// Whether the user doesn't want to be reminded of this branch.
+pub fn is_muted(asked: &AskedMap, repo: &str, branch: &str) -> bool {
+    asked.get(repo).and_then(|b| b.get(branch)).is_some_and(|a| a.never)
+}
+
+/// Remembers the reminder and forgets branches that no longer exist.
+pub fn remember(asked: &mut AskedMap, repo: &str, b: &Behind, never: bool, today: &str, snap: &RepoSnapshot) {
     let branches = asked.entry(repo.to_owned()).or_default();
     branches.retain(|name, _| snap.branches.iter().any(|b| b.remote.is_none() && b.name == *name));
-    branches.insert(advice.branch.clone(), Asked { fork: advice.fork.to_string(), behind: advice.behind, never });
+    branches.insert(b.advice.branch.clone(), Asked { day: today.to_owned(), way: way_key(&b.way).to_owned(), never });
 }
 
 /// Changes when the suggestion has to be worked out again; `None` if there can't be one now.
@@ -85,24 +104,60 @@ fn rebase_op(a: &RebaseAdvice) -> Action {
     Action::Op(Op::RebaseBranch { branch: a.branch.clone(), onto: a.onto.clone() })
 }
 
-/// The popup for a branch that fell behind. Returns whether it stays open.
-pub fn suggestion(ui: &mut egui::Ui, a: &RebaseAdvice, never: &mut bool, wip: bool, actions: &mut Vec<Action>) -> bool {
+/// "25 behind" beside the branch name in the toolbar; without `behind` only its place is taken. Returns whether it was
+/// clicked.
+pub fn mark(ui: &mut egui::Ui, size: egui::Vec2, behind: Option<&Behind>) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(size, if behind.is_some() { Sense::click() } else { Sense::hover() });
+    let Some(Behind { advice: a, .. }) = behind else { return false };
+    let c = theme::c();
+    let n = if a.behind > 999 { "999+".to_owned() } else { a.behind.to_string() };
+    let long = tf!("{n} behind", n);
+    let text = if size.x < 60.0 { format!("↓{n}") } else { long.clone() };
+    crate::rows::name(&resp, &long);
+    let p = ui.painter_at(rect);
+    p.rect_filled(rect, 5.0, c.yellow.gamma_multiply(if resp.hovered() { 0.32 } else { 0.18 }));
+    p.text(rect.center(), Align2::CENTER_CENTER, text, theme::semibold(12.0), c.yellow);
+    let tip = tf!("{onto} has {n} commits that '{branch}' doesn't have yet.", n = a.behind, branch = a.branch, onto = a.onto);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked()
+}
+
+/// The reminder about a branch that fell behind, with the best way to bring it up to date. Returns whether it stays
+/// open.
+pub fn reminder(ui: &mut egui::Ui, Behind { advice: a, way }: &Behind, never: &mut bool, wip: bool, actions: &mut Vec<Action>) -> bool {
     let sub = tf!("{onto} has {n} commits that '{branch}' doesn't have yet.", n = a.behind, branch = a.branch, onto = a.onto);
     dialog::head(ui, icons::GIT_BRANCH, t("This branch has fallen behind"), Some(&sub));
     ui.label(t("Features added there since then are missing here, so they can look broken when this branch is tested."));
     ui.add_space(6.0);
-    ui.label(tf!("A rebase puts your {n} commits on top of the latest {onto}, as if you had started today. Conflicts come up now instead of when the branch is merged, and the history stays free of extra merge commits.", n = a.ahead, onto = a.onto));
+    ui.label(match way {
+        Way::Rebase => tf!("A rebase puts your {n} commits on top of the latest {onto}, as if you had started today. Conflicts come up now instead of when the branch is merged, and the history stays free of extra merge commits.", n = a.ahead, onto = a.onto),
+        Way::FastForward => t("This branch has no commits of its own yet, so it simply moves forward. No merge commit is needed.").into(),
+        Way::MergeAgain => t("This branch already has merge commits, so another merge is the easy way. A rebase gives a straight history, but it can bring back conflicts you resolved in those merges.").into(),
+        Way::MergeShared(names) => tf!("Others have commits on this branch too: {names}. A merge leaves their copies working, while a rebase would break them.", names = crate::update_branches::names(names)),
+        Way::PullFirst { .. } => t("Its remote branch has commits that you don't have yet. Pull them first.").into(),
+    });
     if a.conflicts {
         ui.add_space(6.0);
         dialog::warning(ui, &tf!("Some of your changes conflict with {onto}; you will be asked to resolve them.", onto = a.onto));
     }
-    force_push_note(ui, a.pushed.as_deref());
-    stash_note(ui, wip);
+    if *way == Way::Rebase {
+        force_push_note(ui, a.pushed.as_deref());
+        stash_note(ui, wip);
+    }
     ui.add_space(8.0);
-    ui.checkbox(never, t("Don't suggest this again for this branch"));
-    match dialog::foot(ui, &[(t("Rebase"), Kind::Primary, true)], false) {
-        Foot::Pick(_) => {
-            actions.push(rebase_op(a));
+    ui.checkbox(never, t("Don't remind me of this branch again"));
+    let merge = Action::Op(Op::Merge(a.onto.clone()));
+    // The recommended one is last, where the other dialogs have it.
+    let ways = match way {
+        Way::Rebase => vec![(t("Rebase"), rebase_op(a))],
+        Way::FastForward => vec![(t("Fast-forward"), Action::Op(Op::FastForward(a.onto.clone())))],
+        Way::MergeAgain | Way::MergeShared(_) => vec![(t("Rebase anyway"), rebase_op(a)), (t("Merge"), merge)],
+        Way::PullFirst { diverged } => vec![(t("Pull"), Action::Op(Op::Pull { rebase: *diverged }))],
+    };
+    let last = ways.len() - 1;
+    let buttons: Vec<_> = ways.iter().enumerate().map(|(i, (label, _))| (*label, if i == last { Kind::Primary } else { Kind::Plain }, true)).collect();
+    match dialog::foot(ui, &buttons, false) {
+        Foot::Pick(i) => {
+            actions.extend(ways.into_iter().nth(i).map(|(_, action)| action));
             false
         }
         Foot::Cancel => false,
@@ -264,21 +319,27 @@ mod tests {
         }
     }
 
+    fn behind(way: Way) -> Behind {
+        Behind { advice: advice(12), way }
+    }
+
     #[test]
-    fn the_same_situation_is_suggested_once() {
+    fn a_branch_is_brought_up_once_a_day() {
         let mut asked = AskedMap::new();
-        assert!(should_ask(&asked, "repo", &advice(10)));
-        let entry = |never| Asked { fork: Oid::ZERO_SHA1.to_string(), behind: 10, never };
+        let ask = |asked: &AskedMap, repo: &str, way: Way, day: &str| should_ask(asked, repo, &behind(way), day);
+        assert!(ask(&asked, "repo", Way::Rebase, "2026-12-29"));
+        let entry = |never| Asked { day: "2026-12-29".into(), way: "rebase".into(), never };
         asked.entry("repo".into()).or_default().insert("feature/x".into(), entry(false));
-        assert!(!should_ask(&asked, "repo", &advice(10)));
-        assert!(!should_ask(&asked, "repo", &advice(19)));
-        assert!(should_ask(&asked, "repo", &advice(20)));
-        assert!(should_ask(&asked, "other", &advice(10)));
-        // Rebased and left behind again.
-        let moved = RebaseAdvice { fork: Oid::from_str("1111111111111111111111111111111111111111").unwrap(), ..advice(10) };
-        assert!(should_ask(&asked, "repo", &moved));
+        assert!(!ask(&asked, "repo", Way::Rebase, "2026-12-29"));
+        assert!(ask(&asked, "repo", Way::Rebase, "2026-12-30"));
+        assert!(ask(&asked, "other", Way::Rebase, "2026-12-29"));
+        // Pulled in between, for example.
+        assert!(ask(&asked, "repo", Way::MergeAgain, "2026-12-29"));
         asked.entry("repo".into()).or_default().insert("feature/x".into(), entry(true));
-        assert!(!should_ask(&asked, "repo", &moved));
+        assert!(!ask(&asked, "repo", Way::MergeAgain, "2027-01-01") && is_muted(&asked, "repo", "feature/x"));
+        // What an older version wrote; "never" still counts.
+        let old: Asked = toml::from_str("fork = \"abc\"\nbehind = 10\nnever = true\n").unwrap();
+        assert!(old.never);
         // Survives the settings file, whatever characters the names have.
         let mut config = crate::profile::Config { rebase_asked: asked.clone(), ..Default::default() };
         config.rebase_asked.insert("C:\\kod\\özel.repo".into(), asked["repo"].clone());
@@ -290,6 +351,28 @@ mod tests {
     fn instructions_name_the_remote_branch() {
         let text = instructions(&pushed(1));
         assert!(text.contains("git reset --hard origin/feature/x") && text.contains("git pull --rebase"), "{text}");
+    }
+
+    #[test]
+    fn the_reminder_fits_and_offers_what_suits_the_branch() {
+        let many: Vec<String> = (0..40).map(|i| format!("Çok Uzun Bir İsim {i}")).collect();
+        for way in [Way::Rebase, Way::FastForward, Way::MergeAgain, Way::MergeShared(many), Way::PullFirst { diverged: true }] {
+            let ctx = egui::Context::default();
+            theme::apply(&ctx);
+            let mut size = egui::Vec2::ZERO;
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 600.0))), ..Default::default() };
+            for _ in 0..3 {
+                ctx.run_ui(input.clone(), |ui| {
+                    let r = ui.scope(|ui| {
+                        ui.set_width(520.0);
+                        assert!(reminder(ui, &behind(way.clone()), &mut false, true, &mut Vec::new()));
+                    });
+                    size = r.response.rect.size();
+                })
+                .drop_without_applying_deltas();
+            }
+            assert!(size.x <= 521.0 && size.y < 580.0, "{way:?}: {size:?}");
+        }
     }
 
     /// Long names and a big team neither widen the dialog nor push its buttons off a small window.
