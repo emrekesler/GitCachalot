@@ -38,6 +38,165 @@ fn create_and_check_out() {
 }
 
 #[test]
+fn switching_from_the_keyboard() {
+    let home = Home::new();
+    let repo = two_branches("switch");
+    repo.git(&["branch", "old/login-form"]);
+    let mut app = home.open(&[&repo]);
+
+    // Enter alone goes back to the branch used before.
+    app.key(Modifiers::COMMAND, Key::B);
+    app.sees("You are on 'main'.");
+    assert!(!app.has(At::Middle, "main"), "the current branch is no choice");
+    app.key(Modifiers::NONE, Key::Enter);
+    app.done("Checkout feature/login done");
+    assert_eq!(repo.head(), "feature/login");
+    app.key(Modifiers::COMMAND, Key::B);
+    app.key(Modifiers::NONE, Key::Enter);
+    assert_eq!(repo.head(), "main");
+    app.undo();
+    assert_eq!(repo.head(), "feature/login");
+    app.redo();
+
+    // The arrows move the choice while the cursor stays in the box, and stop at the ends.
+    app.key(Modifiers::COMMAND, Key::B);
+    app.type_text("login");
+    for key in [Key::ArrowUp, Key::ArrowDown, Key::ArrowDown] {
+        app.key(Modifiers::NONE, key);
+    }
+    app.key(Modifiers::NONE, Key::Enter);
+    app.done("Checkout old/login-form done");
+    assert_eq!(repo.head(), "old/login-form");
+
+    // Typing after moving starts from the best match again.
+    app.key(Modifiers::COMMAND, Key::B);
+    app.key(Modifiers::NONE, Key::ArrowDown);
+    app.type_text("mai");
+    app.key(Modifiers::NONE, Key::Enter);
+    assert_eq!(repo.head(), "main");
+}
+
+#[test]
+fn switching_with_the_mouse_or_not_at_all() {
+    let home = Home::new();
+    let repo = two_branches("switch-mouse");
+    let mut app = home.open(&[&repo]);
+
+    // Escape and Cancel change nothing, whatever was chosen.
+    app.click_at(At::Toolbar, "main");
+    app.click_at(At::Middle, "feature/login");
+    app.key(Modifiers::NONE, Key::Escape);
+    app.sees_not("You are on 'main'.");
+    app.key(Modifiers::COMMAND, Key::B);
+    app.click("Cancel");
+    assert_eq!(repo.head(), "main");
+
+    // An open menu keeps the keyboard.
+    app.menu(At::Sidebar, "main", &[]);
+    app.key(Modifiers::COMMAND, Key::B);
+    app.sees_not("You are on 'main'.");
+    app.key(Modifiers::NONE, Key::Escape);
+
+    // Neither a name that doesn't exist nor the current branch can be checked out.
+    app.key(Modifiers::COMMAND, Key::B);
+    app.type_text("nothing");
+    app.sees("No matches");
+    assert!(!app.item(At::Middle, "Checkout").enabled);
+    app.key(Modifiers::NONE, Key::Enter);
+    app.fill(At::Middle, 0, "main");
+    app.sees("current");
+    assert!(!app.item(At::Middle, "Checkout").enabled);
+    app.key(Modifiers::NONE, Key::Enter);
+    app.sees("You are on 'main'.");
+    app.fill(At::Middle, 0, "log");
+    app.double_click(At::Middle, "feature/login");
+    assert_eq!(repo.head(), "feature/login");
+
+    // Changes in the way are carried over as with every checkout; a failure is reported.
+    repo.git(&["switch", "-q", "main"]);
+    repo.write("login.txt", "untracked\n");
+    app.refresh();
+    app.key(Modifiers::COMMAND, Key::B);
+    app.key(Modifiers::NONE, Key::Enter);
+    app.failed("login.txt");
+    assert_eq!((repo.head(), repo.read("login.txt")), ("main".into(), "untracked\n".into()));
+}
+
+#[test]
+fn switching_to_a_remote_branch_and_to_one_in_another_worktree() {
+    let home = Home::new();
+    let repo = two_branches("switch-remote").with_origin();
+    let other = repo.colleague();
+    other.git(&["switch", "-qc", "feature/theirs"]);
+    other.commit("c.txt", "c\n", "Theirs");
+    other.git(&["push", "-q", "origin", "feature/theirs"]);
+    repo.git(&["fetch", "-q"]);
+    let folder = repo.dir.with_file_name("switch-worktree");
+    repo.git(&["worktree", "add", "-q", folder.to_str().unwrap(), "feature/login"]);
+    let mut app = home.open(&[&repo]);
+
+    app.key(Modifiers::COMMAND, Key::B);
+    assert!(!app.has(At::Middle, "origin/main"), "it is here already");
+    app.type_text("theirs");
+    app.sees("A local branch that tracks it is created and checked out.");
+    app.key(Modifiers::NONE, Key::Enter);
+    assert_eq!(repo.head(), "feature/theirs");
+    assert_eq!(repo.git(&["rev-parse", "--abbrev-ref", "@{u}"]), "origin/feature/theirs");
+
+    app.key(Modifiers::COMMAND, Key::B);
+    app.type_text("login");
+    app.sees("Another worktree is on this branch");
+    app.click("Open in a tab");
+    assert!(app.has(At::Toolbar, "switch-worktree") && app.has(At::Toolbar, "feature/login"));
+    assert_eq!(repo.head(), "feature/theirs");
+}
+
+#[test]
+fn switching_waits_for_a_conflict_and_needs_another_branch() {
+    let home = Home::new();
+    let repo = Repo::new("switch-conflict");
+    let mut app = home.open(&[&repo]);
+    app.key(Modifiers::COMMAND, Key::B);
+    app.sees("There is no other branch.");
+    assert!(!app.item(At::Middle, "Checkout").enabled);
+    app.click("Cancel");
+
+    repo.git(&["switch", "-qc", "side"]);
+    repo.commit("a.txt", "side\n", "Side");
+    repo.git(&["switch", "-q", "main"]);
+    repo.commit("a.txt", "main\n", "Main");
+    assert!(repo.try_git(&["merge", "side"]).is_err());
+    app.refresh();
+    app.click_at(At::Panel, "a.txt");
+    app.sees("All ours");
+    app.key(Modifiers::COMMAND, Key::B);
+    app.sees_not("You are on");
+    app.click_at(At::Toolbar, "main");
+    app.sees_not("You are on");
+}
+
+#[test]
+fn a_long_list_follows_the_arrows() {
+    let home = Home::new();
+    let repo = Repo::new("switch-long");
+    for i in 0..60 {
+        repo.git(&["branch", &format!("b{i:02}-{}", "long-".repeat(30))]);
+    }
+    let mut app = home.open(&[&repo]);
+    app.key(Modifiers::COMMAND, Key::B);
+    let button = app.item(At::Middle, "Checkout").rect;
+    for _ in 0..40 {
+        app.press_only(Key::ArrowDown);
+    }
+    app.settle();
+    let row = app.item(At::Middle, &format!("b40-{}", "long-".repeat(30))).rect;
+    assert!(row.bottom() < button.top() && row.right() <= button.right() + 8.0, "{row:?} {button:?}");
+    assert_eq!(app.item(At::Middle, "Checkout").rect, button, "the dialog stays where it is");
+    app.key(Modifiers::NONE, Key::Enter);
+    assert!(repo.head().starts_with("b40-"));
+}
+
+#[test]
 fn rename_and_undo() {
     let home = Home::new();
     let repo = two_branches("rename");

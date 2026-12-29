@@ -38,6 +38,7 @@ mod settings;
 mod sidebar;
 mod squash_merge;
 mod start_page;
+mod switch_branch;
 mod system;
 mod theme;
 #[cfg(test)]

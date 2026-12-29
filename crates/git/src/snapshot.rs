@@ -110,6 +110,8 @@ pub struct RepoSnapshot {
     /// The full message of HEAD, for amend.
     pub head_message: String,
     pub branches: Vec<Branch>,
+    /// Names of the branches checked out here lately, the last one first. Some may be gone; empty without a reflog.
+    pub recent_branches: Vec<String>,
     pub stashes: Vec<Stash>,
     /// Every checkout of the repository; empty without linked worktrees.
     pub worktrees: Vec<Worktree>,
@@ -190,6 +192,7 @@ pub fn load_focused(path: &Path, limit: usize, focused_refs: &[String]) -> Resul
 
     let worktrees = load_worktrees(&repo, &workdir);
     let branches = load_branches(&repo)?;
+    let recent_branches = load_recent_branches(&repo).unwrap_or_default();
     let mut refs: HashMap<Oid, Vec<RefLabel>> = HashMap::new();
     for b in &branches {
         refs.entry(b.target).or_default().push(RefLabel {
@@ -307,6 +310,7 @@ pub fn load_focused(path: &Path, limit: usize, focused_refs: &[String]) -> Resul
         head_id,
         head_message,
         branches,
+        recent_branches,
         stashes,
         worktrees,
         remotes,
@@ -324,6 +328,27 @@ pub fn load_focused(path: &Path, limit: usize, focused_refs: &[String]) -> Resul
         sequence,
         focused_refs,
     })
+}
+
+/// From HEAD's reflog; a worktree has its own.
+fn load_recent_branches(repo: &Repository) -> Result<Vec<String>, git2::Error> {
+    const MAX: usize = 50;
+    let mut out: Vec<String> = Vec::new();
+    if !repo.reference_has_log("HEAD")? {
+        return Ok(out);
+    }
+    for e in repo.reflog("HEAD")?.iter() {
+        let Some((from, to)) = e.message().ok().flatten().and_then(|m| m.strip_prefix("checkout: moving from ")?.split_once(" to ")) else { continue };
+        for name in [to, from] {
+            if out.len() < MAX && !out.iter().any(|n| n == name) {
+                out.push(name.to_owned());
+            }
+        }
+        if out.len() == MAX {
+            break;
+        }
+    }
+    Ok(out)
 }
 
 fn load_branches(repo: &Repository) -> Result<Vec<Branch>, git2::Error> {
@@ -566,6 +591,28 @@ mod tests {
         let repo = Repository::init(&dir).unwrap();
         repo.config().unwrap().set_str("user.email", "here@x.com").unwrap();
         assert_eq!(user_email(&dir).as_deref(), Some("here@x.com"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn recent_branches_are_listed_from_the_last_one() {
+        let dir = std::env::temp_dir().join(format!("gc-recent-branches-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let repo = Repository::init(&dir).unwrap();
+        repo.set_head("refs/heads/main").unwrap();
+        let env = GitEnv { identity: Some(("t".into(), "t@example.com".into())), ..GitEnv::default() };
+        let run = |op: Op| run_op(&dir, &env, &op).unwrap();
+        let recent = || load(&dir, 10).unwrap().recent_branches;
+        assert!(recent().is_empty(), "no commit yet");
+        std::fs::write(dir.join("a"), "a").unwrap();
+        run(Op::Commit { message: "checkout: moving from x to y".into(), amend: false, all: true });
+        assert!(recent().is_empty(), "never switched");
+        for name in ["one", "topic/two"] {
+            run(Op::CreateBranch { name: name.into(), at: "HEAD".into(), checkout: true });
+        }
+        run(Op::Checkout("one".into()));
+        run(Op::Checkout("main".into()));
+        assert_eq!(recent(), ["main", "one", "topic/two"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

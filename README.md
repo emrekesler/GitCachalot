@@ -52,6 +52,7 @@ Open a file from the selected commit to compare both versions side by side. Here
 
 - **Commit graph** — colored lanes, branch and tag labels, avatars, virtualized rendering for long histories.
 - **Branches** — checkout, create, rename, choose the upstream, delete (single, a whole folder, or on the remote), clean up merged and orphaned ones together, drag a branch onto another to merge or rebase.
+- **Switch branches from the keyboard** — `Ctrl+B` (`⌘B` on macOS) or a click on the branch name in the toolbar: type a part of a name and press Enter. The branches you used last come first.
 - **Pull or push another branch** — fast-forward or push a branch from its menu without leaving the one you are on.
 - **Push up to a commit** — push the finished commits of your branch and keep the later ones to yourself, from the commit menu.
 - **Clone** — choose a repository from your GitHub or Bitbucket account, or type any address; watch the progress in percent, and cancel at any time without anything half-finished staying behind.

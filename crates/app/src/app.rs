@@ -31,6 +31,7 @@ use crate::remote_status::RemoteStatus;
 use crate::avatar::Avatars;
 use crate::settings::{self, Section, SettingsAction, SettingsPage};
 use crate::start_page::{self, StartAction, StartCtx, WsView};
+use crate::switch_branch::{self, SwitchBranch};
 use crate::untrack::Untrack;
 use crate::update;
 use crate::upstream::{self, UpstreamDialog};
@@ -175,6 +176,7 @@ pub enum Dialog {
     /// `upstream`: its name if a remote branch of the same name is tracked; `untrack` is asked only then.
     RenameBranch { from: String, name: String, upstream: Option<String>, untrack: bool },
     Upstream(UpstreamDialog),
+    SwitchBranch(SwitchBranch),
     ForcePush { set_upstream: Option<(String, String)> },
     HookRejected(HookRejected),
     /// Add a remote (`edit: None`) or edit one (`edit`: its current name and URL).
@@ -2382,8 +2384,19 @@ impl GcApp {
                 let width = (ui.available_width() - 865.0).clamp(122.0, 300.0);
                 let head = RichText::new(format!("{}  {branch}", icons::GIT_BRANCH))
                     .font(theme::semibold(14.0)).color(theme::c().text_strong);
-                ui.add_sized([width, 28.0], egui::Label::new(head).truncate())
-                    .on_hover_text(format!("{} / {branch}", t.name()));
+                // Not disabled while it can't be used: the branch's name should stay readable.
+                let switch = can_switch_branch(t);
+                let sense = if switch { egui::Sense::click() } else { egui::Sense::hover() };
+                let mut tip = format!("{} / {branch}", t.name());
+                if switch {
+                    tip = format!("{tip}\n{} ({})", tr("Switch branch"), switch_branch::SHORTCUT);
+                }
+                // Without `frame(false)`, a button that can't be clicked gets the border of a text box.
+                let button = egui::Button::new(head).truncate().frame_when_inactive(false).frame(switch).corner_radius(5).sense(sense);
+                let r = ui.add_sized([width, 28.0], button).on_hover_text(tip);
+                if r.clicked() {
+                    actions.push(Action::Dialog(Dialog::SwitchBranch(SwitchBranch::default())));
+                }
                 ui.separator();
                 let ok = t.busy.is_none() && snap.is_some();
                 let undo = t.undo.last().map_or(tr("Undo").to_owned(), |e| tf!("Undo: {op}", op = e.label));
@@ -2860,6 +2873,10 @@ impl GcApp {
                 Dialog::Upstream(d) => {
                     let snap = self.tabs.iter().find(|t| t.id == tab_id).and_then(|t| t.snap.as_deref());
                     keep = d.show(ui, snap, actions);
+                }
+                Dialog::SwitchBranch(d) => {
+                    let snap = self.tabs.iter().find(|t| t.id == tab_id).and_then(|t| t.snap.as_deref());
+                    keep = d.show(ui, snap, busy, actions);
                 }
                 Dialog::ForcePush { set_upstream } => {
                     dialog::head(ui, icons::WARNING, tr("Push rejected"), Some(tr("The remote has commits you don't have.")));
@@ -3786,6 +3803,11 @@ impl eframe::App for GcApp {
                 t.ui.focus_filter = true;
             }
         }
+        // Ctrl+B: switch to another branch.
+        let ctrl_b = |i: &egui::InputState| i.modifiers.command && !i.modifiers.alt && !i.modifiers.shift && i.key_pressed(egui::Key::B);
+        if self.dialog.is_none() && self.cloning.is_none() && can_switch_branch(&self.tabs[i]) && !egui::Popup::is_any_open(&ctx) && ctx.input(ctrl_b) {
+            actions.push(Action::Dialog(Dialog::SwitchBranch(SwitchBranch::default())));
+        }
         if self.tabs[i].snap.is_none() && !self.tabs[i].loading && self.tabs[i].error.is_none() {
             self.reload(&ctx, i);
         }
@@ -4288,6 +4310,11 @@ fn interactive_rebase_dialog(ui: &mut egui::Ui, onto: &str, items: &mut [TodoIte
         Foot::Cancel => false,
         Foot::None => true,
     }
+}
+
+/// Not while a conflict is being resolved (git refuses then) or a job covers the view.
+fn can_switch_branch(t: &RepoTab) -> bool {
+    t.snap.is_some() && t.conflict.is_none() && t.overlay.is_none()
 }
 
 fn tool_button(ui: &mut egui::Ui, icon: &str, label: &str, enabled: bool) -> bool {
