@@ -7,6 +7,7 @@ use gc_graph::Row;
 
 use crate::app::Action;
 use super::{cell, column_widths, handle_row, list_area, resize_columns, scroll_offset, text_painter, wip_cell, ColWidths};
+use crate::author_filter::AuthorFilter;
 use crate::avatar::{self, Avatars};
 use crate::i18n::t;
 
@@ -186,7 +187,9 @@ pub(crate) fn show(
 ) {
     let v = View { snap };
     let graph = v.graph();
-    header(ui, graph.max_cols, widths);
+    if let Some(row) = header(ui, graph.max_cols, widths, snap, &mut tab.authors, avatars) {
+        tab.scroll_to = Some(row);
+    }
     let n = snap.commits.len();
     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
     let footer = if n > 0 { 54.0 } else { 0.0 };
@@ -220,7 +223,7 @@ pub(crate) fn show(
             let focus = route.as_ref().map(|r| r.focus(i, hit.is_some())).unwrap_or_default();
             let commit = &snap.commits[i];
             let pick = hit.filter(|_| hovered_row == Some(i));
-            let faded = tab.search.as_ref().is_some_and(|s| s.fades(i));
+            let faded = tab.search.as_ref().is_some_and(|s| s.fades(i)) || tab.authors.fades(commit);
             if row(ui, snap, commit, &graph.rows[i], &cols, &focus, &tab.multi, tab.selected, faded, &tab.ui.summary, avatars, actions, pick) {
                 tab.merge_parent = pick.and_then(|(j, slot)| slot.map(|s| (snap.commits[j].id, s)));
             }
@@ -323,7 +326,8 @@ fn route_bar(ui: &mut egui::Ui, v: &View<'_>, tab: &mut crate::app::RepoTab, rou
     }
 }
 
-fn header(ui: &mut egui::Ui, lanes: usize, widths: &mut ColWidths) {
+/// Returns the row to scroll to if an author was picked.
+fn header(ui: &mut egui::Ui, lanes: usize, widths: &mut ColWidths, snap: &RepoSnapshot, authors: &mut AuthorFilter, avatars: &mut Avatars) -> Option<usize> {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEADER_H), Sense::hover());
     let p = ui.painter_at(rect);
     p.rect_filled(rect, 0.0, theme::c().header);
@@ -334,7 +338,6 @@ fn header(ui: &mut egui::Ui, lanes: usize, widths: &mut ColWidths) {
         (c.refs, t("BRANCH / TAG"), icons::GIT_BRANCH),
         (c.graph, t("GRAPH"), icons::GIT_COMMIT),
         (c.msg, t("COMMIT MESSAGE"), icons::CHAT_TEXT),
-        (c.author, t("AUTHOR"), icons::USER),
         (c.date, t("COMMIT DATE / TIME"), icons::CLOCK),
         (c.sha, "SHA", icons::HASH),
     ] {
@@ -354,7 +357,7 @@ fn header(ui: &mut egui::Ui, lanes: usize, widths: &mut ColWidths) {
         let cp = p.with_clip_rect(Rect::from_x_y_ranges(x0..=x1 - 3.0, rect.y_range()));
         cp.text(pos2(x, y), align, if fits { title } else { icon }, font, theme::c().text_dim);
     }
-
+    authors.heading(ui, Rect::from_x_y_ranges(c.author.0..=c.author.1, rect.y_range()), theme::semibold(11.0), snap, avatars)
 }
 
 #[allow(clippy::too_many_arguments)]

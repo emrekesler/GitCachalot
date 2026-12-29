@@ -96,6 +96,8 @@ pub enum Action {
     LoadOlder,
     /// Open the commit search bar, or focus it if it is already open.
     Search,
+    /// Pick out the commits of whoever wrote this one; `None`: everyone again.
+    PickAuthor(Option<Oid>),
     /// Commit search: look for a text in what the commits change.
     SearchChanges(commit_search::Job),
     /// Find this text in the diff that was just opened.
@@ -338,6 +340,8 @@ pub struct RepoTab {
     /// Scroll the graph only as far as it takes to show this row.
     pub keep_in_view: Option<usize>,
     pub merge_parent: Option<(Oid, usize)>,
+    /// Whose commits stand out in the graph.
+    pub authors: crate::author_filter::AuthorFilter,
     /// The commit search bar, while it is open.
     pub search: Option<CommitSearch>,
     /// Asks for a refresh when the repository changes; dropped when the tab closes, which stops the watching.
@@ -614,6 +618,18 @@ impl GcApp {
         self.tabs.iter().any(|t| t.name() == name && t.stale)
     }
 
+    #[cfg(test)]
+    pub fn set_classic(&mut self, classic: bool) {
+        self.config.ui.classic_graph = classic;
+    }
+
+    /// Summaries of the commits that stay bright while an author is picked out.
+    #[cfg(test)]
+    pub fn bright(&self) -> Vec<&str> {
+        let t = &self.tabs[self.active];
+        t.snap.iter().flat_map(|s| &s.commits).filter(|c| !t.authors.fades(c)).map(|c| c.summary.as_str()).collect()
+    }
+
     /// Nothing is running in the background that would still change the screen.
     #[cfg(test)]
     pub fn idle(&self) -> bool {
@@ -675,6 +691,7 @@ impl GcApp {
             scroll_to: None,
             keep_in_view: None,
             merge_parent: None,
+            authors: Default::default(),
             search: None,
             watcher: None,
             stale: false,
@@ -2209,6 +2226,10 @@ impl GcApp {
                     t.search.get_or_insert_default().focus = true;
                 }
             }
+            Action::PickAuthor(id) => match (id, &t.snap) {
+                (Some(id), Some(snap)) => t.authors.pick(snap, id),
+                _ => t.authors.person = None,
+            },
             Action::SearchChanges(job) => {
                 let (tab, path, tx, ctx) = (t.id, t.workdir(), self.tx.clone(), ctx.clone());
                 std::thread::spawn(move || {
@@ -3972,7 +3993,7 @@ impl eframe::App for GcApp {
                         let before = self.config.ui.graph_columns;
                         let widths = &mut self.config.ui.graph_columns;
                         if self.config.ui.classic_graph {
-                            graph_view::show(ui, &snap, tab.selected, &tab.multi, &tab.ui.summary, &mut tab.scroll_to, tab.keep_in_view.take(), tab.search.as_ref(), widths, &mut self.avatars, &mut actions);
+                            graph_view::show(ui, &snap, tab.selected, &tab.multi, &tab.ui.summary, &mut tab.scroll_to, tab.keep_in_view.take(), tab.search.as_ref(), &mut tab.authors, widths, &mut self.avatars, &mut actions);
                         } else {
                             graph_view::modern::show(ui, &snap, tab, widths, &mut self.avatars, &mut actions);
                         }

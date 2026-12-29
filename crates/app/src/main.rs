@@ -4,6 +4,7 @@ mod app;
 mod arrow_keys;
 mod bitbucket;
 mod hosting;
+mod author_filter;
 mod avatar;
 mod change_author;
 mod clone_picker;

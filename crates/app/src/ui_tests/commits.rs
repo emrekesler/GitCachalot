@@ -1955,3 +1955,47 @@ fn bring_a_file_back_from_a_comparison() {
     assert_eq!(repo.read("a.txt"), "one\n");
     app.wait("the list to become empty", |a| a.mentions("Your files are the same as in this commit."));
 }
+
+#[test]
+fn one_authors_commits_can_be_picked_out() {
+    let home = Home::new();
+    let repo = Repo::new("authors");
+    let by = |who: &str, summary: &str| repo.git(&["commit", "-q", "--allow-empty", &format!("--author={who}"), "-m", summary]);
+    by("ada <ada@work.com>", "Ada one");
+    by("Bob <bob@x.com>", "Bob one");
+    by("Ada <ada@home.com>", "Ada two");
+    let mut app = home.open(&[&repo]);
+    for classic in [false, true] {
+        app.state_mut().set_classic(classic);
+        app.steps(2);
+        assert_eq!(app.state().bright().len(), 4);
+        app.click_at(At::Middle, "Author: everyone");
+        app.click("Ada");
+        app.wait("the heading", |a| a.has(At::Middle, "Author: Ada"));
+        assert_eq!(app.state().bright(), ["Ada two", "Ada one"], "both spellings and addresses");
+
+        // Searching, and Enter for the first match.
+        app.click_at(At::Middle, "Author: Ada");
+        app.type_text("BOB@");
+        app.key(Modifiers::NONE, Key::Enter);
+        app.wait("the heading", |a| a.has(At::Middle, "Author: Bob"));
+        assert_eq!(app.state().bright(), ["Bob one"]);
+
+        // Escape changes nothing.
+        app.click_at(At::Middle, "Author: Bob");
+        app.key(Modifiers::NONE, Key::Escape);
+        app.steps(3);
+        assert_eq!(app.state().bright(), ["Bob one"]);
+        app.click_at(At::Middle, "Author: Bob");
+        app.click("Everyone");
+        app.wait("the heading", |a| a.has(At::Middle, "Author: everyone"));
+    }
+
+    app.menu(At::Middle, "Bob one", &["More", "Pick out the commits of Bob"]);
+    assert_eq!(app.state().bright(), ["Bob one"]);
+    // New commits count too, and uncommitted changes never fade.
+    by("Bob <bob@x.com>", "Bob two");
+    repo.write("a.txt", "changed\n");
+    app.refresh();
+    assert_eq!(app.state().bright()[1..], ["Bob two", "Bob one"]);
+}

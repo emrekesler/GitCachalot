@@ -70,6 +70,7 @@ Open a file from the selected commit to compare both versions side by side. Here
 - **Arrow keys** — `↑` and `↓` move through the commits, or through the changed files while a diff is open; hold `Shift` to select several commits.
 - **Commit search** — `Ctrl+F` (`⌘F` on macOS) finds commits by message, author, SHA, branch or tag and jumps between the matches.
 - **Where is this commit?** — see which branches and tags already have a commit, and the first release it was in, from the commit menu.
+- **One author's commits** — click the AUTHOR heading of the graph and pick someone: their commits stay bright and the others fade.
 - **Search in changes** — find the commits that added or removed a text, such as a function name, and open the file at that spot; it starts when you pause typing.
 - **Behind reminder** — a branch that fell five or more commits behind the one it came from shows that beside its name, and once a day you are asked to bring it up to date: with a rebase, or with a merge or fast-forward where that suits the branch better. Merging the main branch into your own asks whether you would rather rebase, and before a rebase rewrites a branch others work on, you see who they are and what they should do.
 - **Merge preview** — see which files would conflict, and which uncommitted changes are in the way, before you merge a branch.

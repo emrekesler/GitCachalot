@@ -13,6 +13,7 @@ use gc_graph::Row;
 
 use crate::app::{branch_dnd, Action, Dialog, DragBranch};
 use crate::arrow_keys;
+use crate::author_filter::AuthorFilter;
 use crate::avatar::{self, Avatars};
 use crate::change_author;
 use crate::commit_search::CommitSearch;
@@ -192,11 +193,14 @@ pub fn show(
     scroll_to: &mut Option<usize>,
     keep_in_view: Option<usize>,
     search: Option<&CommitSearch>,
+    authors: &mut AuthorFilter,
     widths: &mut ColWidths,
     avatars: &mut Avatars,
     actions: &mut Vec<Action>,
 ) {
-    header(ui, snap.graph.max_cols, widths);
+    if let Some(row) = header(ui, snap.graph.max_cols, widths, snap, authors, avatars) {
+        *scroll_to = Some(row);
+    }
 
     let n = snap.commits.len();
     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
@@ -209,7 +213,7 @@ pub fn show(
             arrow_keys::keep_in_view(ui, row, range.start, ROW_H);
         }
         for i in range.clone() {
-            row(ui, snap, i, widths, selected, multi, search.is_some_and(|s| s.fades(i)), wip_summary, avatars, actions);
+            row(ui, snap, i, widths, selected, multi, search.is_some_and(|s| s.fades(i)) || authors.fades(&snap.commits[i]), wip_summary, avatars, actions);
         }
         if range.end >= n && snap.has_more {
             actions.push(Action::LoadMore);
@@ -217,7 +221,8 @@ pub fn show(
     });
 }
 
-fn header(ui: &mut egui::Ui, lanes: usize, widths: &mut ColWidths) {
+/// Returns the row to scroll to if an author was picked.
+fn header(ui: &mut egui::Ui, lanes: usize, widths: &mut ColWidths, snap: &RepoSnapshot, authors: &mut AuthorFilter, avatars: &mut Avatars) -> Option<usize> {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEADER_H), Sense::hover());
     let p = ui.painter_at(rect);
     p.rect_filled(rect, 0.0, theme::c().header);
@@ -228,7 +233,6 @@ fn header(ui: &mut egui::Ui, lanes: usize, widths: &mut ColWidths) {
         (c.refs, t("BRANCH / TAG"), icons::GIT_BRANCH),
         (c.graph, t("GRAPH"), icons::GIT_COMMIT),
         (c.msg, t("COMMIT MESSAGE"), icons::CHAT_TEXT),
-        (c.author, t("AUTHOR"), icons::USER),
         (c.date, t("COMMIT DATE / TIME"), icons::CLOCK),
         (c.sha, "SHA", icons::HASH),
     ] {
@@ -243,6 +247,7 @@ fn header(ui: &mut egui::Ui, lanes: usize, widths: &mut ColWidths) {
         let cp = p.with_clip_rect(Rect::from_x_y_ranges(x0..=x1 - 4.0, rect.y_range()));
         cp.text(pos2(x, y), Align2::LEFT_CENTER, text, font, theme::c().text_dim);
     }
+    authors.heading(ui, Rect::from_x_y_ranges(c.author.0..=c.author.1, rect.y_range()), FontId::proportional(11.0), snap, avatars)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -824,6 +829,10 @@ fn commit_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, c: &Commit, actions: &mut
     // What is needed only now and then, so that the menu stays short.
     ui.menu_button(t("More"), |ui| {
         push_item(ui, snap, c.id, actions);
+        if ui.button(tf!("Pick out the commits of {name}", name = c.author)).clicked() {
+            actions.push(Action::PickAuthor(Some(c.id)));
+            ui.close();
+        }
         if ui.button(t("Which branches and tags have it?")).clicked() {
             actions.push(Action::FindContaining(c.id));
             ui.close();
