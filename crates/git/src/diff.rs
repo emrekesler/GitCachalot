@@ -218,9 +218,7 @@ fn diff_of(path: &Path, source: DiffSource, file: &str, full_file: bool, ignore_
                     _ => continue, // "\ No newline at end of file" etc.
                 };
                 // shortcut: the content is assumed to be UTF-8; for other encodings add chardetng + encoding_rs.
-                let text = String::from_utf8_lossy(line.content())
-                    .trim_end_matches(['\n', '\r'])
-                    .replace('\t', "    ");
+                let text = String::from_utf8_lossy(line.content()).trim_end_matches(['\n', '\r']).to_owned();
                 let idx = lines.len();
                 lines.push(Line { kind, old_no: line.old_lineno(), new_no: line.new_lineno(), text, hunk: h, idx });
             }
@@ -406,7 +404,7 @@ mod tests {
             index.add_path(Path::new(name)).unwrap();
         }
         index.write().unwrap();
-        write("indent.txt", "a\n    b  \nc\n");
+        write("indent.txt", "a\n\tb  \nc\n");
         write("mixed.txt", "a\n    b\nC\n");
 
         let changed = |fd: &FileDiff| -> Vec<(LineKind, String)> {
@@ -415,7 +413,7 @@ mod tests {
         };
         for full_file in [false, true] {
             let plain = file_diff(&dir, DiffSource::WorkTree, "indent.txt", full_file).unwrap();
-            assert_eq!(changed(&plain).len(), 2);
+            assert_eq!(changed(&plain), [(LineKind::Del, "b".to_owned()), (LineKind::Add, "\tb  ".to_owned())], "tabs stay tabs");
             assert!(plain.patch.is_some());
             let fd = file_diff_ignoring_whitespace(&dir, DiffSource::WorkTree, "indent.txt", full_file).unwrap();
             assert!(changed(&fd).is_empty() && !fd.binary);

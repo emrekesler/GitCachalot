@@ -22,6 +22,7 @@ mod image_diff;
 mod lost_commits;
 mod move_commits;
 mod diff_search;
+mod diff_select;
 mod diff_view;
 mod github;
 mod gk_import;

@@ -4,6 +4,7 @@
 use std::collections::HashSet;
 use std::ops::Range;
 
+use eframe::egui::containers::scroll_area::{DragScroll, ScrollSource};
 use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, FontId, Frame, Layout, Margin, Painter, Rect, RichText, Sense, Stroke};
 use gc_git::{partial_patch, short, split_rows, DiffSource, FileDiff, HistoryEntry, Line, LineKind, Op, SplitRow};
@@ -11,6 +12,7 @@ use gc_git::{partial_patch, short, split_rows, DiffSource, FileDiff, HistoryEntr
 use crate::app::{Action, Dialog};
 use crate::commit_search;
 use crate::diff_search::{DiffSearch, Hit};
+use crate::diff_select::{self, Drawn, TextSelection};
 use crate::highlight::{Highlight, Spans};
 use crate::i18n::t;
 use crate::image_diff;
@@ -24,6 +26,7 @@ pub use blame_view::{read_blame, BlamePage};
 
 const ROW_H: f32 = 18.0;
 const GUTTER: f32 = 56.0;
+const INLINE_GUTTER: f32 = 106.0;
 
 pub enum InlineRow {
     Header(usize, String),
@@ -91,6 +94,10 @@ pub struct DiffView {
     visible: Range<usize>,
     /// Horizontal extent of a match to bring into view.
     reveal_x: Option<(f32, f32)>,
+    /// Text selected with the mouse, to be copied.
+    text: Option<TextSelection>,
+    /// The side of a split row the right-click menu was opened on.
+    menu_right: bool,
 }
 
 /// Columns a line takes up; the font draws a tab four columns wide.
@@ -104,6 +111,7 @@ struct Ctx<'a> {
     hl: &'a Highlight,
     hscroll: f32,
     search: Option<&'a DiffSearch>,
+    text: Option<&'a TextSelection>,
 }
 
 /// Scope of a partial operation.
@@ -151,12 +159,15 @@ impl DiffView {
             version: 0,
             visible: 0..0,
             reveal_x: None,
+            text: None,
+            menu_right: true,
         }
     }
 
     pub fn set_data(&mut self, result: Result<(FileDiff, Highlight), String>) {
         self.loading = false;
         self.cursor = None;
+        let copyable = self.selected_text();
         self.content_changed();
         let fd = match result {
             Ok((fd, hl)) => {
@@ -186,6 +197,10 @@ impl DiffView {
                 self.inline.push(InlineRow::Header(i, h.header.clone()));
             }
             self.inline.extend(h.lines.iter().cloned().map(InlineRow::Line));
+        }
+        // Like the selected lines: kept while the same text is there.
+        if self.selected_text() != copyable {
+            self.text = None;
         }
         self.recompute_blocks();
         if std::mem::take(&mut self.focus_first) {
@@ -253,6 +268,54 @@ impl DiffView {
         }
     }
 
+    /// The text in a cell of the diff: a side of a split row, or an inline row (`right` is always true there).
+    fn cell(&self, row: usize, right: bool) -> Option<&str> {
+        let line = if self.split_view {
+            match self.split.get(row)? {
+                SplitRow::Pair(a, b) => if right { b } else { a }.as_ref()?,
+                SplitRow::Header(..) => return None,
+            }
+        } else {
+            match self.inline.get(row)? {
+                InlineRow::Line(l) => l,
+                InlineRow::Header(..) => return None,
+            }
+        };
+        Some(&line.text)
+    }
+
+    /// The text selected with the mouse.
+    fn selected_text(&self) -> Option<String> {
+        let s = self.text.as_ref()?;
+        Some(s.text(|row| self.cell(row, s.right))).filter(|t| !t.is_empty())
+    }
+
+    /// Starts, extends or ends the selection of text. `pressed`: the mouse button went down on a row.
+    fn select_text(&mut self, ui: &egui::Ui, row: usize, rect: Rect, view: Rect, pressed: bool) {
+        // A finger scrolls instead.
+        let press = ui.input(|i| i.pointer.primary_pressed() && !i.any_touches());
+        let pos = ui.input(|i| i.pointer.press_origin());
+        if press && pressed {
+            // Otherwise Ctrl+C would still go to the text box used last.
+            ui.memory_mut(|m| if let Some(id) = m.focused() { m.surrender_focus(id) });
+            self.text = Some(TextSelection::start(!self.split_view || pos.is_some_and(|p| p.x >= rect.center().x)));
+        } else if press && !egui::Popup::is_any_open(ui.ctx()) && pos.is_some_and(|p| !view.with_max_x(ui.max_rect().right()).contains(p)) {
+            // Something else may be selected now. The scroll bar at the right doesn't count.
+            self.text = None;
+        }
+        let Some(mut text) = self.text.take() else { return };
+        let code = match (self.split_view, text.right) {
+            (false, _) => rect.left() + INLINE_GUTTER..=rect.right(),
+            (true, false) => rect.left() + GUTTER..=rect.center().x - 1.0,
+            (true, true) => rect.center().x + 1.0 + GUTTER..=rect.right(),
+        };
+        let rows = if self.split_view { self.split.len() } else { self.inline.len() };
+        let (right, mut hscroll) = (text.right, self.hscroll);
+        text.follow(ui, &Drawn { row, rect, rows, view, code: code.into() }, press && pressed, &mut hscroll, |r| self.cell(r, right));
+        self.hscroll = hscroll;
+        self.text = Some(text);
+    }
+
     fn search_bar(&mut self, ui: &mut egui::Ui) {
         let Some(mut search) = self.search.take() else { return };
         let version = self.has_lines().then_some(self.version);
@@ -298,6 +361,7 @@ impl DiffView {
             _ => {}
         }
         self.mode = mode;
+        self.text = None;
         self.hscroll = 0.0;
         self.visible = 0..0;
     }
@@ -446,11 +510,18 @@ pub fn show(ui: &mut egui::Ui, dv: &mut DiffView, actions: &mut Vec<Action>) {
     let jump = dv.jump.take();
     if let Some(row) = dv.reveal_match(ui).or(jump) {
         area = area.vertical_scroll_offset((row as f32 * ROW_H - 80.0).max(0.0));
+    } else if let Some(offset) = dv.text.as_mut().and_then(TextSelection::take_scroll) {
+        area = area.vertical_scroll_offset(offset);
+    }
+    if dv.text.as_ref().is_some_and(TextSelection::dragging) {
+        // On a computer with a touch screen, dragging with the mouse would scroll too.
+        area = area.scroll_source(ScrollSource { drag: DragScroll::Never, ..Default::default() });
     }
     let mut clicked: Option<Line> = None;
     let mut hunk_action: Option<(Scope, bool)> = None;
-    let cx = Ctx { sel: &dv.selected, hl: &dv.hl, hscroll: dv.hscroll, search: dv.search.as_ref() };
+    let cx = Ctx { sel: &dv.selected, hl: &dv.hl, hscroll: dv.hscroll, search: dv.search.as_ref(), text: dv.text.as_ref() };
     let mut visible = 0..0;
+    let (mut first, mut pressed, mut menu_right) = (None, false, dv.menu_right);
     let out = area.show_rows(ui, ROW_H, n, |ui, range| {
         visible = range.clone();
         for i in range {
@@ -482,6 +553,19 @@ pub fn show(ui: &mut egui::Ui, dv: &mut DiffView, actions: &mut Vec<Action>) {
                     }
                 }
             };
+            first.get_or_insert((i, rect));
+            pressed |= resp.is_pointer_button_down_on();
+            if header.is_none() {
+                if let Some(pos) = resp.interact_pointer_pos()
+                    && resp.secondary_clicked()
+                {
+                    menu_right = !dv.split_view || pos.x >= rect.center().x;
+                }
+                if resp.hover_pos().is_some_and(|pos| on_code(pos.x, rect, dv.split_view)) {
+                    ui.set_cursor_icon(egui::CursorIcon::Text);
+                }
+                resp.context_menu(|ui| copy_menu(ui, dv, dv.cell(i, menu_right), actions));
+            }
             if let Some(h) = header
                 && dv.partial_enabled()
                 && let Some(a) = hunk_buttons(ui, rect, dv.source, h)
@@ -491,15 +575,44 @@ pub fn show(ui: &mut egui::Ui, dv: &mut DiffView, actions: &mut Vec<Action>) {
         }
     });
     dv.visible = visible;
+    dv.menu_right = menu_right;
     let view = out.inner_rect;
+    if let Some((row, rect)) = first {
+        dv.select_text(ui, row, rect, view, pressed);
+    }
+    if diff_select::copy_pressed(ui)
+        && let Some(text) = dv.selected_text()
+    {
+        actions.push(Action::Copy(text));
+    }
     scroll_markers(ui, view, n, &dv.marks);
-    let code_left = view.left() + if dv.split_view { GUTTER } else { 106.0 };
+    let code_left = view.left() + if dv.split_view { GUTTER } else { INLINE_GUTTER };
     horizontal_scroll(ui, dv, view, code_left);
     if let Some(line) = clicked {
         dv.toggle(&line);
     }
     if let Some((scope, discard)) = hunk_action {
         apply_partial(dv, scope, discard, actions);
+    }
+}
+
+/// Whether `x` is over the code of a row, not over its line numbers.
+fn on_code(x: f32, row: Rect, split: bool) -> bool {
+    match split {
+        true if x < row.center().x => x >= row.left() + GUTTER,
+        true => x >= row.center().x + GUTTER,
+        false => x >= row.left() + INLINE_GUTTER,
+    }
+}
+
+/// `line`: the text of the line that was right-clicked; none in a gap.
+fn copy_menu(ui: &mut egui::Ui, dv: &DiffView, line: Option<&str>, actions: &mut Vec<Action>) {
+    let selected = dv.selected_text();
+    if ui.add_enabled(selected.is_some(), egui::Button::new(t("Copy")).shortcut_text(diff_select::SHORTCUT)).clicked() {
+        actions.extend(selected.map(Action::Copy));
+    }
+    if ui.add_enabled(line.is_some(), egui::Button::new(t("Copy line"))).clicked() {
+        actions.extend(line.map(|l| Action::Copy(l.to_owned())));
     }
 }
 
@@ -633,11 +746,13 @@ fn header(ui: &mut egui::Ui, dv: &mut DiffView, actions: &mut Vec<Action>) {
             ui.separator();
             if ui.selectable_label(!dv.split_view, t("Inline")).clicked() && dv.split_view {
                 dv.split_view = false;
+                dv.text = None;
                 dv.view_changed = true;
                 dv.recompute_blocks();
             }
             if ui.selectable_label(dv.split_view, t("Split")).clicked() && !dv.split_view {
                 dv.split_view = true;
+                dv.text = None;
                 dv.view_changed = true;
                 dv.recompute_blocks();
             }
@@ -812,6 +927,9 @@ fn paint_side(p: &Painter, r: Rect, i: usize, line: Option<&Line>, old: bool, cx
     mark_selected(&p, r, l, cx.sel);
     let no = if old { l.old_no } else { l.new_no };
     gutter(&p, r, no, mark);
+    if let Some(part) = cx.text.and_then(|s| s.on(i, !old, &l.text)) {
+        diff_select::paint(&p, r, r.left() + GUTTER, &l.text, part, cx.hscroll);
+    }
     code(&p, r, r.left() + GUTTER, l, (i, !old || l.kind == LineKind::Context), cx);
 }
 
@@ -837,7 +955,10 @@ fn paint_inline(p: &Painter, rect: Rect, i: usize, row: &InlineRow, cx: &Ctx) {
         }
     }
     p.text(pos2(rect.left() + 92.0, y), Align2::LEFT_CENTER, mark, font, theme::c().text_dim);
-    code(p, rect, rect.left() + 106.0, l, (i, true), cx);
+    if let Some(part) = cx.text.and_then(|s| s.on(i, true, &l.text)) {
+        diff_select::paint(p, rect, rect.left() + INLINE_GUTTER, &l.text, part, cx.hscroll);
+    }
+    code(p, rect, rect.left() + INLINE_GUTTER, l, (i, true), cx);
 }
 
 /// Selected line: blue tint and a stripe on the left.
@@ -992,6 +1113,39 @@ mod tests {
 
             ui.key(&mut dv, Key::Escape, Modifiers::NONE);
             assert!(dv.search.is_none());
+        }
+    }
+
+    fn button(pos: egui::Pos2, pressed: bool) -> Event {
+        Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE }
+    }
+
+    #[test]
+    fn dragging_out_of_the_view_scrolls_on() {
+        let ui = Ui(egui::Context::default());
+        for split in [true, false] {
+            let mut dv = DiffView::new(DiffSource::WorkTree, "a.txt".into(), false, split);
+            dv.set_data(Ok((long_diff(), Highlight::default())));
+            dv.jump = None;
+            ui.frame(&mut dv, vec![]);
+            ui.frame(&mut dv, vec![]);
+            let (start, below) = (pos2(400.0, 300.0), pos2(5000.0, 5000.0));
+            ui.frame(&mut dv, vec![Event::PointerMoved(start)]);
+            ui.frame(&mut dv, vec![button(start, true)]);
+            ui.frame(&mut dv, vec![Event::PointerMoved(below)]);
+            for _ in 0..60 {
+                ui.frame(&mut dv, vec![]);
+            }
+            assert!(dv.visible.contains(&(dv.lines().last().unwrap().0)), "{:?}", dv.visible);
+            assert!(dv.hscroll > 100.0, "{}", dv.hscroll);
+            ui.frame(&mut dv, vec![button(below, false)]);
+            assert!(dv.selected_text().unwrap().ends_with("line 198\nline 199"));
+
+            let kept = dv.selected_text();
+            dv.set_data(Ok((long_diff(), Highlight::default())));
+            assert_eq!(dv.selected_text(), kept, "read again without a change");
+            dv.set_data(Ok((diff(vec![(LineKind::Add, "ş".into())]), Highlight::default())));
+            assert!(dv.text.is_none(), "the text is gone");
         }
     }
 

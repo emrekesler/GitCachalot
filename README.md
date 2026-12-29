@@ -101,6 +101,7 @@ Open a file from the selected commit to compare both versions side by side. Here
 - **Blame, step by step** — point at a line to read why it was changed, click to go to that commit, or see the blame as it was before it, also through a rename.
 - **Image diff** — see the old and the new version of a changed PNG, JPEG, BMP or ICO file, with their dimensions and file sizes.
 - **Find in a diff** — `Ctrl+F` (`⌘F` on macOS) in an open diff or blame marks every match and jumps between them.
+- **Copy from a diff** — drag over the code and press `Ctrl+C` (`⌘C` on macOS); side by side, only the version you started on is copied, without line numbers or +/− signs.
 - **Undo / redo** for commits, checkouts, merges, rebases and branch deletions.
 - **Find lost commits** — list commits left behind by a reset, an amend or a deleted branch, see what they changed and bring them back with a new branch.
 - **Stash a single file** — move one file’s changes to a stash from the file menu and leave the rest in place.

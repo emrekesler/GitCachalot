@@ -633,6 +633,16 @@ impl App {
         assert!(!self.mentions(text), "{text:?} is still on screen:\n{}", self.dump());
     }
 
+    /// The system's copy shortcut; the window gets it as an event of its own, not as a key.
+    pub fn copy_shortcut(&mut self) {
+        self.h.event(egui::Event::Copy);
+        self.steps(2);
+    }
+
+    pub fn copied_nothing(&self) -> bool {
+        self.clipboard.is_none()
+    }
+
     /// What was copied last.
     #[track_caller]
     pub fn copied(&mut self) -> String {
