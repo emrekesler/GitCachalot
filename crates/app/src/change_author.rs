@@ -23,11 +23,15 @@ fn blocked(ui: &egui::Ui, snap: &RepoSnapshot, ids: &[Oid]) -> Option<&'static s
     if snap.op != RepoOp::None || snap.conflicts() > 0 {
         return Some(t("Resolve the conflicts or finish the operation in progress first."));
     }
+    (!in_history(ui, snap, ids)).then(|| t("Only commits in the checked-out branch's history can be changed."))
+}
+
+/// Whether all of these commits are in the checked-out branch's history.
+pub fn in_history(ui: &egui::Ui, snap: &RepoSnapshot, ids: &[Oid]) -> bool {
     // Reads the history, so it is worked out once per menu and not on every frame.
-    let key = egui::Id::unique(("change author", &snap.workdir, snap.head_id, ids));
+    let key = egui::Id::unique(("in history", &snap.workdir, snap.head_id, ids));
     // If it can't be read, the operation itself says why.
-    let ok = ui.data_mut(|d| *d.get_temp_mut_or_insert_with(key, || gc_git::in_head_history(&snap.workdir, ids).unwrap_or(true)));
-    (!ok).then(|| t("Only commits in the checked-out branch's history can be changed."))
+    ui.data_mut(|d| *d.get_temp_mut_or_insert_with(key, || gc_git::in_head_history(&snap.workdir, ids).unwrap_or(true)))
 }
 
 pub struct ChangeAuthor {

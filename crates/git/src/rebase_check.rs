@@ -98,7 +98,7 @@ pub enum Check {
     Clear,
     Shared(Pushed),
     RebaseInstead(RebaseAdvice),
-    /// Ignored files on disk that the merge would write over, sorted; git doesn't ask.
+    /// Ignored files on disk that the operation would write over, sorted; git doesn't ask.
     Overwrites(Vec<String>),
     /// It couldn't be found out whether the branch is shared.
     Unknown(String),
@@ -108,7 +108,7 @@ pub enum Check {
 pub fn needs_check(op: &Op) -> bool {
     matches!(
         op,
-        Op::Merge(_) | Op::CheckoutAndMerge { .. } | Op::Rebase(_) | Op::RebaseBranch { .. } | Op::InteractiveRebase { .. } | Op::Pull { rebase: true } | Op::AddToCommit(_) | Op::ChangeAuthor { .. }
+        Op::Merge(_) | Op::CherryPick(_) | Op::Revert(_) | Op::CheckoutAndMerge { .. } | Op::Rebase(_) | Op::RebaseBranch { .. } | Op::InteractiveRebase { .. } | Op::Pull { rebase: true } | Op::AddToCommit(_) | Op::ChangeAuthor { .. }
     )
 }
 
@@ -132,6 +132,11 @@ pub fn check_op(path: &Path, me: &Me, op: &Op) -> Check {
             Ok(files) if !files.is_empty() => Check::Overwrites(files),
             _ => merge(None, source).unwrap_or(Check::Clear),
         },
+        // If this fails, the operation itself reports what is wrong with the repository.
+        Op::CherryPick(ids) | Op::Revert(ids) => match brought_back(path, ids, matches!(op, Op::Revert(_))) {
+            Ok(files) if !files.is_empty() => Check::Overwrites(files),
+            _ => Check::Clear,
+        },
         Op::CheckoutAndMerge { target, source } => merge(Some(target), source).unwrap_or(Check::Clear),
         _ if needs_check(op) => match rewritten_and_pushed(path, me, op) {
             Ok(Some(p)) if !p.people.is_empty() => Check::Shared(p),
@@ -149,16 +154,41 @@ fn overwritten(path: &Path, source: &str) -> Result<Vec<String>, git2::Error> {
     let (ours, theirs) = (repo.head()?.peel_to_commit()?, repo.revparse_single(source)?.peel_to_commit()?);
     let base = repo.find_commit(repo.merge_base(ours.id(), theirs.id())?)?;
     let diff = repo.diff_tree_to_tree(Some(&base.tree()?), Some(&theirs.tree()?), None)?;
+    ignored_on_disk(&repo, path, files_with(&diff, Delta::Added))
+}
+
+/// The same for cherry-picking commits, or for reverting them: that brings back the files they removed, for example one
+/// that git stopped tracking and that is ignored since.
+fn brought_back(path: &Path, ids: &[Oid], revert: bool) -> Result<Vec<String>, git2::Error> {
+    let repo = Repository::open(path)?;
     let mut files = Vec::new();
-    for d in diff.deltas().filter(|d| d.status() == Delta::Added) {
-        let Some(file) = d.new_file().path_bytes().map(|p| String::from_utf8_lossy(p).into_owned()) else { continue };
-        let tracked = ours.tree()?.get_path(Path::new(&file)).is_ok();
+    for id in ids {
+        let c = repo.find_commit(*id)?;
+        let Ok(parent) = c.parent(0) else { continue };
+        let diff = repo.diff_tree_to_tree(Some(&parent.tree()?), Some(&c.tree()?), None)?;
+        files.extend(files_with(&diff, if revert { Delta::Deleted } else { Delta::Added }));
+    }
+    ignored_on_disk(&repo, path, files)
+}
+
+fn files_with(diff: &git2::Diff, change: Delta) -> Vec<String> {
+    let changed = diff.deltas().filter(|d| d.status() == change);
+    changed.filter_map(|d| d.new_file().path_bytes().map(|p| String::from_utf8_lossy(p).into_owned())).collect()
+}
+
+/// Those of the files that HEAD doesn't have, that are ignored and that exist on disk; sorted.
+fn ignored_on_disk(repo: &Repository, path: &Path, files: Vec<String>) -> Result<Vec<String>, git2::Error> {
+    let head = repo.head()?.peel_to_tree()?;
+    let mut found = Vec::new();
+    for file in files {
+        let tracked = head.get_path(Path::new(&file)).is_ok();
         if !tracked && path.join(&file).symlink_metadata().is_ok() && repo.is_path_ignored(&file)? {
-            files.push(file);
+            found.push(file);
         }
     }
-    files.sort_unstable();
-    Ok(files)
+    found.sort_unstable();
+    found.dedup();
+    Ok(found)
 }
 
 /// Whether the checked-out branch has fallen far enough behind the branch it came from to suggest a rebase.
@@ -680,6 +710,28 @@ mod tests {
         }
         r.run(Op::Merge("side".into()));
         assert_eq!(r.check(Op::Merge("side".into())), Check::Clear);
+    }
+
+    #[test]
+    fn cherry_picks_and_reverts_over_ignored_files_are_asked_about() {
+        let r = Repo::new("brought-back");
+        r.write("local.env", "old");
+        r.git(&["add", "-A"]);
+        r.git(&["commit", "-q", "-m", "Settings"]);
+        let added = repo_id(&r, "HEAD");
+        r.git(&["rm", "-q", "--cached", "local.env"]);
+        r.write(".gitignore", "*.env\n");
+        r.git(&["add", "-A"]);
+        r.git(&["commit", "-q", "-m", "Stop tracking"]);
+        let removed = repo_id(&r, "HEAD");
+        let asked = Check::Overwrites(vec!["local.env".into()]);
+        assert_eq!(r.check(Op::Revert(vec![removed])), asked);
+        assert_eq!(r.check(Op::CherryPick(vec![added, removed])), asked);
+        // The other way round they only remove it, which git leaves alone.
+        assert_eq!(r.check(Op::Revert(vec![added])), Check::Clear);
+        assert_eq!(r.check(Op::CherryPick(vec![removed])), Check::Clear);
+        std::fs::remove_file(r.dir.join("local.env")).unwrap();
+        assert_eq!(r.check(Op::Revert(vec![removed])), Check::Clear, "nothing is on disk");
     }
 
     #[test]

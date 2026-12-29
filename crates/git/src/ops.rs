@@ -121,8 +121,12 @@ pub enum Op {
     MergeAbort,
     /// Applies the commits in the given order (oldest to newest).
     CherryPick(Vec<Oid>),
-    /// Adds the reverse of the commit as a new commit.
-    Revert(Oid),
+    /// Adds the reverse of each commit as a new commit, in the given order (newest to oldest).
+    Revert(Vec<Oid>),
+    /// Commits the cherry-pick/revert stopped by a conflict and goes on with the later commits (`revert`: which one).
+    SequenceContinue { revert: bool },
+    /// Leaves out the commit at which several cherry-picks/reverts stopped and goes on with the later ones.
+    SequenceSkip,
     /// Aborts a cherry-pick/revert stopped by a conflict (`revert`: which one).
     SequenceAbort { revert: bool },
     /// Moves the checked-out branch (or HEAD) to the commit.
@@ -154,8 +158,8 @@ pub enum Op {
     Commit { message: String, amend: bool, all: bool },
     /// Changes only the message of the last commit; staged changes don't go into the commit.
     RewordHead(String),
-    /// `Commit`, `RewordHead` or `MergeContinue` again after a hook refused it, this time without the hooks. `head`:
-    /// where HEAD was then.
+    /// `Commit`, `RewordHead`, `MergeContinue` or `SequenceContinue` again after a hook refused it, this time without
+    /// the hooks. `head`: where HEAD was then.
     WithoutHooks { op: Box<Op>, head: HeadState },
     /// Add the staged changes to this commit of the current branch; later commits are applied on top again.
     AddToCommit(Oid),
@@ -204,7 +208,7 @@ pub struct RefState {
 /// Reads the ref state if the repository is in its normal state (not in the middle of a merge/rebase).
 pub fn ref_state(path: &Path) -> Option<RefState> {
     let repo = Repository::discover(path).ok()?;
-    if repo.state() != RepositoryState::Clean {
+    if repo.state() != RepositoryState::Clean || crate::sequence::sequence(&repo).is_some() {
         return None;
     }
     let head = repo.head().ok()?;
@@ -426,15 +430,15 @@ pub fn run_op(repo: &Path, env: &GitEnv, op: &Op) -> Result<String, OpError> {
         Op::RebaseSkip => rebased(git(&["rebase", "--skip"])?),
         Op::RebaseAbort => rebased(git(&["rebase", "--abort"])?),
         Op::MergeContinue | Op::RewordHead(_) => commit(repo, env, op),
+        Op::WithoutHooks { op, head } if matches!(**op, Op::SequenceContinue { .. }) => crate::sequence::proceed(repo, env, op, Some(head)),
         Op::WithoutHooks { op, head } => commit_without_hooks(repo, env, op, head),
         Op::MergeAbort => git(&["merge", "--abort"]),
-        Op::CherryPick(ids) => {
-            let ids: Vec<String> = ids.iter().map(Oid::to_string).collect();
-            git(&with_paths(&["cherry-pick"], &ids))
-        }
-        Op::Revert(id) => git(&["revert", "--no-edit", &id.to_string()]),
+        Op::CherryPick(ids) => crate::sequence::start(repo, env, false, ids),
+        Op::Revert(ids) => crate::sequence::start(repo, env, true, ids),
         Op::RevertMerge { id, keep } => crate::revert_merge::revert_merge(repo, env, *id, *keep),
-        Op::SequenceAbort { revert } => git(&[if *revert { "revert" } else { "cherry-pick" }, "--abort"]),
+        Op::SequenceContinue { .. } => crate::sequence::proceed(repo, env, op, None),
+        Op::SequenceSkip => crate::sequence::skip(repo, env),
+        Op::SequenceAbort { revert } => crate::sequence::abort(repo, env, *revert),
         Op::Reset { to, mode } => {
             let flag = match mode {
                 ResetMode::Soft => "--soft",
@@ -1053,7 +1057,7 @@ mod apply_tests {
         run(Op::Checkout(main));
         run(Op::CherryPick(vec![side]));
         assert!(dir.join("g.txt").exists());
-        run(Op::Revert(head()));
+        run(Op::Revert(vec![head()]));
         assert!(!dir.join("g.txt").exists());
         assert_eq!(out(&["rev-list", "--count", "HEAD"]), "3");
         let _ = std::fs::remove_dir_all(&dir);

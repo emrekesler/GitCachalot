@@ -774,7 +774,7 @@ fn commit_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, c: &Commit, actions: &mut
     if c.parents.len() > 1 {
         enabled_item(ui, t("Revert merge…").into(), true, Action::StartRevertMerge(c.id), actions);
     } else {
-        enabled_item(ui, t("Revert commit").into(), single, Action::Op(Op::Revert(c.id)), actions);
+        enabled_item(ui, t("Revert commit").into(), single, Action::Op(Op::Revert(vec![c.id])), actions);
     }
     if snap.has_wip() {
         let blocked = add_to_commit_blocked(snap, c.id);
@@ -857,7 +857,7 @@ fn web_items(ui: &mut egui::Ui, snap: &RepoSnapshot, id: Oid, actions: &mut Vec<
     item(ui, tf!("Open commit on {host}", host), Action::OpenUrl);
 }
 
-/// Menu for several selected commits: cherry-pick them all and (if possible) combine them into one commit.
+/// Menu for several selected commits: cherry-pick or revert them all and (if possible) combine them into one commit.
 fn multi_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, multi: &[Oid], actions: &mut Vec<Action>) {
     let commits: Vec<&Commit> = multi.iter().filter_map(|id| snap.index_of.get(id).map(|&r| &snap.commits[r])).collect();
     let n = commits.len();
@@ -877,6 +877,21 @@ fn multi_menu(ui: &mut egui::Ui, snap: &RepoSnapshot, multi: &[Oid], actions: &m
         && let Some((onto, items)) = squash
     {
         actions.push(Action::Op(Op::InteractiveRebase { onto, items }));
+        ui.close();
+    }
+    let blocked = if !no_merges {
+        Some(t("Not available for merge commits and the first commit."))
+    } else if snap.op != RepoOp::None || snap.conflicts() > 0 {
+        Some(t("Resolve the conflicts or finish the operation in progress first."))
+    } else if !change_author::in_history(ui, snap, multi) {
+        Some(t("Only commits in the checked-out branch's history can be reverted."))
+    } else {
+        None
+    };
+    let r = ui.add_enabled(blocked.is_none(), egui::Button::new(tf!("Revert {n} commits", n)));
+    if r.on_disabled_hover_text(blocked.unwrap_or_default()).clicked() {
+        // Newest first, so that each one finds the files as it left them.
+        actions.push(Action::Op(Op::Revert(multi.to_vec())));
         ui.close();
     }
     change_author::menu_item(ui, snap, multi, actions);

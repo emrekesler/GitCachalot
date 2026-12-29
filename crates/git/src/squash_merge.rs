@@ -97,7 +97,7 @@ fn changed_files(repo: &Repository, from: Oid, to: Oid) -> Result<Vec<(String, D
 }
 
 /// Does the index differ from HEAD? Reads the index from the disk again, because git changes it between calls.
-fn has_staged(repo: &Repository) -> Result<bool, git2::Error> {
+pub(crate) fn has_staged(repo: &Repository) -> Result<bool, git2::Error> {
     let mut index = repo.index()?;
     index.read(true)?;
     let head = repo.head()?.peel_to_tree()?;

@@ -1688,13 +1688,17 @@ impl GcApp {
                             }
                         }
                         Err(e) => {
+                            // The skipped commit is gone, but the next one conflicts; what is open belongs to the old one.
+                            if matches!(op, Op::RebaseSkip | Op::SequenceSkip) {
+                                self.tabs[i].conflict = None;
+                            }
                             if let (true, Op::Push { force: false, set_upstream }) = (e.rejected, &op) {
                                 self.dialog = Some((tab, Dialog::ForcePush { set_upstream: set_upstream.clone() }));
                             }
                             let mut why = tr_error(&e.message);
                             let t = &mut self.tabs[i];
                             if e.rejected
-                                && matches!(op, Op::Commit { .. } | Op::RewordHead(_) | Op::MergeContinue)
+                                && matches!(op, Op::Commit { .. } | Op::RewordHead(_) | Op::MergeContinue | Op::SequenceContinue { .. })
                                 && let Some(head) = gc_git::head_state(&t.workdir())
                             {
                                 // The new text was typed over the old one; it isn't lost, so it can be corrected.
@@ -2478,11 +2482,14 @@ impl GcApp {
                 if conflicts > 0 {
                     ui.label(format!("· {}", tf!("{n} conflicts — resolve the files and stage them", n = conflicts)));
                 }
+                if let Some(s) = snap.sequence.as_ref().filter(|s| s.left > 0 && matches!(snap.op, RepoOp::CherryPick | RepoOp::Revert)) {
+                    ui.label(format!("· {}", tf!("{n} more commits after this one", n = s.left)));
+                }
                 let free = t.busy.is_none();
                 let mut btn = |ui: &mut egui::Ui, label: &str, enabled: bool, op: Op| {
                     let mut button = egui::Button::new(label);
                     // The step that finishes the operation; opaque, so the banner's yellow doesn't show through.
-                    if matches!(op, Op::RebaseContinue | Op::MergeContinue) {
+                    if matches!(op, Op::RebaseContinue | Op::MergeContinue | Op::SequenceContinue { .. }) {
                         button = button.fill(theme::c().panel.blend(theme::c().green.gamma_multiply(0.55)));
                     }
                     if ui.add_enabled(free && enabled, button).clicked() {
@@ -2499,10 +2506,13 @@ impl GcApp {
                         btn(ui, tr("Commit merge"), conflicts == 0, Op::MergeContinue);
                         btn(ui, tr("Abort"), true, Op::MergeAbort);
                     }
-                    // A single-commit cherry-pick/revert finishes with a commit once the conflicts are resolved.
                     RepoOp::CherryPick | RepoOp::Revert => {
-                        btn(ui, tr("Continue"), conflicts == 0, Op::MergeContinue);
-                        btn(ui, tr("Abort"), true, Op::SequenceAbort { revert: snap.op == RepoOp::Revert });
+                        let revert = snap.op == RepoOp::Revert;
+                        btn(ui, tr("Continue"), conflicts == 0, Op::SequenceContinue { revert });
+                        if snap.sequence.as_ref().is_some_and(|s| !s.committed) {
+                            btn(ui, tr("Skip"), true, Op::SequenceSkip);
+                        }
+                        btn(ui, tr("Abort"), true, Op::SequenceAbort { revert });
                     }
                     _ => {}
                 }
@@ -3182,8 +3192,12 @@ impl GcApp {
                 }
                 Dialog::Untrack(d) => keep = d.show(ui, actions),
                 Dialog::ConfirmStop(op) => {
-                    let skip = matches!(op, Op::RebaseSkip);
-                    let (title, what) = if skip {
+                    let skip = matches!(op, Op::RebaseSkip | Op::SequenceSkip);
+                    let snap = self.tabs.iter().find(|t| t.id == tab_id).and_then(|t| t.snap.as_deref());
+                    let committed = matches!(op, Op::SequenceAbort { .. }) && snap.and_then(|s| s.sequence.as_ref()).is_some_and(|s| s.committed);
+                    let (title, what) = if committed {
+                        (tr("Abort the operation?"), tr("You have made a commit since it stopped, so the commits made so far stay. Only the remaining ones are given up."))
+                    } else if skip {
                         (tr("Skip this commit?"), tr("The commit is left out of the branch, and conflicts resolved for it are lost."))
                     } else {
                         (tr("Abort the operation?"), tr("Everything goes back to how it was before it started, and conflicts resolved so far are lost."))
@@ -3898,7 +3912,7 @@ fn refresh_failed(error: &str) -> String {
 
 /// Ends the merge, rebase… in progress, or a commit of it, without its result.
 fn stops_operation(op: &Op) -> bool {
-    matches!(op, Op::RebaseAbort | Op::RebaseSkip | Op::MergeAbort | Op::SequenceAbort { .. })
+    matches!(op, Op::RebaseAbort | Op::RebaseSkip | Op::MergeAbort | Op::SequenceSkip | Op::SequenceAbort { .. })
 }
 
 /// Actions that put something else in place of the conflict view.
@@ -4002,7 +4016,13 @@ fn op_label(op: &Op) -> String {
             [one] => tf!("Cherry-pick {sha}", sha = short(*one)),
             _ => tf!("Cherry-pick {n} commits", n = ids.len()),
         },
-        Op::Revert(id) => tf!("Revert {sha}", sha = short(*id)),
+        Op::Revert(ids) => match ids.as_slice() {
+            [one] => tf!("Revert {sha}", sha = short(*one)),
+            _ => tf!("Revert {n} commits", n = ids.len()),
+        },
+        Op::SequenceContinue { revert: true } => tr("Revert continue").into(),
+        Op::SequenceContinue { .. } => tr("Cherry-pick continue").into(),
+        Op::SequenceSkip => tr("Skip").into(),
         Op::RevertMerge { id, .. } => tf!("Revert merge {sha}", sha = short(*id)),
         Op::SequenceAbort { .. } => tr("Abort").into(),
         Op::Reset { to, mode } => {

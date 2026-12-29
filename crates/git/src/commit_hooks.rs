@@ -30,7 +30,7 @@ fn command(op: &Op) -> Option<(Vec<&'static str>, Option<&[u8]>)> {
         Op::Commit { message, amend: false, .. } => (vec!["commit", "-F", "-"], Some(message.as_bytes())),
         Op::Commit { message, amend: true, .. } => (vec!["commit", "-F", "-", "--amend"], Some(message.as_bytes())),
         Op::RewordHead(message) => (vec!["commit", "--amend", "--only", "--allow-empty", "-F", "-"], Some(message.as_bytes())),
-        Op::MergeContinue => (vec!["commit", "--no-edit"], None),
+        Op::MergeContinue | Op::SequenceContinue { .. } => (vec!["commit", "--no-edit"], None),
         _ => return None,
     })
 }

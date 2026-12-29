@@ -1,3 +1,4 @@
+use crate::sequence::Sequence;
 use crate::worktree::{load_worktrees, Worktree};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -127,6 +128,8 @@ pub struct RepoSnapshot {
     pub unstaged: Vec<FileChange>,
     pub staged: Vec<FileChange>,
     pub op: RepoOp,
+    /// Several commits being cherry-picked or reverted; `op` says which.
+    pub sequence: Option<Sequence>,
     /// Full names of the refs whose history alone was loaded; empty when everything is shown.
     pub focused_refs: Vec<String>,
 }
@@ -275,8 +278,14 @@ pub fn load_focused(path: &Path, limit: usize, focused_refs: &[String]) -> Resul
         .ok()
         .and_then(|r| r.symbolic_target().ok().flatten().map(|t| t.trim_start_matches("refs/remotes/origin/").to_owned()));
 
+    let sequence = crate::sequence::sequence(&repo);
     let op = match repo.state() {
-        RepositoryState::Clean => RepoOp::None,
+        // Between two commits of a sequence.
+        RepositoryState::Clean => match &sequence {
+            Some(s) if s.revert => RepoOp::Revert,
+            Some(_) => RepoOp::CherryPick,
+            None => RepoOp::None,
+        },
         RepositoryState::Merge => RepoOp::Merge,
         RepositoryState::Rebase
         | RepositoryState::RebaseInteractive
@@ -312,6 +321,7 @@ pub fn load_focused(path: &Path, limit: usize, focused_refs: &[String]) -> Resul
         unstaged,
         staged,
         op,
+        sequence,
         focused_refs,
     })
 }

@@ -1158,6 +1158,192 @@ fn revert_a_merge() {
     app.wait("the reason", |a| a.mentions("This merge isn't in the history of the checked-out branch"));
 }
 
+/// Selects these commits, which are on screen.
+fn select(app: &mut App, summaries: &[&str]) {
+    app.click_at(At::Middle, summaries[0]);
+    for s in &summaries[1..] {
+        app.click_with(At::Middle, s, Modifiers::COMMAND);
+    }
+}
+
+#[test]
+fn revert_several_commits() {
+    let home = Home::new();
+    let repo = Repo::new("revert-several");
+    repo.git(&["branch", "side"]);
+    for name in ["b", "c", "d"] {
+        repo.commit(&format!("{name}.txt"), "1\n", &format!("Add {name}"));
+    }
+    repo.git(&["switch", "-q", "side"]);
+    repo.commit("s.txt", "s\n", "Side work");
+    repo.git(&["switch", "-q", "main"]);
+    let start = repo.sha("main");
+    let mut app = home.open(&[&repo]);
+
+    // Closing the menu changes nothing.
+    select(&mut app, &["Add b", "Add d"]);
+    app.menu(At::Middle, "Add d", &[]);
+    app.sees("Revert 2 commits");
+    app.key(Modifiers::NONE, Key::Escape);
+    assert_eq!(repo.sha("main"), start);
+
+    app.menu(At::Middle, "Add d", &["Revert 2 commits"]);
+    app.done("Revert 2 commits done");
+    assert_eq!(repo.log("main")[..2], ["Revert \"Add b\"", "Revert \"Add d\""]);
+    assert!(!repo.dir.join("b.txt").exists() && repo.dir.join("c.txt").exists() && !repo.dir.join("d.txt").exists());
+    app.undo();
+    assert_eq!((repo.sha("main"), repo.status()), (start.clone(), String::new()));
+
+    // An uncommitted change is in the way of the second one: nothing happens to the first either.
+    repo.write("b.txt", "edited\n");
+    app.refresh();
+    select(&mut app, &["Add b", "Add d"]);
+    app.menu(At::Middle, "Add d", &["Revert 2 commits"]);
+    app.failed("Nothing was changed: git couldn't go through all of the commits.");
+    assert_eq!((repo.sha("main"), repo.read("b.txt")), (start, "edited\n".into()));
+    app.sees_not("Revert in progress");
+
+    // A commit of another branch, and the first commit.
+    for (other, why) in [("Side work", "Only commits in the checked-out branch's history can be reverted."), ("First", "Not available for merge commits and the first commit.")] {
+        select(&mut app, &["Add d", other]);
+        app.menu(At::Middle, "Add d", &[]);
+        assert!(!app.item(At::Any, "Revert 2 commits").enabled);
+        app.hover(At::Any, "Revert 2 commits");
+        app.wait("the reason", |a| a.mentions(why));
+        app.key(Modifiers::NONE, Key::Escape);
+    }
+}
+
+#[test]
+fn revert_several_commits_with_a_conflict() {
+    let home = Home::new();
+    let repo = Repo::new("revert-conflict");
+    for name in ["b", "c", "d"] {
+        repo.commit(&format!("{name}.txt"), "1\n", &format!("Add {name}"));
+    }
+    repo.commit("c.txt", "2\n", "Change c");
+    let start = repo.sha("main");
+    let mut app = home.open(&[&repo]);
+    let stop = |app: &mut App| {
+        select(app, &["Add d", "Add c", "Add b"]);
+        app.menu(At::Middle, "Add d", &["Revert 3 commits"]);
+        app.failed("could not revert");
+        app.sees("Revert in progress");
+        app.sees("· 1 more commits after this one");
+    };
+
+    stop(&mut app);
+    app.click("Abort");
+    app.sees("Everything goes back to how it was before it started");
+    app.click_nth(At::Any, "Abort", 1);
+    assert_eq!((repo.sha("main"), repo.status()), (start.clone(), String::new()));
+
+    // Not skipped after all, then skipped.
+    stop(&mut app);
+    app.click("Skip");
+    app.click("Cancel");
+    app.sees("Revert in progress");
+    app.click("Skip");
+    app.click_nth(At::Any, "Skip", 1);
+    assert_eq!(repo.log("main")[..3], ["Revert \"Add b\"", "Revert \"Add d\"", "Change c"]);
+    app.sees_not("Revert in progress");
+
+    // Resolved: the last commit follows by itself.
+    repo.git(&["reset", "-q", "--hard", &start]);
+    app.refresh();
+    stop(&mut app);
+    repo.git(&["rm", "-q", "c.txt"]);
+    app.refresh();
+    app.click("Continue");
+    app.done("Revert continue done");
+    assert_eq!(repo.log("main")[..3], ["Revert \"Add b\"", "Revert \"Add c\"", "Revert \"Add d\""]);
+
+    // Committed by hand: the rest still waits, and giving up keeps that commit.
+    repo.git(&["reset", "-q", "--hard", &start]);
+    app.refresh();
+    stop(&mut app);
+    repo.git(&["rm", "-q", "c.txt"]);
+    repo.git(&["commit", "-qm", "By hand"]);
+    app.refresh();
+    app.sees("Revert in progress");
+    assert!(!app.has(At::Any, "Skip"));
+    app.click("Abort");
+    app.sees("the commits made so far stay");
+    app.click_nth(At::Any, "Abort", 1);
+    app.sees_not("Revert in progress");
+    assert_eq!(repo.log("main")[0], "By hand");
+}
+
+#[test]
+fn reverting_over_an_ignored_file_is_asked_about() {
+    let home = Home::new();
+    let repo = Repo::new("revert-ignored");
+    repo.commit("local.env", "old\n", "Add settings");
+    repo.git(&["rm", "-q", "--cached", "local.env"]);
+    repo.commit(".gitignore", "*.env\n", "Stop tracking");
+    repo.commit("b.txt", "b\n", "Add b");
+    repo.write("local.env", "mine\n");
+    let start = repo.sha("main");
+    let mut app = home.open(&[&repo]);
+    let revert = |app: &mut App| {
+        select(app, &["Add b", "Stop tracking"]);
+        app.menu(At::Middle, "Add b", &["Revert 2 commits"]);
+        app.wait("the question", |a| a.mentions("Write over ignored files?"));
+        app.sees("local.env");
+    };
+    revert(&mut app);
+    app.click("Cancel");
+    assert_eq!((repo.sha("main"), repo.read("local.env")), (start, "mine\n".into()));
+    revert(&mut app);
+    app.click("Overwrite");
+    app.done("Revert 2 commits done");
+    assert_eq!(repo.read("local.env"), "old\n");
+}
+
+/// The next commit conflicts in the same file: the resolution on screen was for the skipped one.
+#[test]
+fn skipping_to_another_conflict_closes_the_old_one() {
+    let home = Home::new();
+    let repo = Repo::new("revert-skip");
+    for text in ["2", "3", "4"] {
+        repo.commit("a.txt", &format!("{text}\n"), &format!("Set {text}"));
+    }
+    let mut app = home.open(&[&repo]);
+    select(&mut app, &["Set 2", "Set 3"]);
+    app.menu(At::Middle, "Set 3", &["Revert 2 commits"]);
+    app.click_at(At::Panel, "a.txt");
+    app.sees("Save and mark resolved");
+    app.click("Skip");
+    app.click_nth(At::Any, "Skip", 1);
+    app.failed("could not revert");
+    app.sees("Revert in progress");
+    app.sees_not("more commits after this one");
+    app.sees_not("Save and mark resolved");
+}
+
+/// Continue used to finish only the commit git had stopped at and forget the later ones.
+#[test]
+fn cherry_pick_goes_on_after_a_conflict() {
+    let home = Home::new();
+    let repo = Repo::new("pick-several");
+    repo.git(&["switch", "-qc", "side"]);
+    repo.commit("a.txt", "side\n", "Change a");
+    repo.commit("b.txt", "b\n", "Add b");
+    repo.git(&["switch", "-q", "main"]);
+    repo.commit("a.txt", "main\n", "Main work");
+    let mut app = home.open(&[&repo]);
+    select(&mut app, &["Change a", "Add b"]);
+    app.menu(At::Middle, "Add b", &["Cherry-pick 2 commits"]);
+    app.sees("Cherry-pick in progress");
+    repo.write("a.txt", "both\n");
+    repo.git(&["add", "a.txt"]);
+    app.refresh();
+    app.click("Continue");
+    app.done("Cherry-pick continue done");
+    assert_eq!(repo.log("main")[..3], ["Add b", "Change a", "Main work"]);
+    app.sees_not("in progress");
+}
+
 #[test]
 fn add_co_authors() {
     let home = Home::new();
