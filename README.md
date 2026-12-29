@@ -58,7 +58,7 @@ Open a file from the selected commit to compare both versions side by side. Here
 - **Worktrees** — open a branch in its own folder and tab without leaving the one you are on, and remove it when you are done.
 - **Your own sidebar order** — drag a section header (LOCAL, REMOTE, TAGS…) to where you want it; the order is remembered.
 - **Focus** — show the history of just one or a few branches in the graph.
-- **Hardware acceleration** — off by default, so the processor draws the window; turn it on in the settings and choose which graphics card to use (Windows and Linux; a Mac always uses its own).
+- **Hardware acceleration** — the graphics card built into the processor draws the window if there is one; choose another card or turn it off in the settings (Windows and Linux; a Mac always uses its own). If a card is gone or crashes at the start, the processor takes over.
 - **Auto stash** — uncommitted changes that would block a checkout or pull are stashed and put back for you.
 - **Compare branches** — see the commits and files a branch adds since it split from another one, like a pull request, before you push or merge.
 - **Compare with your current files** — see everything that changed since a commit or a tag, including what you haven't committed yet.

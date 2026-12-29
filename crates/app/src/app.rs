@@ -551,8 +551,11 @@ impl GcApp {
             app.status = Some((w, true));
         }
         let drawing = graphics::running();
-        // Acceleration was turned off, or the card is known by something else now, such as another slot.
-        if drawing.software && app.config.graphics.hardware && app.config.graphics != drawing.choice {
+        if drawing.fallback.is_some() {
+            app.config.graphics.hardware = false;
+            app.save_config();
+        } else if app.config.graphics.card.is_some() && drawing.choice.hardware && app.config.graphics != drawing.choice {
+            // The chosen card is known by something else now, such as another slot.
             app.config.graphics = drawing.choice;
             app.save_config();
         }

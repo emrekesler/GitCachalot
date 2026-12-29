@@ -399,14 +399,14 @@ fn graphics_setting(ui: &mut egui::Ui, config: &mut Config, out: &mut Vec<Settin
     };
     ui.horizontal(|ui| {
         ui.label(RichText::new(t("Hardware acceleration")).font(theme::semibold(14.0)));
-        let about = if running.cards.is_empty() { t("No graphics card was found.") } else { t("Draws the window with a graphics card instead of the processor.") };
+        let about = if running.cards.is_empty() { t("No graphics card was found.") } else { t("Draws the window with a graphics card. Without it the processor does, which is slower.") };
         ui.label(RichText::new(about).color(theme::c().text_dim));
         right(ui, &mut |ui| {
             ui.add_enabled_ui(!running.cards.is_empty(), |ui| {
-                if switch(ui, &mut choice.hardware, t("Hardware acceleration")) {
-                    if choice.card.as_ref().is_none_or(|c| running.cards.iter().all(|(card, _)| card != c)) {
-                        choice.card = graphics::first(&running.cards).cloned();
-                    }
+                // Without a card there is nothing to turn on.
+                let mut on = choice.hardware && !running.cards.is_empty();
+                if switch(ui, &mut on, t("Hardware acceleration")) {
+                    choice.hardware = on;
                     out.push(SettingsAction::Changed);
                 }
             });
@@ -422,8 +422,9 @@ fn graphics_setting(ui: &mut egui::Ui, config: &mut Config, out: &mut Vec<Settin
     ui.horizontal(|ui| {
         ui.label(t("Hardware to use"));
         right(ui, &mut |ui| {
-            ui.add_enabled_ui(choice.hardware, |ui| {
-                let selected = running.cards.iter().position(|(c, _)| choice.hardware && choice.card.as_ref() == Some(c));
+            let used = choice.used(&running.cards).cloned();
+            ui.add_enabled_ui(used.is_some(), |ui| {
+                let selected = running.cards.iter().position(|(c, _)| used.as_ref() == Some(c));
                 let combo = egui::ComboBox::from_id_salt("graphics_card").width(360.0).truncate().selected_text(selected.map(name).unwrap_or_default());
                 let combo = combo.show_ui(ui, |ui| {
                     for (i, (card, _)) in running.cards.iter().enumerate() {
@@ -441,7 +442,8 @@ fn graphics_setting(ui: &mut egui::Ui, config: &mut Config, out: &mut Vec<Settin
     ui.horizontal(|ui| {
         ui.label(RichText::new(t("Changes apply after a restart.")).color(theme::c().text_dim));
         right(ui, &mut |ui| {
-            if ui.add_enabled(!choice.same(&running.choice), egui::Button::new(t("Restart"))).clicked() {
+            let changed = choice.used(&running.cards) != running.choice.used(&running.cards);
+            if ui.add_enabled(changed, egui::Button::new(t("Restart"))).clicked() {
                 out.push(SettingsAction::Restart);
             }
         });

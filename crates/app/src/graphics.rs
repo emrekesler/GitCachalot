@@ -16,19 +16,27 @@ use crate::i18n::t;
 use crate::tf;
 
 /// The setting.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Choice {
-    /// Draw with a graphics card. Off: with the processor.
+    /// Draw with a graphics card. Off: with the processor, which is far slower in a large window.
     pub hardware: bool,
-    /// The card; kept while `hardware` is off, so that turning it on again brings it back.
+    /// `None` until the user picks one: whatever `first` gives. Kept while `hardware` is off, so that turning it on
+    /// again brings it back.
     pub card: Option<Card>,
 }
 
+impl Default for Choice {
+    fn default() -> Self {
+        Self { hardware: true, card: None }
+    }
+}
+
 impl Choice {
-    /// Whether both draw the window the same way.
-    pub fn same(&self, other: &Self) -> bool {
-        self.hardware == other.hardware && (!self.hardware || self.card == other.card)
+    /// The card this means on a computer with `cards`; `None` if the processor draws.
+    pub fn used<'a>(&self, cards: &'a [(Card, Kind)]) -> Option<&'a Card> {
+        let picked = self.card.as_ref().and_then(|c| cards.iter().map(|(card, _)| card).find(|card| *card == c));
+        picked.or(first(cards)).filter(|_| self.hardware)
     }
 }
 
@@ -105,8 +113,8 @@ pub fn set_running(running: Option<Running>) {
     *lock(&RUNNING) = running;
 }
 
-/// The card to start with when acceleration is turned on: a built-in one, which needs less power.
-pub fn first(cards: &[(Card, Kind)]) -> Option<&Card> {
+/// The card used as long as the user hasn't picked one: a built-in one, which needs less power.
+fn first(cards: &[(Card, Kind)]) -> Option<&Card> {
     cards.iter().find(|(_, k)| *k == Kind::Integrated).or(cards.first()).map(|(c, _)| c)
 }
 
@@ -130,11 +138,16 @@ fn decide(all: &[Drawer], choice: &Choice, crashed: bool) -> Option<(usize, Runn
         None => first(&cards),
     };
     let mut running = Running { software: software.is_some(), choice: choice.clone(), fallback: None, cards: cards.clone() };
-    let name = || choice.card.as_ref().map_or_else(|| t("The graphics card").to_owned(), |c| c.name.clone());
+    let name = || choice.card.as_ref().or(first(&cards)).map_or_else(|| t("The graphics card").to_owned(), |c| c.name.clone());
     let i = match software {
         // Nothing to choose: the processor can't draw here.
         None => wanted.or(first(&cards)).and_then(index)?,
         Some(cpu) if !choice.hardware => cpu,
+        // Such as in a virtual machine. Nobody asked for a card, so there is nothing to report.
+        Some(cpu) if cards.is_empty() && choice.card.is_none() => {
+            running.choice.hardware = false;
+            cpu
+        }
         Some(cpu) => match wanted.filter(|_| !crashed) {
             Some(card) => {
                 running.choice.card = Some(card.clone());
@@ -222,6 +235,10 @@ struct Guard {
 impl Guard {
     /// The guard for this start, and whether the last start never got to a window.
     fn start(path: &Path) -> (Option<Self>, bool) {
+        // On the very first start the folder isn't there yet.
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
         let left_over = path.exists();
         let Ok(file) = File::options().write(true).create(true).truncate(false).open(path) else { return (None, false) };
         match file.try_lock() {
@@ -293,16 +310,20 @@ mod tests {
     }
 
     #[test]
-    fn the_processor_draws_unless_a_card_was_chosen() {
+    fn the_built_in_card_draws_unless_something_else_was_chosen() {
         let all = laptop();
         let (name, running) = run(&all, &Choice::default(), false);
-        assert_eq!((name.as_str(), running.software, running.cards.len()), ("Basic Render", true, 2));
+        assert_eq!((name.as_str(), running.software, running.cards.len()), ("Intel", true, 2));
+        let (name, running) = run(&all, &Choice { hardware: false, card: None }, false);
+        assert_eq!((name.as_str(), running.fallback), ("Basic Render", None));
         for d in &all[..2] {
             let (name, running) = run(&all, &on(d), false);
             assert_eq!((name, running.fallback), (d.card.name.clone(), None));
         }
-        assert_eq!(run(&all, &Choice { hardware: true, card: None }, false).0, "Intel");
-        assert_eq!(run(&[all[0].clone(), all[2].clone()], &Choice { hardware: true, card: None }, false).0, "NVIDIA");
+        assert_eq!(run(&[all[0].clone(), all[2].clone()], &Choice::default(), false).0, "NVIDIA");
+        // Only the processor, as in a virtual machine: no warning, because nobody asked for a card.
+        let (name, running) = run(&all[2..], &Choice::default(), false);
+        assert_eq!((name.as_str(), running.choice.hardware, running.fallback), ("Basic Render", false, None));
     }
 
     #[test]
@@ -312,7 +333,8 @@ mod tests {
         assert_eq!((name.as_str(), running.choice.hardware, running.fallback), ("Basic Render", false, Some(Fallback::Gone("NVIDIA".into()))));
         let (name, running) = run(&all, &on(&all[0]), true);
         assert_eq!((name.as_str(), running.choice.hardware, running.fallback), ("Basic Render", false, Some(Fallback::Crashed("NVIDIA".into()))));
-        assert_eq!(run(&all[2..], &on(&all[0]), false).0, "Basic Render");
+        assert_eq!(run(&all[2..], &on(&all[0]), false).1.fallback, Some(Fallback::Gone("NVIDIA".into())));
+        assert_eq!(run(&all, &Choice::default(), true).1.fallback, Some(Fallback::Crashed("Intel".into())), "also one the user never picked");
     }
 
     #[test]
@@ -347,7 +369,6 @@ mod tests {
     fn a_start_that_never_finished_is_noticed_once() {
         let dir = std::env::temp_dir().join(format!("gc-graphics-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("graphics-start");
         let (guard, crashed) = Guard::start(&path);
         assert!(guard.is_some() && !crashed && path.exists());

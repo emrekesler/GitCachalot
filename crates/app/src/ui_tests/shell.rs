@@ -372,33 +372,47 @@ fn two_cards(choice: crate::graphics::Choice, fallback: Option<crate::graphics::
 }
 
 #[test]
-fn hardware_acceleration_can_be_turned_on() {
+fn the_graphics_card_can_be_chosen_or_turned_off() {
     let home = Home::new();
     crate::graphics::set_running(Some(two_cards(Default::default(), None)));
     let mut app = home.open(&[]);
     app.click("Settings");
     let place = |app: &App| ["Hardware acceleration", "Hardware to use", "Restart", "Check for updates"].map(|t| app.items().into_iter().find(|i| i.text.starts_with(t)).unwrap().rect);
     let before = place(&app);
-    // Off: nothing chosen, nothing to choose, nothing to restart for.
-    assert!(!app.item(At::Any, "Hardware to use:").enabled && !app.item(At::Any, "Restart").enabled);
+    // The built-in card draws until the user picks another; that isn't written down as a choice.
+    assert!(app.item(At::Any, "Hardware to use: Intel Iris  ·  integrated").enabled);
+    assert!(!app.item(At::Any, "Restart").enabled);
+    assert_eq!(app.state().config().graphics, crate::graphics::Choice::default());
 
-    app.click("Hardware acceleration");
-    assert!(app.item(At::Any, "Hardware to use: Intel Iris  ·  integrated").enabled, "the built-in one first");
-    assert!(app.item(At::Any, "Restart").enabled);
     app.click("Hardware to use: Intel Iris  ·  integrated");
     app.click("NVIDIA RTX  ·  dedicated");
     assert_eq!(app.state().config().graphics.card.as_ref().unwrap().name, "NVIDIA RTX");
-    assert_eq!(place(&app), before, "nothing moves");
-
     app.click("Restart");
     assert_eq!(system::state().restarts, 1);
 
-    // Off again: as it runs now, so there is nothing to restart for. The card is remembered.
+    // Off: nothing is chosen and nothing can be.
     app.click("Hardware acceleration");
-    app.item(At::Any, "Hardware to use:");
+    assert!(!app.item(At::Any, "Hardware to use:").enabled && app.item(At::Any, "Restart").enabled);
+    assert_eq!(place(&app), before, "nothing moves");
+    // On again brings the card back; the one in use needs no restart.
+    app.click("Hardware acceleration");
+    app.click("Hardware to use: NVIDIA RTX  ·  dedicated");
+    app.click("Intel Iris  ·  integrated");
     assert!(!app.item(At::Any, "Restart").enabled);
-    app.click("Hardware acceleration");
-    app.item(At::Any, "Hardware to use: NVIDIA RTX  ·  dedicated");
+}
+
+#[test]
+fn without_a_graphics_card_the_setting_is_grayed_out() {
+    let home = Home::new();
+    let off = crate::graphics::Choice { hardware: false, card: None };
+    crate::graphics::set_running(Some(crate::graphics::Running { cards: Vec::new(), ..two_cards(off, None) }));
+    let mut app = home.open(&[]);
+    app.sees_not("Hardware acceleration was turned off");
+    app.click("Settings");
+    app.sees("No graphics card was found.");
+    for text in ["Hardware to use:", "Restart"] {
+        assert!(!app.item(At::Any, text).enabled, "{text}");
+    }
 }
 
 #[test]

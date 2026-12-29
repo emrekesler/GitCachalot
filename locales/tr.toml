@@ -688,7 +688,7 @@
 "Language" = "Dil"
 "Auto fetch" = "Otomatik fetch"
 "Hardware acceleration" = "Donanım hızlandırma"
-"Draws the window with a graphics card instead of the processor." = "Pencereyi işlemci yerine ekran kartıyla çizer."
+"Draws the window with a graphics card. Without it the processor does, which is slower." = "Pencereyi ekran kartı çizer. Kapalıyken işlemci çizer, bu daha yavaştır."
 "No graphics card was found." = "Ekran kartı bulunamadı."
 "Hardware to use" = "Kullanılacak donanım"
 "integrated" = "dahili"
