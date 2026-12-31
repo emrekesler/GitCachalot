@@ -15,6 +15,8 @@ const files = {
   "OpenSans-LICENSE.txt": "crates/app/assets/fonts/OpenSans-LICENSE.txt",
   "sea.svg": "site/sea.svg",
   "whale.png": "logo/icons/256x256.png",
+  "robots.txt": "site/robots.txt",
+  "sitemap.xml": "site/sitemap.xml",
   "_headers": "site/_headers",
 };
 for (const name of ["graph-sea", "graph-dark", "graph-light", "graph-classic", "diff-sea", "diff-dark", "diff-light"]) {
